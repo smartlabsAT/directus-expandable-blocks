@@ -4,13 +4,17 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-08-03
+## [1.4.0] - 2026-10-26
 
 Styling release. Three independent defects meant a large part of this extension's CSS
 never reached the browser: the main stylesheet was missing from the bundle entirely,
 around 170 declarations referenced variables Directus does not define, and several style
 blocks shipped as uncompiled SCSS. Alongside that, the extension is now free of APIs that
 Directus 12 removed or deprecated.
+
+It also fixes the item selector's column-width reset and the delete dialog's handling of a
+failed usage check, and cleans up the `/shared` entry point. Smoke-tested on Directus
+11.11.0 and 12.5.1.
 
 ### Fixed
 - **Missing interface styles**: The main stylesheet (`src/interface.scss`) was dropped from
@@ -30,6 +34,20 @@ Directus 12 removed or deprecated.
   nesting. Sass never ran on them, so raw nested rules ended up in the bundle and the
   scoping attribute was placed on the wrong selector, which silently disabled some rules.
   Every style block now declares `lang="scss"`.
+- **Column-width reset in the item selector**: "Reset all column widths" threw a
+  `TypeError` because `ItemSelectorTable` wrapped `resetAllColumnWidths` in a bare object
+  literal instead of `defineExpose`, so the method was never exposed
+  ([#71](https://github.com/smartlabsAT/directus-expandable-blocks/issues/71)).
+- **Delete blocked when the usage check fails**: an error in the usage check left the delete
+  dialog blocked without explanation. It now shows the "Cannot verify item usage" warning
+  and lets the user confirm the risk ([#72](https://github.com/smartlabsAT/directus-expandable-blocks/issues/72)).
+- **Shared entry point advertised components it does not ship**:
+  `directus-extension-expandable-blocks/shared` re-exported six components
+  (`ItemSearchPanel`, `FieldDisplay`, `UsagePopover`, `FieldSettingsMenu`,
+  `ItemEditDrawer`, `ItemSelectorTable`) that the bundle never exported, so they resolved to
+  `undefined`, and `SHARED_VERSION` was stuck at `1.3.2`. The entry now re-exports exactly
+  the bundle's public API (`useItemSelector`, `ItemSelectorDrawer`,
+  `DEFAULT_ITEM_SELECTOR_CONFIG`) and reports the package version ([#74](https://github.com/smartlabsAT/directus-expandable-blocks/issues/74)).
 
 ### Changed
 - **Directus 12 compatibility**: removed the `rounded` prop from `v-button` (removed in
@@ -53,6 +71,9 @@ Directus 12 removed or deprecated.
       fails. Stays on 6.0.3 until the Vue tooling catches up.
     - **vuedraggable** stays on 4.1.0. Its npm `latest` tag points at 2.24.3, which is
       the Vue 2 line - "updating" would be a downgrade that breaks the extension.
+- **Shared composable logging**: `useItemSelector` from `/shared` now logs through the
+  extension's logger, so its output follows the `EXPANDABLE_BLOCKS_DEBUG` switch instead of
+  always writing debug messages to the console.
 
 ### Added
 - **Build verification**: `npm run build` now fails when the bundle is missing expected
@@ -62,6 +83,9 @@ Directus 12 removed or deprecated.
 ### Removed
 - Orphaned `src/components/FieldSettingsMenu.scss` (not referenced anywhere) and a
   comment-only `<style>` block in `ItemSelectorDrawer.vue`.
+- Dead `src/shared/components/` tree (seven unbundled copies of `src/components/*`), the
+  unreferenced barrel `src/shared/index.ts` and the third logger copy
+  `src/shared/utils/logger.ts` ([#74](https://github.com/smartlabsAT/directus-expandable-blocks/issues/74)).
 
 ### Security
 - `.npmrc` is now git-ignored. It holds the npm publish token and was previously only
@@ -72,6 +96,15 @@ Directus 12 removed or deprecated.
   bundle, so installations of this extension are not exposed. Resolving them requires an
   upstream update in Directus; forcing versions via overrides was considered and rejected
   as the greater risk.
+
+### Known issues
+- **"Delete Everywhere" bypasses Directus 12 drafts**: the actions in the "Delete
+  Everywhere" dialog write to the database immediately. When the parent collection uses
+  content versioning, the unassign or delete therefore reaches the published item before the
+  draft is published. The plain "Unassign" menu entry is staged in the draft as expected.
+- **Nested edits in Directus 12 drafts** (Directus behaviour; the native M2A interface is
+  affected the same way): after a draft is reloaded, earlier edits to nested block fields
+  are not displayed, and the next edit of that block replaces them in the draft.
 
 ## [1.3.6] - 2026-05-27
 
