@@ -931,7 +931,17 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       
     } catch (error) {
       logError('Failed to check item usage', error);
-      return null;
+      // Mirror RelationChecker's error contract instead of swallowing to null:
+      // returning null makes DeleteConfirmationDialog block the delete with no
+      // explanation, whereas the flagged result routes the user through the
+      // existing "cannot verify usage" warn-and-confirm path.
+      return {
+        totalCount: 0,
+        currentPageUsage: false,
+        locations: [],
+        canDelete: true,
+        hasUncheckedUsage: true,
+      };
     }
   }
 

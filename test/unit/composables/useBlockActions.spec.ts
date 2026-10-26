@@ -74,6 +74,19 @@ vi.mock('@/utils/validation', () => ({
   isValidCollection: vi.fn(() => true)
 }));
 
+// Controllable RelationChecker mock so we can drive checkItemUsage's success
+// and error paths deterministically.
+const { mockRelationCheckerUsage } = vi.hoisted(() => ({
+  mockRelationCheckerUsage: vi.fn()
+}));
+
+vi.mock('@/services/RelationChecker', () => ({
+  // Regular function (not an arrow) so it is usable as a constructor via `new`.
+  RelationChecker: vi.fn(function () {
+    return { checkItemUsage: mockRelationCheckerUsage };
+  })
+}));
+
 describe('useBlockActions', () => {
   let ctx;
 
@@ -416,6 +429,45 @@ describe('useBlockActions', () => {
       ]);
 
       expect(ctx.state.items.value).toHaveLength(2);
+    });
+  });
+
+  describe('checkItemUsage', () => {
+    const usageItem = { id: '1', collection: 'content_text', item: { id: 1, title: 'Block 1' } };
+
+    it('passes through the RelationChecker result on the success path', async () => {
+      const usage = {
+        totalCount: 2,
+        currentPageUsage: false,
+        locations: [{ collection: 'pages', id: 5, field: 'content' }],
+        canDelete: false
+      };
+      mockRelationCheckerUsage.mockResolvedValueOnce(usage);
+
+      const actions = useBlockActions(ctx);
+      const result = await actions.checkItemUsage(usageItem);
+
+      expect(result).toEqual(usage);
+    });
+
+    // Regression test for #72: when the usage check throws, the result must not
+    // be swallowed to null (which makes DeleteConfirmationDialog block the delete
+    // with no explanation). It must return the flagged unverified-usage result so
+    // the dialog shows the "cannot verify usage" warn-and-confirm path.
+    it('returns a flagged unverified-usage result when the usage check throws', async () => {
+      mockRelationCheckerUsage.mockRejectedValueOnce(new Error('network down'));
+
+      const actions = useBlockActions(ctx);
+      const result = await actions.checkItemUsage(usageItem);
+
+      expect(result).not.toBeNull();
+      expect(result).toMatchObject({
+        totalCount: 0,
+        currentPageUsage: false,
+        locations: [],
+        canDelete: true,
+        hasUncheckedUsage: true
+      });
     });
   });
 });

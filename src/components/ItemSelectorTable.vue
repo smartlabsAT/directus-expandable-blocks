@@ -672,8 +672,8 @@ function onBodyScroll() {
 }
 
 // Expose reset function for parent component
-({
-  resetAllColumnWidths
+defineExpose({
+  resetAllColumnWidths,
 });
 </script>
 
