@@ -7,7 +7,7 @@ import { createApiClient } from '../../services/api-client';
 import type { IDirectusApiClient, SearchOptions } from '../../services/api-client.types';
 import type { ItemSelectorConfig } from '../types/ItemSelectorConfig';
 import { DEFAULT_ITEM_SELECTOR_CONFIG } from '../types/ItemSelectorConfig';
-import { createScopedLogger } from '../utils/logger';
+import { createScopedLogger } from '../../utils/logger-wrapper';
 
 /**
  * Generic ItemSelector composable for reuse across extensions
@@ -25,8 +25,8 @@ export function useItemSelector(
   // Merge provided config with defaults
   const finalConfig = { ...DEFAULT_ITEM_SELECTOR_CONFIG, ...config };
   
-  // Create scoped logger with configurable prefix
-  const logger = createScopedLogger(finalConfig.loggerPrefix);
+  // Create scoped logger with configurable prefix (createScopedLogger adds the brackets itself)
+  const logger = createScopedLogger(finalConfig.loggerPrefix.replace(/^\[(.*)\]$/, '$1'));
   
   const { useCollectionsStore } = useStores();
   const collectionsStore = useCollectionsStore();

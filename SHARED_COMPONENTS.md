@@ -189,16 +189,10 @@ interface ItemSelectorConfig {
 
 ## Available Components
 
-### Core Components
 - `ItemSelectorDrawer` - Main selector drawer component
-- `ItemSearchPanel` - Search interface with advanced operators
-- `ItemSelectorTable` - Table view for items
-- `FieldDisplay` - Field value display component
-- `FieldSettingsMenu` - Column and display settings
 
-### Utility Components
-- `UsagePopover` - Shows where items are used
-- `ItemEditDrawer` - Inline item editing
+Search, the item table, field display, column settings, usage info and inline editing are
+built into the drawer. They are not exported individually.
 
 ## Available Composables
 

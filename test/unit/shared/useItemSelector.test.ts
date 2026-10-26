@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useItemSelector } from '../../../src/shared/composables/useItemSelector';
 import type { ItemSelectorConfig } from '../../../src/shared/types/ItemSelectorConfig';
+import { createScopedLogger } from '../../../src/utils/logger-wrapper';
 
 // Mock dependencies
 vi.mock('@directus/extensions-sdk', () => ({
@@ -38,7 +39,7 @@ vi.mock('../../../src/utils/error-helpers', () => ({
   handleApiError: vi.fn((error) => error.message || 'API Error')
 }));
 
-vi.mock('../../../src/shared/utils/logger', () => ({
+vi.mock('../../../src/utils/logger-wrapper', () => ({
   createScopedLogger: vi.fn(() => ({
     debug: vi.fn(),
     error: vi.fn(),
@@ -274,5 +275,17 @@ describe('useItemSelector (Shared)', () => {
     expect(itemSelector.config.allowDuplicate).toBe(true); // Default
     expect(itemSelector.config.defaultItemsPerPage).toBe(100); // Default
     expect(itemSelector.config.defaultLanguage).toBe('en-US'); // Default
+  });
+
+  it('should pass the logger prefix to the scoped logger without its brackets', () => {
+    useItemSelector(mockApi, [], { loggerPrefix: '[LayoutBlocks]' });
+
+    expect(createScopedLogger).toHaveBeenCalledWith('LayoutBlocks');
+  });
+
+  it('should use the default logger scope when no prefix is configured', () => {
+    useItemSelector(mockApi);
+
+    expect(createScopedLogger).toHaveBeenCalledWith('ItemSelector');
   });
 });

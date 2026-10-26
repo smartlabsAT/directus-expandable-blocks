@@ -73,41 +73,6 @@ export declare function useItemSelector(
 
 // Component types
 export declare const ItemSelectorDrawer: Component;
-export declare const ItemSearchPanel: Component;
-export declare const FieldDisplay: Component;
-export declare const UsagePopover: Component;
-export declare const FieldSettingsMenu: Component;
-export declare const ItemEditDrawer: Component;
-export declare const ItemSelectorTable: Component;
-
-// Logger types
-export interface ScopedLogger {
-  log: (message: string, context?: any) => void;
-  debug: (message: string, context?: any) => void;
-  error: (message: string, error?: Error | any, context?: any) => void;
-  warn: (message: string, context?: any) => void;
-  action: (message: string, context?: any) => void;
-  stateChange: (property: string, oldValue: any, newValue: any) => void;
-  event: (eventName: string, context?: any) => void;
-  init: (componentName: string, context?: any) => void;
-  lifecycle: (componentName: string, lifecycle: string, context?: any) => void;
-  data: (operation: string, context?: any) => void;
-  performance: (operation: string, timeMs: number, context?: any) => void;
-}
-
-export declare function createScopedLogger(prefix?: string): ScopedLogger;
-
-// Logger functions
-export declare function logDebug(message: string, context?: any): void;
-export declare function logError(message: string, error?: Error | any, context?: any): void;
-export declare function logWarn(message: string, context?: any): void;
-export declare function logAction(message: string, context?: any): void;
-export declare function logStateChange(property: string, oldValue: any, newValue: any): void;
-export declare function logEvent(eventName: string, context?: any): void;
-export declare function logInit(componentName: string, context?: any): void;
-export declare function logLifecycle(componentName: string, lifecycle: string, context?: any): void;
-export declare function logData(operation: string, context?: any): void;
-export declare function logPerformance(operation: string, timeMs: number, context?: any): void;
 
 // Version
 export declare const SHARED_VERSION: string;

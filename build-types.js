@@ -9,6 +9,9 @@ import fs from 'fs';
 
 const execAsync = promisify(exec);
 
+// The shared entry reports the package version, so it cannot go stale
+const { version: PACKAGE_VERSION } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
 async function buildTypeDefinitions() {
   console.log('🔧 Setting up TypeScript definitions for shared components...');
   
@@ -26,36 +29,21 @@ async function buildTypeDefinitions() {
       console.log('✅ Copied shared type definitions to dist/shared/index.d.ts');
     }
     
-    // Create proper shared module exports
+    // Create proper shared module exports. Re-exporting the main bundle wholesale keeps
+    // this entry identical to the public API in src/exports.ts, so it cannot advertise
+    // a name the bundle does not export.
     const sharedExportContent = `
 /**
- * Shared ItemSelector components for other extensions
+ * Shared ItemSelector API for other extensions
  * 
  * @example
  * import { useItemSelector, ItemSelectorDrawer } from 'directus-extension-expandable-blocks/shared';
  */
 
-// Export composables
-export { useItemSelector } from '../index.js';
-
-// Export components
-export { 
-  ItemSelectorDrawer,
-  ItemSearchPanel,
-  FieldDisplay,
-  UsagePopover,
-  FieldSettingsMenu,
-  ItemEditDrawer,
-  ItemSelectorTable
-} from '../index.js';
-
-// Export types
-export { 
-  DEFAULT_ITEM_SELECTOR_CONFIG
-} from '../index.js';
+export * from '../index.js';
 
 // Export version info
-export const SHARED_VERSION = '1.3.2';
+export const SHARED_VERSION = '${PACKAGE_VERSION}';
 `;
 
     fs.writeFileSync('dist/shared/index.js', sharedExportContent.trim());

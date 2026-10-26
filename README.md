@@ -303,10 +303,8 @@ const itemSelector = useItemSelector(api, ['pages', 'articles'], {
 ### Available Shared Components
 
 - **`useItemSelector`** - Core composable with all functionality
-- **`ItemSelectorDrawer`** - Main selector interface  
-- **`ItemSearchPanel`** - Advanced search with operators
-- **`FieldDisplay`** - Field value display component
-- **`UsagePopover`** - Shows item usage across collections
+- **`ItemSelectorDrawer`** - Main selector interface; search, item table, field display and usage info are built in
+- **`DEFAULT_ITEM_SELECTOR_CONFIG`** - Default configuration the composable merges your config into
 
 ### Configuration Options
 
