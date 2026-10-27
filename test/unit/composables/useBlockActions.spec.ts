@@ -167,6 +167,17 @@ describe('useBlockActions', () => {
         canAddMoreBlocks: ref(true)
       },
       data: {
+        relation: ref({
+          junctionCollection: 'pages_content_blocks',
+          junctionPrimaryKeyField: 'id',
+          foreignKeyField: 'pages_id',
+          junctionField: 'item',
+          collectionField: 'collection',
+          sortField: 'sort',
+          allowedCollections: ['content_text', 'content_image'],
+          deselectAction: 'nullify'
+        }),
+        relationUnavailable: ref(false),
         relationInfo: ref({
           meta: {
             sort_field: 'sort'

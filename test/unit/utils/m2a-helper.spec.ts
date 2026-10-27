@@ -95,27 +95,35 @@ describe('M2AHelper', () => {
         getRelationsForField: vi.fn((collection, field) => {
           const relationsKey = `${collection}_${field}`;
           const relations: Record<string, any[]> = {
-            'pages_content_blocks': [{
-              collection: 'pages_content_blocks',
-              field: field,
-              related_collection: null,
-              meta: {
-                one_allowed_collections: ['content_text', 'content_image', 'content_accordion'],
-                junction_field: 'item',
-                sort_field: 'sort',
-                many_field: 'pages_id'
+            // Directus shape: o2m (junction -> parent) followed by a2o (junction -> blocks)
+            'pages_content_blocks': [
+              {
+                collection: 'pages_content_blocks',
+                field: 'pages_id',
+                related_collection: 'pages',
+                meta: { one_field: 'content_blocks', junction_field: 'item', sort_field: 'sort' }
+              },
+              {
+                collection: 'pages_content_blocks',
+                field: 'item',
+                related_collection: null,
+                meta: { junction_field: 'pages_id', one_collection_field: 'collection', one_allowed_collections: ['content_text','content_image','content_accordion'] }
               }
-            }],
-            'content_accordion_accordion_items': [{
-              collection: 'content_accordion_accordion_items',
-              field: 'accordion_items',
-              related_collection: null,
-              meta: {
-                one_allowed_collections: ['accordion_item'],
-                junction_field: 'item',
-                many_field: 'content_accordion_id'
+            ],
+            'content_accordion_accordion_items': [
+              {
+                collection: 'content_accordion_accordion_items',
+                field: 'content_accordion_id',
+                related_collection: 'content_accordion',
+                meta: { one_field: 'accordion_items', junction_field: 'item' }
+              },
+              {
+                collection: 'content_accordion_accordion_items',
+                field: 'item',
+                related_collection: null,
+                meta: { junction_field: 'content_accordion_id', one_collection_field: 'collection', one_allowed_collections: ['accordion_item'] }
               }
-            }]
+            ]
           };
           return relations[relationsKey] || [];
         })
@@ -155,13 +163,13 @@ describe('M2AHelper', () => {
       });
     });
 
-    it('handles collections without M2A fields', async () => {
-      // Returns a default structure when no relation is found
+    it('returns an empty structure without guessed names for fields that are no m2a', async () => {
       const result = await m2aHelper.analyzeM2AStructure('content_text', 'title');
       expect(result).toMatchObject({
         field: 'title',
         collection: 'content_text',
-        junctionCollection: 'content_text_title',
+        junctionCollection: '',
+        foreignKeyField: '',
         allowedCollections: []
       });
     });
@@ -173,7 +181,8 @@ describe('M2AHelper', () => {
       expect(result).toMatchObject({
         field: 'field',
         collection: 'unknown',
-        junctionCollection: 'unknown_field',
+        junctionCollection: '',
+        foreignKeyField: '',
         allowedCollections: []
       });
     });
@@ -185,15 +194,20 @@ describe('M2AHelper', () => {
         useRelationsStore: () => ({
           getRelationsForField: vi.fn((collection, field) => {
             if (collection === 'custom' && field === 'blocks') {
-              return [{
-                collection: 'custom_junction',
-                field: 'blocks',
-                meta: {
-                  one_allowed_collections: ['block_a', 'block_b'],
-                  junction_field: 'item',
-                  many_field: 'parent_id'
+              return [
+                {
+                  collection: 'custom_junction',
+                  field: 'parent_id',
+                  related_collection: 'custom',
+                  meta: { one_field: 'blocks', junction_field: 'block_ref' }
+                },
+                {
+                  collection: 'custom_junction',
+                  field: 'block_ref',
+                  related_collection: null,
+                  meta: { junction_field: 'parent_id', one_collection_field: 'block_type', one_allowed_collections: ['block_a', 'block_b'] }
                 }
-              }];
+              ];
             }
             return [];
           })
@@ -205,6 +219,8 @@ describe('M2AHelper', () => {
       
       expect(result.junctionCollection).toBe('custom_junction');
       expect(result.foreignKeyField).toBe('parent_id');
+      expect(result.junctionField).toBe('block_ref');
+      expect(result.allowedCollections).toEqual(['block_a', 'block_b']);
     });
   });
 

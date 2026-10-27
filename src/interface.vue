@@ -1,5 +1,11 @@
 <template>
   <div class="expandable-blocks">
+    <!-- Unresolvable relation: never guess junction names, stay read-only -->
+    <v-notice v-if="relationUnavailable" type="danger" icon="error" class="relation-unavailable-notice">
+      This field is not a Many-to-Any relation. Expandable Blocks cannot edit it.
+    </v-notice>
+
+    <template v-else>
     <!-- Deleted Items Notice -->
     <v-notice
       v-if="deletedItemsCount > 0"
@@ -107,6 +113,7 @@
       @confirm="handleDeleteConfirm"
       @cancel="handleDeleteCancel"
     />
+    </template>
   </div>
 </template>
 
@@ -162,6 +169,7 @@ const {
   allowedCollections,
   allowedCollectionsForExisting: _allowedCollectionsForExisting,
   deletedItemsCount,
+  relationUnavailable,
 
   // Computed
   sortable,

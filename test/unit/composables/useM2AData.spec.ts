@@ -120,16 +120,25 @@ describe('useM2AData', () => {
         },
         stores: {
           relationsStore: {
-            getRelationsForField: vi.fn().mockReturnValue([{
-              collection: 'pages_content_blocks',
-              junctionCollection: 'pages_content_blocks',
-              foreignKeyField: 'pages_id',
-              meta: {
-                junction_field: 'content_blocks',
-                sort_field: 'sort',
-                one_allowed_collections: ['content_text', 'content_image', 'content_hero']
+            // Directus shape: o2m (junction -> parent) followed by a2o (junction -> blocks)
+            getRelationsForField: vi.fn().mockReturnValue([
+              {
+                collection: 'pages_content_blocks',
+                field: 'pages_id',
+                related_collection: 'pages',
+                meta: { one_field: 'content_blocks', junction_field: 'item', sort_field: 'sort' }
+              },
+              {
+                collection: 'pages_content_blocks',
+                field: 'item',
+                related_collection: null,
+                meta: {
+                  junction_field: 'pages_id',
+                  one_collection_field: 'collection',
+                  one_allowed_collections: ['content_text', 'content_image', 'content_hero']
+                }
               }
-            }]),
+            ]),
             getRelations: vi.fn().mockReturnValue([{
               collection: 'pages_content_blocks',
               field: 'collection',
@@ -180,6 +189,8 @@ describe('useM2AData', () => {
         availableStatuses: []
       },
       data: {
+        relation: ref(null),
+        relationUnavailable: ref(false),
         relationInfo: ref(null),
         allowedCollections: ref([]),
         m2aStructure: ref(null),
@@ -222,6 +233,7 @@ describe('useM2AData', () => {
   describe('loadFullItemData', () => {
     it('loads data and processes records', async () => {
       const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
+      m2aData.loadRelationInfo();
       
       await m2aData.loadFullItemData();
       
@@ -258,6 +270,7 @@ describe('useM2AData', () => {
     it('handles API errors', async () => {
       ctx.deps.api.get.mockRejectedValueOnce(new Error('API Error'));
       const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
+      m2aData.loadRelationInfo();
       
       await m2aData.loadFullItemData();
       
@@ -352,6 +365,7 @@ describe('useM2AData', () => {
   describe('processPasteData', () => {
     it('processes mixed paste data correctly', async () => {
       const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
+      m2aData.loadRelationInfo();
       
       const pastedData = [
         1, // Just an ID
@@ -382,6 +396,7 @@ describe('useM2AData', () => {
       };
       
       const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
+      m2aData.loadRelationInfo();
       
       const pastedData = [
         {
@@ -407,6 +422,7 @@ describe('useM2AData', () => {
 
     it('handles simple ID array', async () => {
       const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
+      m2aData.loadRelationInfo();
       
       await m2aData.processPasteData([1, 2, 3]);
       
@@ -478,13 +494,20 @@ describe('useM2AData', () => {
     it('loads relation info and junction metadata', async () => {
       const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
       
-      await m2aData.loadRelationInfo();
-      
-      expect(ctx.data.relationInfo.value).toBeTruthy();
-      expect(ctx.data.relationInfo.value.junctionCollection).toBe('pages_content_blocks');
-      
-      // Should try to load junction fields
-      expect(ctx.deps.api.get).toHaveBeenCalledWith('/fields/pages_content_blocks');
+      m2aData.loadRelationInfo();
+
+      // Every name comes from the relations store - nothing is guessed
+      expect(ctx.data.relation.value).toEqual({
+        junctionCollection: 'pages_content_blocks',
+        junctionPrimaryKeyField: 'id',
+        foreignKeyField: 'pages_id',
+        junctionField: 'item',
+        collectionField: 'collection',
+        sortField: 'sort',
+        allowedCollections: ['content_text', 'content_image', 'content_hero'],
+        deselectAction: 'nullify'
+      });
+      expect(ctx.data.relationUnavailable.value).toBe(false);
     });
 
     // Temporarily disabled - timeout issue

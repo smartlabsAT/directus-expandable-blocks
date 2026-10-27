@@ -1,6 +1,7 @@
 import { ref, computed, nextTick, markRaw, type Ref } from 'vue';
 import { useApi, useStores } from '@directus/extensions-sdk';
 import { M2AHelper, type M2AFieldInfo } from '../utils/m2a-helper';
+import type { M2ARelationConfig } from '../utils/m2a-relation';
 import { deepClone, deepEqual, getLinkedItemRef } from '../utils/helpers';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { isItemObject } from '../utils/validation';
@@ -56,6 +57,8 @@ export function useExpandableBlocks(
 
   // Local state
   const relationInfo = ref<RelationInfo | null>(null);
+  const relation = ref<M2ARelationConfig | null>(null);
+  const relationUnavailable = ref(false);
   const m2aStructure = ref<M2AFieldInfo | null>(null);
   const allowedCollections = ref<CollectionInfo[]>([]);
   const allowedCollectionsForExisting = ref<CollectionInfo[]>([]);
@@ -199,6 +202,8 @@ export function useExpandableBlocks(
     },
     data: {
       relationInfo,
+      relation,
+      relationUnavailable,
       allowedCollections,
       allowedCollectionsForExisting,
       m2aStructure,
@@ -501,6 +506,8 @@ export function useExpandableBlocks(
       expandedItems,
       loading,
       relationInfo,
+      relation,
+      relationUnavailable,
       m2aStructure,
       allowedCollections,
       allowedCollectionsForExisting,

@@ -2,6 +2,7 @@ import { logger } from './logger-wrapper';
 import { isNotNullish } from './validation';
 import { METADATA_FIELDS } from './helpers';
 import { createApiClient } from '../services/api-client';
+import { resolveM2ARelation } from './m2a-relation';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { M2AFieldInfo } from '../types';
 
@@ -27,38 +28,26 @@ export class M2AHelper {
     collection: string, 
     field: string
   ): Promise<M2AFieldInfo> {
-    // Get relation info
-    const relations = this.relationsStore.getRelationsForField(collection, field);
-    const relation = relations?.[0];
-    
-    if (!relation) {
-      logger.debug(`No relation found for ${collection}.${field}, returning minimal structure`);
-      // Return a minimal structure instead of throwing
+    // Junction names come from the relations store; nothing is guessed (see resolveM2ARelation)
+    const resolved = resolveM2ARelation(this.relationsStore, this.fieldsStore, collection, field);
+
+    if (!resolved) {
+      logger.debug(`No M2A relation found for ${collection}.${field}, returning an empty structure`);
       return {
         field,
         collection,
-        junctionCollection: `${collection}_${field}`,
-        junctionField: field,
-        foreignKeyField: `${collection}_id`,
+        junctionCollection: '',
+        junctionField: '',
+        foreignKeyField: '',
         allowedCollections: [],
         nestedM2AFields: {}
       };
     }
 
-    // Determine junction collection name
-    let junctionCollection = relation.collection;
-    if (!junctionCollection || junctionCollection === collection) {
-      junctionCollection = `${collection}_${field}`;
-    }
-
-    // Determine foreign key field
-    const foreignKeyField = relation.meta?.many_field || `${collection}_id`;
+    const { junctionCollection, foreignKeyField } = resolved;
 
     // Get allowed collections
-    let allowedCollections = [];
-    if (relation.meta?.one_allowed_collections) {
-      allowedCollections = relation.meta.one_allowed_collections;
-    }
+    let allowedCollections: string[] = [...resolved.allowedCollections];
     
     // If no allowed collections in relation meta, check if they're passed via field options
     if (allowedCollections.length === 0) {
@@ -77,7 +66,8 @@ export class M2AHelper {
       field,
       collection,
       junctionCollection,
-      junctionField: field, // The field name is the junction field
+      junctionField: resolved.junctionField,
+      sortField: resolved.sortField ?? undefined,
       foreignKeyField,
       allowedCollections,
       nestedM2AFields: {}

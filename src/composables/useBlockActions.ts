@@ -26,16 +26,16 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   const { getItemId, isNewItem, prepareItemsForEmit, removeBlockState } = ctx.stateFns;
   const { emit, api, props, stores: { notificationsStore }, helpers: { m2aHelper, deepEqual } } = ctx.deps;
   const { deleteDialog, itemToDelete, mergedOptions, canAddMoreBlocks } = ctx.ui;
-  const { relationInfo, m2aStructure } = ctx.data;
+  const { relation } = ctx.data;
   
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
 
   /**
-   * Get sort field from relation info
+   * Junction sort field of the resolved M2A relation
    */
   function getSortField(): string | undefined {
-    return relationInfo.value?.meta?.sort_field;
+    return relation.value?.sortField ?? undefined;
   }
 
   /**
@@ -52,9 +52,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Get foreign key field name
    */
   function getForeignKeyField(): string {
-    return m2aStructure.value?.foreignKeyField || 
-           relationInfo.value?.foreignKeyField || 
-           `${props.collection}_id`;
+    return relation.value?.foreignKeyField ?? '';
   }
 
   /**
@@ -103,7 +101,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Update sort values for all items
    */
   function updateSortValues(itemsArray: JunctionRecord[]): void {
-    const sortField = relationInfo.value?.meta?.sort_field;
+    const sortField = getSortField();
     if (!sortField) return;
     
     itemsArray.forEach((item, idx) => {
@@ -117,7 +115,11 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Get junction collection name
    */
   function getJunctionCollection(): string {
-    return relationInfo.value?.junctionCollection || `${props.collection}_${props.field}`;
+    if (!relation.value) {
+      // Fail closed: never write to a guessed junction collection
+      throw new Error(`Field ${props.collection}.${props.field} is not a resolvable M2A relation`);
+    }
+    return relation.value.junctionCollection;
   }
 
   /**
@@ -235,7 +237,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       newItem,
       getForeignKeyField(),
       props.primaryKey ? getPrimaryKeyValue() : undefined,
-      relationInfo.value?.meta?.sort_field,
+      getSortField(),
       items.value.length
     );
     
@@ -460,12 +462,12 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
             id: item.id,
             collection: item.collection,
             itemType: typeof item.item,
-            foreignKey: item[relationInfo.value?.foreignKeyField || 'unknown']
+            foreignKey: item[getForeignKeyField() || 'unknown']
           },
           remainingItemsCount: updatedItems.length,
           junctionInfo: {
-            junctionCollection: relationInfo.value?.junctionCollection,
-            foreignKeyField: relationInfo.value?.foreignKeyField
+            junctionCollection: relation.value?.junctionCollection,
+            foreignKeyField: relation.value?.foreignKeyField
           }
         },
         canUpdateItemFn: ctx.permissions?.canUpdateItem
@@ -521,17 +523,17 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       // Add foreign key and sort value using helper
       addJunctionMetadata(
         newItem,
-        relationInfo.value?.foreignKeyField,
+        getForeignKeyField(),
         props.primaryKey ? getPrimaryKeyValue() : undefined,
-        relationInfo.value?.meta?.sort_field,
+        getSortField(),
         index + 1
       );
       
-      if (relationInfo.value?.foreignKeyField && props.primaryKey) {
+      if (getForeignKeyField() && props.primaryKey) {
         logDebug('Foreign key assignment (duplicate)', {
-          foreignKey: relationInfo.value.foreignKeyField,
+          foreignKey: getForeignKeyField(),
           primaryKey: props.primaryKey,
-          value: newItem[relationInfo.value.foreignKeyField]
+          value: newItem[getForeignKeyField()]
         });
       }
       
@@ -736,7 +738,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         newItem,
         getForeignKeyField(),
         props.primaryKey ? getPrimaryKeyValue() : undefined,
-        relationInfo.value?.meta?.sort_field,
+        getSortField(),
         items.value.length + index
       );
       
@@ -787,7 +789,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     
     // Emit changes
     emitChanges(items.value, 'SAVE STATE - onSort', buildDebugData('onSort', {
-      sortField: relationInfo.value?.meta?.sort_field
+      sortField: getSortField()
     }));
   }
 

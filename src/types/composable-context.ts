@@ -8,6 +8,7 @@ import type {
   M2AFieldInfo
 } from '.';
 import type { M2AHelper } from '../utils/m2a-helper';
+import type { M2ARelationConfig } from '../utils/m2a-relation';
 
 /**
  * Shared state context for all composables
@@ -74,6 +75,10 @@ export interface BlockUIContext {
  */
 export interface BlockDataContext {
   relationInfo: Ref<any>;
+  /** Junction configuration resolved from the relations store; null until resolved or when unresolvable */
+  relation: Ref<M2ARelationConfig | null>;
+  /** True when the field could not be resolved as an M2A relation (the interface is read-only) */
+  relationUnavailable: Ref<boolean>;
   allowedCollections: Ref<CollectionInfo[]>;
   allowedCollectionsForExisting: Ref<CollectionInfo[]>;
   m2aStructure: Ref<M2AFieldInfo | null>;

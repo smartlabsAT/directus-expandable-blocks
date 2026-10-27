@@ -1,3 +1,5 @@
+import type { PrimaryKey } from './directus';
+
 /**
  * Relation and M2A structure types for the expandable-blocks extension
  */
@@ -34,4 +36,21 @@ export interface M2AStructure {
   foreignKeyField: string;
   junctionField: string;
   sortField?: string;
+}
+
+/**
+ * Junction row of an M2A field as last loaded from the API. The extension never mutates it:
+ * it is the baseline the staged changes are computed against.
+ */
+export interface BaselineRow {
+  /** Junction primary key */
+  id: PrimaryKey;
+  /** Collection of the related block item */
+  collection: string;
+  /** Related item, null when it is missing or not readable for the current user */
+  item: Record<string, any> | null;
+  /** Junction sort value, null for unsorted relations or unsorted rows */
+  sort: number | null;
+  /** Raw related key stored on the junction row (also known when the item is not readable) */
+  itemKey: PrimaryKey | null;
 }

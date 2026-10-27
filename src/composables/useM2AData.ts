@@ -2,6 +2,7 @@ import { computed } from 'vue';
 import { logger } from '../utils/logger-wrapper';
 import { isValidPrimaryKey, isItemObject } from '../utils/validation';
 import { createApiClient } from '../services/api-client';
+import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { JunctionRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
@@ -25,7 +26,7 @@ export function useM2AData(
   const { getItemId, updateOriginalState, markBlockDirty } = ctx.stateFns;
   const { api, props, stores: { relationsStore, fieldsStore, collectionsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { mergedOptions } = ctx.ui;
-  const { relationInfo, allowedCollections, allowedCollectionsForExisting, m2aStructure } = ctx.data;
+  const { relationInfo, relation, relationUnavailable, allowedCollections, allowedCollectionsForExisting, m2aStructure } = ctx.data;
   
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
@@ -200,24 +201,23 @@ export function useM2AData(
   }
 
   /**
-   * Load relation info for junction handling
+   * Primary key field of a block collection
    */
-  async function loadRelationInfo() {
-    if (!relationInfo.value) {
-      const relations = relationsStore.getRelationsForField(props.collection, props.field);
-      if (relations && relations.length > 0) {
-        relationInfo.value = relations[0];
-      }
-    }
-    
-    // Load additional junction metadata if needed
-    if (relationInfo.value?.junctionCollection) {
-      try {
-        const junctionFields = await apiClient.getFieldsInfo(relationInfo.value.junctionCollection);
-        logger.debug('Junction fields loaded:', junctionFields);
-      } catch (error) {
-        logger.warn('Failed to load junction fields:', error);
-      }
+  function getItemPrimaryKeyField(collection: string): string {
+    return fieldsStore.getPrimaryKeyFieldForCollection?.(collection)?.field ?? DEFAULT_PRIMARY_KEY_FIELD;
+  }
+
+  /**
+   * Resolve the M2A relation (junction collection, foreign key, item/collection/sort fields)
+   * from the relations store. Nothing is guessed: an unresolvable field stays read-only.
+   */
+  function loadRelationInfo() {
+    relationInfo.value = relationsStore.getRelationsForField(props.collection, props.field)?.[0] ?? null;
+    relation.value = resolveM2ARelation(relationsStore, fieldsStore, props.collection, props.field);
+    relationUnavailable.value = relation.value === null;
+
+    if (!relation.value) {
+      logger.error('Field is not a resolvable M2A relation', { collection: props.collection, field: props.field });
     }
   }
 
@@ -254,34 +254,27 @@ export function useM2AData(
         clearStateTracking();
       }
       
-      const fields = ['*'];
-      
-      // Ensure we always include the item field
-      // For M2A relationships, the field is always 'item'
-      fields.push('item.*');
-      
+      const currentRelation = relation.value;
+      if (!currentRelation) {
+        // Unresolvable relation: nothing to load, the interface stays read-only
+        items.value = [];
+        isFullyInitialized.value = true;
+        return;
+      }
+
       const query = {
-        fields: fields,
+        fields: buildJunctionQueryFields(currentRelation, currentRelation.allowedCollections),
         limit: -1,
-        sort: relationInfo.value?.meta?.sort_field || undefined,
+        sort: currentRelation.sortField ?? undefined,
         filter: {
-          [relationInfo.value?.foreignKeyField || `${props.collection}_id`]: {
+          [currentRelation.foreignKeyField]: {
             _eq: props.primaryKey
           }
         }
       };
-      
-      const junctionCollection = relationInfo.value?.junctionCollection || `${props.collection}_${props.field}`;
-      const response = await apiClient.searchItems(junctionCollection, {
-        fields: fields,
-        limit: -1,
-        sort: relationInfo.value?.meta?.sort_field || undefined,
-        filter: {
-          [relationInfo.value?.foreignKeyField || `${props.collection}_id`]: {
-            _eq: props.primaryKey
-          }
-        }
-      });
+
+      const junctionCollection = currentRelation.junctionCollection;
+      const response = await apiClient.searchItems(junctionCollection, query);
       
       if (response.data) {
         const records = Array.isArray(response.data) ? response.data : [response.data];
@@ -295,19 +288,14 @@ export function useM2AData(
         
         // Transform records to ensure consistent structure
         const transformedRecords = records.map((record: any) => {
-          // Get the actual item data
-          let itemData = record.item;
-          
-          // If item is just an ID, we need to load it
-          if (typeof itemData === 'number' || typeof itemData === 'string') {
-            logger.warn('Item is just an ID, full data may not be loaded:', itemData);
-            itemData = { id: itemData };
-          }
-          
+          // Normalise the configured junction field names to the internal { id, collection, item } shape
+          const row = toInternalRow(record, currentRelation, getItemPrimaryKeyField);
+          const itemData = row.item ?? (row.itemKey !== null ? { [getItemPrimaryKeyField(row.collection)]: row.itemKey } : null);
+
           return {
             ...record,
-            id: record.id,
-            collection: record.collection,
+            id: row.id,
+            collection: row.collection,
             item: itemData
           };
         });
@@ -388,20 +376,21 @@ export function useM2AData(
           });
           
           // Add foreign key if not already present
-          if (relationInfo.value?.foreignKeyField && props.primaryKey && !junctionData[relationInfo.value.foreignKeyField]) {
+          if (relation.value?.foreignKeyField && props.primaryKey && !junctionData[relation.value.foreignKeyField]) {
             const primaryKeyValue = typeof props.primaryKey === 'string' && !isNaN(Number(props.primaryKey)) 
               ? Number(props.primaryKey) 
               : props.primaryKey;
-            junctionData[relationInfo.value.foreignKeyField] = primaryKeyValue;
+            junctionData[relation.value.foreignKeyField] = primaryKeyValue;
           }
           
           // Add sort value
-          if (relationInfo.value?.meta?.sort_field) {
-            junctionData[relationInfo.value.meta.sort_field] = items.value.length + newItems.length;
+          if (relation.value?.sortField) {
+            junctionData[relation.value.sortField] = items.value.length + newItems.length;
           }
           
           try {
-            const junctionCollection = relationInfo.value?.junctionCollection || `${props.collection}_${props.field}`;
+            if (!relation.value) throw new Error('M2A relation is not resolved');
+            const junctionCollection = relation.value.junctionCollection;
             const createdJunction = await apiClient.createItem(junctionCollection, junctionData);
             
             createdJunction['item'] = pastedItem['item'];
@@ -571,6 +560,9 @@ export function useM2AData(
    */
   async function initialize() {
     try {
+      // Resolve the junction configuration first; everything below depends on it
+      loadRelationInfo();
+
       // Analyze M2A structure
       await analyzeM2AStructure();
       
@@ -579,9 +571,6 @@ export function useM2AData(
       
       // Load allowed collections for existing
       await loadAllowedCollectionsForExisting();
-      
-      // Load relation info
-      await loadRelationInfo();
       
       // Load initial data
       await loadFullItemData();
