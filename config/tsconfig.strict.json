@@ -40,7 +40,6 @@
   },
   "include": [
     "../src/**/*",
-    "../vite.config.ts",
     "*.ts"
   ],
   "exclude": [

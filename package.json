@@ -25,7 +25,9 @@
   ],
   "type": "module",
   "files": [
-    "dist/",
+    "dist/index.js",
+    "dist/shared/index.js",
+    "dist/shared/index.d.ts",
     "README.md",
     "LICENSE",
     "package.json"
@@ -59,7 +61,9 @@
     "icon": "dashboard_customize"
   },
   "scripts": {
-    "build": "directus-extension build && node build-types.js && node config/scripts/verify-build-output.mjs",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "pnpm run clean && directus-extension build && node build-types.js && node config/scripts/verify-build-output.mjs",
+    "verify:pack": "node config/scripts/verify-pack.mjs",
     "dev": "directus-extension build -w --no-minify",
     "link": "directus-extension link",
     "type-check": "tsc --noEmit && echo '✅ TypeScript type-check passed!'",
