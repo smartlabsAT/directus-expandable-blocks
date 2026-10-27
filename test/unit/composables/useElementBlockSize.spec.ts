@@ -63,6 +63,18 @@ describe('useElementBlockSize', () => {
     expect(blockSize()).toBe(64);
   });
 
+  it('disconnects the observer when the component unmounts while the element is rendered', async () => {
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    const { wrapper } = mountProbe();
+    await nextTick();
+    const observer = FakeResizeObserver.instances[0];
+    expect(observer.disconnected).toBe(false);
+
+    wrapper.unmount();
+
+    expect(observer.disconnected).toBe(true);
+  });
+
   it('resets to 0 and disconnects when the element disappears or the component unmounts', async () => {
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
     const { wrapper, blockSize, show } = mountProbe();
