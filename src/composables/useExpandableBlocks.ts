@@ -391,20 +391,21 @@ export function useExpandableBlocks(
     });
     
     try {
+      // Watch the field value before the first load: Directus 12 renders the form with the main
+      // item and swaps in a version's or draft's delta once the versions are loaded - possibly
+      // while the blocks are still loading. A newer reload supersedes the initial one.
+      watchers.setupWatchers();
+
       // Load field options first
       await loadFieldOptions();
-      
+
       // Initialize M2A data
       await m2aData.initialize();
-      
+
       // Implement startExpanded option
       if (mergedOptions.value?.startExpanded && items.value.length > 0) {
         expandedItems.value = items.value.map(item => getItemId(item));
       }
-      
-      // Setup watchers
-      watchers.setupWatchers();
-      
     } catch (error) {
       logError('Error initializing expandable blocks', error);
       notificationsStore.add({
