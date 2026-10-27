@@ -176,6 +176,22 @@ describe('BlockHeader.vue', () => {
     });
   });
 
+  describe('Validation badge', () => {
+    it('shows an error badge when the block has validation errors', () => {
+      const wrapper = createWrapper({ hasErrors: true });
+
+      const badge = wrapper.find('.eb-error-badge');
+      expect(badge.exists()).toBe(true);
+      expect(badge.attributes('data-tooltip')).toBe('Required fields missing');
+    });
+
+    it('shows no error badge without validation errors', () => {
+      const wrapper = createWrapper();
+
+      expect(wrapper.find('.eb-error-badge').exists()).toBe(false);
+    });
+  });
+
   describe('Icon Fallback', () => {
     it('uses box icon as fallback when collection icon is null', () => {
       const wrapper = createWrapper({ collectionIcon: null });

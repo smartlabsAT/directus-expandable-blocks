@@ -21,6 +21,7 @@
           :can-update="canUpdateItem(item)"
           :is-deleted="isDeletedItem(item)"
           :usage-data="getBlockUsageData(item)"
+          :validation-errors="getBlockErrors(item)"
           @toggle-expand="$emit('toggle-expand', getItemId(item))"
           @update-item="$emit('update-item', index, $event)"
         >
@@ -42,6 +43,7 @@
               :usage-data="getBlockUsageData(item)"
               :has-any-usage-indicator="hasAnyUsageIndicator"
               :can-read="hasAccess(item)"
+              :has-errors="getBlockErrors(item).length > 0"
               @toggle-expand="$emit('toggle-expand', getItemId(item))"
             >
               <template #status>
@@ -164,6 +166,7 @@ const canUpdateItem = (item: JunctionRecord) => props.expandableBlocks.canUpdate
 const canDeleteItem = (item: JunctionRecord) => props.expandableBlocks.canDeleteItem(item);
 const isDeletedItem = (item: JunctionRecord) => props.expandableBlocks.isDeletedItem(item);
 const isRestrictedItem = (item: JunctionRecord) => props.expandableBlocks.isRestrictedItem(item);
+const getBlockErrors = (item: JunctionRecord) => props.expandableBlocks.getBlockErrors(item);
 
 /**
  * Whether the user may see the block's item: blocks of unreadable collections and blocks whose

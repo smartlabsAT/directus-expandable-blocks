@@ -21,12 +21,12 @@ vi.mock('vuedraggable', () => ({
 const mockComponents = {
   'block-item': {
     template: '<div class="block-item"><slot name="header" /><slot name="nested-blocks" /></div>',
-    props: ['item', 'isExpanded', 'loading', 'fields', 'disabled', 'compactMode', 'canRead', 'canUpdate', 'usageData'],
+    props: ['item', 'isExpanded', 'loading', 'fields', 'disabled', 'compactMode', 'canRead', 'canUpdate', 'usageData', 'validationErrors'],
     emits: ['toggle-expand', 'update-item']
   },
   'block-header': {
     template: '<div class="block-header"><slot name="status" /><slot name="actions" /></div>',
-    props: ['sortable', 'disabled', 'collectionIcon', 'isNew', 'isDirty', 'title', 'collectionName', 'showItemId', 'showCollectionName', 'itemId', 'isExpanded', 'usageCount', 'usageData', 'hasAnyUsageIndicator', 'canRead'],
+    props: ['sortable', 'disabled', 'collectionIcon', 'isNew', 'isDirty', 'title', 'collectionName', 'showItemId', 'showCollectionName', 'itemId', 'isExpanded', 'usageCount', 'usageData', 'hasAnyUsageIndicator', 'canRead', 'hasErrors'],
     emits: ['toggle-expand']
   },
   'block-status': {
@@ -57,6 +57,7 @@ const mockExpandableBlocks = {
   isBlockDirty: vi.fn(() => false),
   isDeletedItem: vi.fn((item) => item && item.item === null),
   isRestrictedItem: vi.fn(() => false),
+  getBlockErrors: vi.fn(() => []),
   getItemTitle: vi.fn((item) => item.item?.title || 'Untitled'),
   getCollectionName: vi.fn((item) => {
     const groups = [
@@ -321,6 +322,19 @@ describe('BlockList.vue', () => {
 
       expect(wrapper.findComponent({ name: 'block-actions' }).props('disabled')).toBe(true);
       expect(wrapper.findComponent({ name: 'block-status' }).props('allowChange')).toBe(false);
+    });
+  });
+
+  describe('Validation', () => {
+    it('passes each block\'s validation errors to its form and header', () => {
+      const errors = [{ field: 'headline', type: 'required' }];
+      const wrapper = createWrapper({
+        modelValue: [{ id: 'new_1', collection: 'headline', item: {} }],
+        expandableBlocks: { ...mockExpandableBlocks, getBlockErrors: vi.fn(() => errors) }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-item' }).props('validationErrors')).toEqual(errors);
+      expect(wrapper.findComponent({ name: 'block-header' }).props('hasErrors')).toBe(true);
     });
   });
 

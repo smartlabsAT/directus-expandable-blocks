@@ -187,7 +187,7 @@ export class M2AHelper {
   }
 
   /**
-   * Create default data for a collection, initializing all M2A fields
+   * Values a new block item starts with: the collection's schema defaults (like the native item drawer)
    */
   getDefaultDataForCollection(collection: string): any {
     const defaultData: any = {};
@@ -207,52 +207,10 @@ export class M2AHelper {
           return;
         }
         
-        // Use schema default if available
+        // Only schema defaults, like the native item drawer: an invented '' or 0 would count as a
+        // submitted value and let a required field pass validation empty (#89)
         if (isNotNullish(field.schema?.default_value)) {
           defaultData[field.field] = field.schema.default_value;
-          return;
-        }
-        
-        // Set defaults based on field type
-        switch (field.type) {
-          case 'string':
-          case 'text':
-            defaultData[field.field] = '';
-            break;
-          case 'integer':
-          case 'bigInteger':
-          case 'float':
-          case 'decimal':
-            // Check if it's a foreign key field - FKs should be null, not 0
-            if (field.schema?.foreign_key_table) {
-              defaultData[field.field] = null;
-              logger.debug(`Setting FK field ${field.field} to null (references ${field.schema.foreign_key_table})`);
-            } else {
-              defaultData[field.field] = 0;
-            }
-            break;
-          case 'boolean':
-            defaultData[field.field] = false;
-            break;
-          case 'json':
-          case 'csv':
-            defaultData[field.field] = null;
-            break;
-          case 'uuid':
-          case 'hash':
-            defaultData[field.field] = null;
-            break;
-          case 'date':
-          case 'dateTime':
-          case 'time':
-          case 'timestamp':
-            defaultData[field.field] = null;
-            break;
-          default:
-            // For alias fields (like M2A), don't include in defaults
-            if (field.type !== 'alias') {
-              defaultData[field.field] = null;
-            }
         }
       });
       

@@ -89,6 +89,7 @@
               :disabled="disabled || canUpdate === false"
               :badge="null"
               :autofocus="false"
+              :validation-errors="validationErrors ?? []"
               :show-validation-errors="false"
               @update:model-value="$emit('update-item', $event)"
             />
@@ -105,6 +106,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { ItemRecord, JunctionRecord } from '../types';
+import type { InlineValidationError } from '../composables/useBlockValidation';
 
 interface Props {
   item: JunctionRecord;
@@ -134,6 +136,8 @@ interface Props {
     }>;
     usageSummary?: Record<string, unknown>;
   } | null;
+  /** Required-field errors of this block, shown at its fields */
+  validationErrors?: InlineValidationError[];
 }
 
 const props = defineProps<Props>();

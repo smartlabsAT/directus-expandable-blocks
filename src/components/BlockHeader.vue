@@ -47,6 +47,14 @@
         <template v-else>{{ title }}</template>
       </span>
 
+      <v-icon
+        v-if="hasErrors"
+        v-tooltip="'Required fields missing'"
+        name="error"
+        x-small
+        class="eb-error-badge"
+      />
+
       <span v-if="showItemId && !isNew && canRead !== false" class="item-id">
         ID: {{ itemId }}
       </span>
@@ -129,6 +137,8 @@ interface Props {
   };
   hasAnyUsageIndicator?: boolean;
   canRead?: boolean;
+  /** The block has validation errors (required fields missing) */
+  hasErrors?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -279,6 +289,12 @@ const usageTooltip = computed(() => {
   font-size: 12px;
   color: var(--theme--foreground-subdued);
   white-space: nowrap;
+}
+
+/* Required fields missing in this block */
+.eb-error-badge {
+  --v-icon-color: var(--theme--danger);
+  flex-shrink: 0;
 }
 
 .collection-chip {

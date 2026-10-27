@@ -3,6 +3,7 @@ import { useApi, useStores } from '@directus/extensions-sdk';
 import { M2AHelper, type M2AFieldInfo } from '../utils/m2a-helper';
 import type { M2ARelationConfig } from '../utils/m2a-relation';
 import { deepEqual, getLinkedItemRef } from '../utils/helpers';
+import { isExistingLink } from '../utils/validation';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 import { createRowAccess } from '../utils/collection-access';
@@ -13,6 +14,7 @@ import { useBlockActions } from './useBlockActions';
 import { useM2AData } from './useM2AData';
 import { useBlockWatchers } from './useBlockWatchers';
 import { useUIHelpers } from './useUIHelpers';
+import { useBlockValidation } from './useBlockValidation';
 import { usePermissionChecks } from './usePermissionChecks';
 import type { 
   ExpandableBlocksOptions, 
@@ -137,6 +139,7 @@ export function useExpandableBlocks(
     loading,
     isReloading,
     baseline,
+    linkBaselines,
     isBlockDirty,
     discardBlock,
     getBaselineRow,
@@ -247,6 +250,19 @@ export function useExpandableBlocks(
 
   /** References to items that no longer exist (rows the user merely cannot see are not counted) */
   const deletedItemsCount = computed(() => items.value.filter((item) => rowAccess.isDeletedItem(item)).length);
+
+  // Required fields (#89): reported to Directus' nested validation, which blocks the parent's save
+  const validation = useBlockValidation({
+    field: props.field,
+    items,
+    getItemId,
+    // Linked existing items are not created, so they need not submit every required field
+    isNewItem: (row) => isNewItem(row) && !isExistingLink(row.id),
+    getOriginalItem: (rowId) => getBaselineRow(rowId)?.item ?? linkBaselines.value.get(rowId) ?? null,
+    getFieldsForItem: (row) => uiHelpers.getFieldsForItem(row),
+    getItemTitle: (row) => uiHelpers.getItemTitle(row),
+    isEnabled: () => !props.disabled
+  });
   const permissions = usePermissionChecks(computed(() => mergedOptions.value));
   
   // Computed collections filtered by permissions
@@ -561,6 +577,9 @@ export function useExpandableBlocks(
     
     // From useM2AData
     reload: m2aData.reload,
+
+    // Validation
+    getBlockErrors: validation.getBlockErrors,
     
     // Permissions
     ...permissions

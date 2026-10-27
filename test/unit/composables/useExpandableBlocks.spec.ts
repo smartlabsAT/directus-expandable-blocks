@@ -15,6 +15,7 @@ const { blockStateMock } = vi.hoisted(() => ({
       loading: ref(false),
       isReloading: ref(false),
       baseline: ref(new Map()),
+      linkBaselines: ref(new Map()),
       getItemId: vi.fn((item: { id: unknown }) => item.id),
       isNewItem: vi.fn((item: { id: unknown }) => typeof item.id === 'string' && item.id.startsWith('new_')),
       isBlockDirty: vi.fn(() => false),
@@ -59,6 +60,13 @@ vi.mock('@/composables/useM2AData', () => ({
 vi.mock('@/composables/useUIHelpers', () => ({
   useUIHelpers: vi.fn(() => ({
     // Add any UI helper methods that are spread into the return value
+  }))
+}));
+
+vi.mock('@/composables/useBlockValidation', () => ({
+  useBlockValidation: vi.fn(() => ({
+    blockErrors: { value: new Map() },
+    getBlockErrors: vi.fn(() => [])
   }))
 }));
 
@@ -126,7 +134,8 @@ vi.mock('@/utils/helpers', () => ({
 }));
 
 vi.mock('@/utils/validation', () => ({
-  isItemObject: vi.fn((item) => typeof item === 'object' && item !== null)
+  isItemObject: vi.fn((item) => typeof item === 'object' && item !== null),
+  isExistingLink: vi.fn((id) => String(id).startsWith('existing_'))
 }));
 
 // Mock Directus SDK
@@ -447,6 +456,38 @@ describe('useExpandableBlocks', () => {
       const composable = useExpandableBlocks(props, emit);
 
       expect(composable.deletedItemsCount.value).toBe(1);
+    });
+  });
+
+  describe('Required-field validation', () => {
+    it('validates linked existing items as existing and diffs them against their link baseline', async () => {
+      const vue = await import('vue');
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
+      useBlockState.mockReturnValueOnce(blockStateMock(vue, {
+        isNewItem: vi.fn(() => true),
+        getBaselineRow: vi.fn(() => undefined),
+        linkBaselines: vue.ref(new Map([['existing_1', { id: 5, headline: 'Linked' }]]))
+      }));
+
+      useExpandableBlocks(props, emit);
+
+      const deps = useBlockValidation.mock.calls.at(-1)![0];
+      expect(deps.field).toBe('content_blocks');
+      expect(deps.isNewItem({ id: 'existing_1', collection: 'headline', item: {} })).toBe(false);
+      expect(deps.isNewItem({ id: 'new_1', collection: 'headline', item: {} })).toBe(true);
+      expect(deps.getOriginalItem('existing_1')).toEqual({ id: 5, headline: 'Linked' });
+    });
+
+    it('reports validation errors only while the field is editable', async () => {
+      const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
+
+      useExpandableBlocks(props, emit);
+      const deps = useBlockValidation.mock.calls.at(-1)![0];
+
+      expect(deps.isEnabled()).toBe(true);
+      props.disabled = true;
+      expect(deps.isEnabled()).toBe(false);
     });
   });
 

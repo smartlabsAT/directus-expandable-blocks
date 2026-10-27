@@ -371,28 +371,16 @@ describe('M2AHelper', () => {
   });
 
   describe('getDefaultDataForCollection', () => {
-    it('returns default data based on collection fields', () => {
+    it('returns only schema default values, like the native item drawer', () => {
       const result = m2aHelper.getDefaultDataForCollection('content_text');
-      
+
       expect(result).toEqual({
-        title: '',
-        content: '',
         status: 'draft',
         sort: 0
       });
     });
 
-    it('uses schema default values when available', () => {
-      const result = m2aHelper.getDefaultDataForCollection('content_image');
-      
-      expect(result).toEqual({
-        url: '',
-        alt: '',
-        status: 'draft'
-      });
-    });
-
-    it('provides sensible defaults by field type', () => {
+    it('never invents type-based defaults that would count as submitted values', () => {
       mockStores.useFieldsStore().getFieldsForCollection.mockReturnValueOnce([
         { field: 'text_field', type: 'string' },
         { field: 'number_field', type: 'integer' },
@@ -401,114 +389,43 @@ describe('M2AHelper', () => {
         { field: 'date_field', type: 'dateTime' },
         { field: 'fk_field', type: 'integer', schema: { foreign_key_table: 'other_table' } }
       ]);
-      
-      const result = m2aHelper.getDefaultDataForCollection('test');
-      
-      expect(result).toEqual({
-        text_field: '',
-        number_field: 0,
-        bool_field: false,
-        json_field: null,
-        date_field: null,
-        fk_field: null // Foreign keys should be null
-      });
+
+      expect(m2aHelper.getDefaultDataForCollection('test')).toEqual({});
+    });
+
+    it('keeps falsy schema defaults', () => {
+      mockStores.useFieldsStore().getFieldsForCollection.mockReturnValueOnce([
+        { field: 'count', type: 'integer', schema: { default_value: 0 } },
+        { field: 'active', type: 'boolean', schema: { default_value: false } },
+        { field: 'label', type: 'string', schema: { default_value: '' } }
+      ]);
+
+      expect(m2aHelper.getDefaultDataForCollection('test')).toEqual({ count: 0, active: false, label: '' });
     });
 
     it('ignores system fields', () => {
       mockStores.useFieldsStore().getFieldsForCollection.mockReturnValueOnce([
-        { field: 'id', type: 'integer' },
-        { field: 'user_created', type: 'uuid' },
-        { field: 'user_updated', type: 'uuid' },
-        { field: 'date_created', type: 'dateTime' },
-        { field: 'date_updated', type: 'dateTime' },
-        { field: 'title', type: 'string' }
+        { field: 'id', type: 'integer', schema: { default_value: 1 } },
+        { field: 'user_created', type: 'uuid', schema: { default_value: 'x' } },
+        { field: 'title', type: 'string', schema: { default_value: 'Title' } }
       ]);
-      
-      const result = m2aHelper.getDefaultDataForCollection('test');
-      
-      expect(result).toEqual({
-        title: ''
-      });
-      expect(result).not.toHaveProperty('id');
-      expect(result).not.toHaveProperty('user_created');
+
+      expect(m2aHelper.getDefaultDataForCollection('test')).toEqual({ title: 'Title' });
     });
 
     it('ignores hidden fields', () => {
       mockStores.useFieldsStore().getFieldsForCollection.mockReturnValueOnce([
-        { field: 'visible_field', type: 'string', meta: { hidden: false } },
-        { field: 'hidden_field', type: 'string', meta: { hidden: true } },
-        { field: 'no_meta_field', type: 'string' }
+        { field: 'visible_field', type: 'string', meta: { hidden: false }, schema: { default_value: 'a' } },
+        { field: 'hidden_field', type: 'string', meta: { hidden: true }, schema: { default_value: 'b' } }
       ]);
-      
-      const result = m2aHelper.getDefaultDataForCollection('test');
-      
-      expect(result).toEqual({
-        visible_field: '',
-        no_meta_field: ''
-      });
-      expect(result).not.toHaveProperty('hidden_field');
+
+      expect(m2aHelper.getDefaultDataForCollection('test')).toEqual({ visible_field: 'a' });
     });
 
     it('handles collections with no fields', () => {
       mockStores.useFieldsStore().getFieldsForCollection.mockReturnValueOnce([]);
-      
-      const result = m2aHelper.getDefaultDataForCollection('empty');
-      
-      expect(result).toEqual({});
-    });
 
-    it('ignores alias fields', () => {
-      mockStores.useFieldsStore().getFieldsForCollection.mockReturnValueOnce([
-        { field: 'regular_field', type: 'string' },
-        { field: 'm2a_field', type: 'alias', meta: { interface: 'm2a' } }
-      ]);
-      
-      const result = m2aHelper.getDefaultDataForCollection('test');
-      
-      expect(result).toEqual({
-        regular_field: ''
-      });
-      expect(result).not.toHaveProperty('m2a_field');
-    });
-  });
-
-  describe('Field type defaults', () => {
-    it('handles all common field types', () => {
-      mockStores.useFieldsStore().getFieldsForCollection.mockReturnValueOnce([
-        { field: 'string', type: 'string' },
-        { field: 'text', type: 'text' },
-        { field: 'integer', type: 'integer' },
-        { field: 'bigInteger', type: 'bigInteger' },
-        { field: 'float', type: 'float' },
-        { field: 'decimal', type: 'decimal' },
-        { field: 'boolean', type: 'boolean' },
-        { field: 'date', type: 'date' },
-        { field: 'time', type: 'time' },
-        { field: 'dateTime', type: 'dateTime' },
-        { field: 'timestamp', type: 'timestamp' },
-        { field: 'json', type: 'json' },
-        { field: 'uuid', type: 'uuid' },
-        { field: 'hash', type: 'hash' },
-        { field: 'csv', type: 'csv' }
-      ]);
-      
-      const result = m2aHelper.getDefaultDataForCollection('test');
-      
-      expect(result.string).toBe('');
-      expect(result.text).toBe('');
-      expect(result.integer).toBe(0);
-      expect(result.bigInteger).toBe(0);
-      expect(result.float).toBe(0);
-      expect(result.decimal).toBe(0);
-      expect(result.boolean).toBe(false);
-      expect(result.date).toBe(null);
-      expect(result.time).toBe(null);
-      expect(result.dateTime).toBe(null);
-      expect(result.timestamp).toBe(null);
-      expect(result.json).toBe(null);
-      expect(result.uuid).toBe(null);
-      expect(result.hash).toBe(null);
-      expect(result.csv).toBe(null);
+      expect(m2aHelper.getDefaultDataForCollection('empty')).toEqual({});
     });
   });
 });

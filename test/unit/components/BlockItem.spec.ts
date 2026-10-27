@@ -7,7 +7,7 @@ import BlockItem from '@/components/BlockItem.vue';
 const mockComponents = {
   'v-form': {
     template: '<form><slot /></form>',
-    props: ['modelValue', 'fields', 'initialValues', 'disabled', 'primaryKey', 'badge', 'autofocus', 'showValidationErrors'],
+    props: ['modelValue', 'fields', 'initialValues', 'disabled', 'primaryKey', 'badge', 'autofocus', 'showValidationErrors', 'validationErrors'],
     emits: ['update:modelValue']
   },
   'v-progress-circular': {
@@ -190,6 +190,15 @@ describe('BlockItem.vue', () => {
       
       // Verify the component computes itemData correctly
       expect(wrapper.vm.itemData.id).toBe(1);
+    });
+  });
+
+  describe('Validation', () => {
+    it('passes the block\'s validation errors to its inline form', () => {
+      const validationErrors = [{ field: 'headline', type: 'required' }];
+      const wrapper = createWrapper({ isExpanded: true, validationErrors });
+
+      expect(wrapper.findComponent(mockComponents['v-form']).props('validationErrors')).toEqual(validationErrors);
     });
   });
 
