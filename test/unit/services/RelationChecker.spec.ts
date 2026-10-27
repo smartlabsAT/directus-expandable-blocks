@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { RelationChecker, isSameUsageLocation, partitionUsageLocations } from '@/services/RelationChecker';
+import { RelationChecker, isSameUsageLocation, partitionUsageLocations, toBlockUsageInfo } from '@/services/RelationChecker';
+import type { ItemUsageEntry } from '@/services/usage-service';
 
 // Mock the API client
 const mockGetItemUsage = vi.fn();
@@ -270,6 +271,43 @@ describe('RelationChecker', () => {
 
       expect(current).toEqual([{ collection: 'pages', id: 5 }]);
       expect(external).toEqual([{ collection: 'expandable', id: 5 }, { collection: 'pages', id: 7 }]);
+    });
+  });
+
+  describe('toBlockUsageInfo', () => {
+    const current = { collection: 'pages', id: 5 };
+    const verified = (locations: Array<{ collection: string; id: number | string }>): ItemUsageEntry => ({
+      status: 'verified',
+      locations,
+      summary: { total_count: locations.length }
+    });
+
+    it('returns null when the block is only used on the item being edited', () => {
+      expect(toBlockUsageInfo(verified([{ collection: 'pages', id: 5 }]), current)).toBeNull();
+    });
+
+    it('counts other places and additional uses on the item being edited', () => {
+      const usage = toBlockUsageInfo(verified([
+        { collection: 'pages', id: 5 },
+        { collection: 'pages', id: '5' },
+        { collection: 'pages', id: 7 }
+      ]), current);
+
+      expect(usage).toMatchObject({ usageCount: 2, externalCount: 1, internalCount: 1 });
+      expect(usage?.externalLocations).toEqual([{ collection: 'pages', id: 7 }]);
+    });
+
+    it('treats another collection with the same id as another place', () => {
+      const usage = toBlockUsageInfo(verified([
+        { collection: 'pages', id: 5 },
+        { collection: 'expandable', id: 5 }
+      ]), current);
+
+      expect(usage).toMatchObject({ externalCount: 1, internalCount: 0 });
+    });
+
+    it('returns null for unverified usage', () => {
+      expect(toBlockUsageInfo({ status: 'unverified', reason: 'rate-limited' }, current)).toBeNull();
     });
   });
 });

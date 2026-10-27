@@ -150,6 +150,7 @@ const mockExpandableBlocks = {
   getBlockUsageData: vi.fn(() => null),
   hasAnyUsageIndicator: false,
   loadBlockUsageData: vi.fn(),
+  usageKeySignature: ref(''),
   shouldShowCollectionName: ref(true),
   allowStatusChange: ref(true),
   canAddBlocks: ref(true),

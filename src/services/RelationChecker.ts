@@ -1,6 +1,7 @@
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { createApiClient } from './api-client';
 import type { IDirectusApiClient } from './api-client.types';
+import type { ItemUsageEntry, UsageLocation } from './usage-service';
 
 export interface ItemUsageLocation {
   collection: string;
@@ -77,6 +78,50 @@ export function partitionUsageLocations<T extends Pick<ItemUsageLocation, 'colle
     (isSameUsageLocation(location, current) ? partition.current : partition.external).push(location);
   }
   return partition;
+}
+
+/** Usage of one block as shown in the block list (link chip and expanded notice). */
+export interface BlockUsageInfo {
+  usageCount: number;
+  externalCount: number;
+  internalCount: number;
+  externalLocations: UsageLocation[];
+  usageSummary: {
+    total_count: number;
+    by_collection: Record<string, number>;
+    by_status: Record<string, number>;
+  };
+}
+
+/**
+ * Block-list view of verified usage: places outside the item being edited plus additional
+ * uses on it (the block itself is one use). Null when there is nothing to show or the usage
+ * is not verified.
+ */
+export function toBlockUsageInfo(
+  entry: ItemUsageEntry,
+  current: UsageLocationRef | null | undefined
+): BlockUsageInfo | null {
+  if (entry.status !== 'verified') {
+    return null;
+  }
+  const { current: onCurrent, external } = partitionUsageLocations(entry.locations, current);
+  const externalCount = external.length;
+  const internalCount = onCurrent.length > 0 ? onCurrent.length - 1 : 0;
+  if (externalCount === 0 && internalCount === 0) {
+    return null;
+  }
+  return {
+    usageCount: externalCount + internalCount,
+    externalCount,
+    internalCount,
+    externalLocations: external.map((location) => ({ ...location })),
+    usageSummary: {
+      total_count: entry.summary.total_count || entry.locations.length,
+      by_collection: { ...(entry.summary.by_collection || {}) },
+      by_status: { ...(entry.summary.by_status || {}) }
+    }
+  };
 }
 
 interface DirectusAPI {

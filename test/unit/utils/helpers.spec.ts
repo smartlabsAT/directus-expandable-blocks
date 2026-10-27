@@ -3,6 +3,7 @@ import {
   buildM2AFieldsString,
   extractItemTitle,
   getActualItemId,
+  getLinkedItemRef,
   isNewItem,
   parseAllowedCollections,
   deepClone
@@ -333,6 +334,29 @@ describe('helpers', () => {
       
       // The implementation doesn't handle circular references, so it will throw
       expect(() => deepClone(obj)).toThrow('Maximum call stack size exceeded');
+    });
+  });
+
+
+  describe('getLinkedItemRef', () => {
+    it('returns collection and content item id of a saved block', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: { id: 42 } }))
+        .toEqual({ collection: 'content_text', id: 42 });
+    });
+
+    it('accepts an unexpanded item id', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: 42 }))
+        .toEqual({ collection: 'content_text', id: 42 });
+    });
+
+    it('never falls back to the junction id for deleted items', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: null as any })).toBeNull();
+    });
+
+    it('ignores unsaved junction rows and rows without collection', () => {
+      expect(getLinkedItemRef({ id: 'new_1', collection: 'content_text', item: { id: 42 } })).toBeNull();
+      expect(getLinkedItemRef({ id: 10, collection: '', item: { id: 42 } })).toBeNull();
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: { title: 'no id' } as any })).toBeNull();
     });
   });
 

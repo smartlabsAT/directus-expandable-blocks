@@ -202,6 +202,7 @@ const {
   getM2AFields: _getM2AFields,
   formatFieldName: _formatFieldName,
   loadBlockUsageData,
+  usageKeySignature,
   canReadItem: _canReadItem,
   canUpdateItem: _canUpdateItem,
   
@@ -319,16 +320,20 @@ function handleDeleteCancel() {
   deleteUsageError.value = null;
 }
 
-// Store debounced function for cleanup
-const debouncedLoadUsageData = debounce(async (newItems, oldItems) => {
-  // Only reload if there are actual items and the count changed
-  if (newItems && oldItems && newItems.length !== oldItems.length && isMounted.value) {
-    await loadBlockUsageData();
-  }
-}, 1000);
+/** Coalesces bursts of block changes into one usage reload. */
+const USAGE_RELOAD_DEBOUNCE_MS = 1000;
 
-// Watch for changes in items to reload usage data
-const stopWatcher = watch(items, debouncedLoadUsageData);
+// Store debounced function for cleanup
+const debouncedLoadUsageData = debounce(() => {
+  if (isMounted.value) {
+    void loadBlockUsageData();
+  }
+}, USAGE_RELOAD_DEBOUNCE_MS);
+
+// Reload usage only when the set of linked items changes (not on reorder, edits or
+// status changes). loadBlockUsageData() skips sets it already loaded, e.g. the one
+// loaded by onMounted below.
+const stopWatcher = watch(usageKeySignature, () => debouncedLoadUsageData());
 
 // Initialize on mount
 onMounted(async () => {

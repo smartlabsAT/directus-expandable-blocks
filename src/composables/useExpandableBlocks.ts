@@ -1,12 +1,11 @@
 import { ref, computed, nextTick, markRaw, type Ref } from 'vue';
 import { useApi, useStores } from '@directus/extensions-sdk';
 import { M2AHelper, type M2AFieldInfo } from '../utils/m2a-helper';
-import { deepClone, deepEqual, getActualItemId } from '../utils/helpers';
+import { deepClone, deepEqual, getLinkedItemRef } from '../utils/helpers';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { isItemObject } from '../utils/validation';
-import { createApiClient } from '../services/api-client';
-import type { IDirectusApiClient } from '../services/api-client.types';
-import { partitionUsageLocations } from '../services/RelationChecker';
+import { getUsageService, usageKey, type ItemRef } from '../services/usage-service';
+import { toBlockUsageInfo, type BlockUsageInfo } from '../services/RelationChecker';
 import { useBlockState } from './useBlockState';
 import { useBlockActions } from './useBlockActions';
 import { useM2AData } from './useM2AData';
@@ -51,9 +50,9 @@ export function useExpandableBlocks(
   const notificationsStore = useNotificationsStore() as DirectusNotificationsStore;
   const permissionsStore = usePermissionsStore ? usePermissionsStore() : null;
 
-  // Initialize M2A Helper and API Client
+  // Initialize M2A Helper and the shared (session-wide) usage service
   const m2aHelper = new M2AHelper(api, stores);
-  const apiClient: IDirectusApiClient = createApiClient(api);
+  const usageService = getUsageService(api);
 
   // Local state
   const relationInfo = ref<RelationInfo | null>(null);
@@ -72,8 +71,12 @@ export function useExpandableBlocks(
   ];
   
   // Usage data state - use markRaw to prevent Vue reactivity
-  const blockUsageDataStore = ref<Record<string, any>>(markRaw({}));
+  const blockUsageDataStore = ref<Record<string, BlockUsageInfo>>(markRaw({}));
   const blockUsageData = computed(() => blockUsageDataStore.value);
+  /** Signature of the item set whose usage was last requested (null = retry allowed). */
+  let lastUsageSignature: string | null = null;
+  /** Running forced refresh, shared by concurrent after-save triggers. */
+  let usageRefresh: Promise<void> | null = null;
 
   // Computed properties
   const sortable = computed(() => mergedOptions.value?.enableSorting !== false);
@@ -129,6 +132,24 @@ export function useExpandableBlocks(
     getItemId,
     isNewItem
   } = blockState;
+
+  /** Persisted content items linked by the blocks (unique; unsaved and deleted rows excluded). */
+  const usageRefs = computed<ItemRef[]>(() => {
+    const seen = new Set<string>();
+    const refs: ItemRef[] = [];
+    for (const item of items.value) {
+      const ref = getLinkedItemRef(item);
+      if (!ref) continue;
+      const key = usageKey(ref);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      refs.push(ref);
+    }
+    return refs;
+  });
+
+  /** Changes only when the set of linked items changes - not on reorder, edits or status changes. */
+  const usageKeySignature = computed(() => usageRefs.value.map(usageKey).sort().join('|'));
 
   // Create context object
   const ctx: ExpandableBlocksContext = {
@@ -194,7 +215,17 @@ export function useExpandableBlocks(
   // Initialize composables with context
   const blockActions = useBlockActions(ctx);
   const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
-  const watchers = useBlockWatchers(ctx, updateOriginalItemOrder, clearStateTracking, m2aData.loadFullItemData, m2aData.processPasteData);
+  /**
+   * Reload blocks; after a save also refresh usage, because the saved links of
+   * this parent changed (not awaited: watchers must not wait for usage requests).
+   */
+  async function loadFullItemDataAndRefreshUsage(isAfterSave: boolean = false): Promise<void> {
+    await m2aData.loadFullItemData(isAfterSave);
+    if (isAfterSave) {
+      void refreshBlockUsageData();
+    }
+  }
+  const watchers = useBlockWatchers(ctx, updateOriginalItemOrder, clearStateTracking, loadFullItemDataAndRefreshUsage, m2aData.processPasteData);
   const uiHelpers = useUIHelpers(ctx);
   const permissions = usePermissionChecks(computed(() => mergedOptions.value));
   
@@ -393,170 +424,74 @@ export function useExpandableBlocks(
   }
 
   /**
-   * Load usage data for existing blocks
+   * Load usage data for existing blocks.
+   * Uses one batched request per collection via the shared, cached usage
+   * service (never one request per block) and skips item sets it already loaded.
+   * @param options.force - Bypass cached usage, e.g. after the parent item was saved
    */
-  async function loadBlockUsageData() {
+  async function loadBlockUsageData(options: { force?: boolean } = {}): Promise<void> {
+    const refs = usageRefs.value;
+    const signature = usageKeySignature.value;
+    if (refs.length === 0 || (!options.force && signature === lastUsageSignature)) {
+      return;
+    }
+    lastUsageSignature = signature;
+
     try {
-      // First check if usage tracking is available at all
-      const hasUsageTracking = await apiClient.isFeatureAvailable('usageTracking');
-      
-      // If API is not available, skip loading usage data entirely
-      if (!hasUsageTracking) {
-        logDebug('Usage tracking not available, skipping usage data loading');
-        return;
+      const entries = await usageService.fetchUsage(refs, { force: options.force });
+      // Usages on the item being edited are matched by collection AND id
+      const currentItem = { collection: props.collection, id: props.primaryKey };
+      const nextUsageData: Record<string, BlockUsageInfo> = { ...blockUsageDataStore.value };
+      let complete = true;
+
+      entries.forEach((entry, key) => {
+        if (entry.status !== 'verified') {
+          // Unknown is not "unused": keep the last known data and allow a later retry
+          complete = false;
+          return;
+        }
+        const usage = toBlockUsageInfo(entry, currentItem);
+        if (usage) {
+          nextUsageData[key] = usage;
+        } else {
+          delete nextUsageData[key];
+        }
+      });
+
+      if (!complete && lastUsageSignature === signature) {
+        lastUsageSignature = null;
       }
-      
-      // Get all existing item IDs grouped by collection
-      const itemsByCollection = new Map<string, (string | number)[]>();
-      
-      items.value.forEach(item => {
-        if (!isNewItem(item)) {
-          const collection = item.collection;
-          const itemId = getActualItemId(item);
-          
-          if (collection && itemId) {
-            if (!itemsByCollection.has(collection)) {
-              itemsByCollection.set(collection, []);
-            }
-            itemsByCollection.get(collection)!.push(itemId);
-          }
-        }
-      });
-      
-      // Collect all usage data updates
-      const newUsageData: Record<string, any> = {};
-      
-      // Load usage data for each collection
-      const currentParentId = props.primaryKey; // Define once at the beginning
-      
-      const usagePromises = Array.from(itemsByCollection.entries()).map(async ([collection, ids]) => {
-        try {
-          // We already know the API is available from the check above
-          // Use custom API to get usage data for each item
-          const usageDataPromises = ids.map(async (id) => {
-            const usage = await apiClient.getItemUsage(collection, id);
-            if (usage) {
-              return {
-                id,
-                usage_summary: usage.usage_summary,
-                usage_locations: usage.usage_locations
-              };
-            }
-            return { id };
-          });
-          const responseData = await Promise.all(usageDataPromises);
-          
-          // Store usage data by item ID
-          
-          // Ensure response data exists and is an array
-          if (!Array.isArray(responseData)) {
-            logWarn('Invalid response data from API', { collection, responseData });
-            return;
-          }
-          
-          responseData.forEach((item: any) => {
-            // Skip items with no permission or invalid data
-            if (!item || typeof item !== 'object' || item._no_permission) {
-              return;
-            }
-            
-            // Ensure item has an id
-            if (!item.id) {
-              logWarn('Item missing id', { item });
-              return;
-            }
-            
-            // Filter out usage from current context (page/item we're currently editing)
-            if (item.usage_summary?.total_count > 0) {
-              const allUsageLocations = Array.isArray(item.usage_locations) ? item.usage_locations : [];
-              
-              // Split into usages on the item being edited (same collection AND id) and elsewhere;
-              // an id alone is ambiguous across parent collections (pages #5 vs expandable #5).
-              const { current: currentPageLocations, external: externalLocations } = partitionUsageLocations(
-                allUsageLocations,
-                { collection: props.collection, id: currentParentId }
-              );
-              const locationsOnCurrentPage = currentPageLocations.length;
-              
-              // Calculate counts
-              const externalCount = externalLocations.length;
-              // Internal count is how many MORE times it's used on this page (minus the current one)
-              const internalCount = locationsOnCurrentPage > 0 ? locationsOnCurrentPage - 1 : 0;
-              
-              // Store usage info if there are any usages (external OR internal)
-              if (externalCount > 0 || internalCount > 0) {
-                const key = `${collection}:${item.id}`;
-                // Create plain object without Vue reactivity proxies
-                const usageInfo = {
-                  usageCount: externalCount + internalCount, // Total visible count
-                  externalCount,
-                  internalCount,
-                  externalLocations,
-                  usageSummary: {
-                    total_count: item.usage_summary?.total_count || 0, // Keep original total
-                    by_collection: item.usage_summary?.by_collection || {},
-                    by_status: item.usage_summary?.by_status || {}
-                  }
-                };
-                
-                // Ensure we're not storing Vue reactive objects
-                newUsageData[key] = JSON.parse(JSON.stringify(usageInfo));
-              }
-            }
-          });
-        } catch (error) {
-          logError(`Error loading usage data for ${collection}`, error);
-        }
-      });
-      
-      await Promise.all(usagePromises);
-      
-      // Update blockUsageData once with all collected data
-      // Create new marked raw object to prevent reactivity
-      blockUsageDataStore.value = markRaw({ ...blockUsageDataStore.value, ...newUsageData });
-      
+      // Update once with a raw object to avoid deep reactivity on large pages
+      blockUsageDataStore.value = markRaw(nextUsageData);
     } catch (error) {
+      lastUsageSignature = null;
       logError('Error loading block usage data', error);
     }
+  }
+
+  /**
+   * Force-reload usage of all blocks; concurrent callers share one run.
+   */
+  function refreshBlockUsageData(): Promise<void> {
+    if (!usageRefresh) {
+      usageRefresh = loadBlockUsageData({ force: true }).finally(() => {
+        usageRefresh = null;
+      });
+    }
+    return usageRefresh;
   }
   
   /**
    * Get usage data for a specific block
    */
-  function getBlockUsageData(item: JunctionRecord) {
-    try {
-      if (!item || typeof item !== 'object') {
-        return null;
-      }
-      
-      const collection = item.collection;
-      const itemId = getActualItemId(item);
-      
-      if (!collection || !itemId || isNewItem(item)) {
-        return null;
-      }
-      
-      const key = `${collection}:${itemId}`;
-      if (!blockUsageDataStore.value || typeof blockUsageDataStore.value !== 'object') {
-        return null;
-      }
-      
-      // Return a plain object to avoid Vue reactivity issues
-      const data = blockUsageDataStore.value[key];
-      if (!data) return null;
-      
-      // Create a shallow copy to avoid reactivity chains
-      return {
-        usageCount: data.usageCount || 0,
-        externalCount: data.externalCount || 0,
-        internalCount: data.internalCount || 0,
-        externalLocations: data.externalLocations || [],
-        usageSummary: data.usageSummary || null
-      };
-    } catch (error) {
-      logError('getBlockUsageData - Error:', error, { item });
+  function getBlockUsageData(item: JunctionRecord): BlockUsageInfo | null {
+    const ref = item && typeof item === 'object' ? getLinkedItemRef(item) : null;
+    if (!ref) {
       return null;
     }
+    const data = blockUsageDataStore.value[usageKey(ref)];
+    // Shallow copy to avoid reactivity chains
+    return data ? { ...data } : null;
   }
 
   // Return all public methods and state
@@ -577,6 +512,7 @@ export function useExpandableBlocks(
       originalItemOrder,
       availableStatuses,
       blockUsageData,
+      usageKeySignature,
       deletedItemsCount,
     
     // Computed
@@ -595,6 +531,7 @@ export function useExpandableBlocks(
     isNewItem,
     isBlockDirty,
     loadBlockUsageData,
+    refreshBlockUsageData,
     getBlockUsageData,
     canReadCollection,
     canUpdateCollection,
