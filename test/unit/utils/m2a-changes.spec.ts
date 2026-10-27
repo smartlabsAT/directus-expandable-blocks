@@ -149,6 +149,16 @@ describe('re-emitting a version (M2)', () => {
     expect(reEmit(baselineOf(A, HIDDEN, B), value)).toEqual(value);
   });
 
+  it('keeps version edits of a block the user can read but not update', () => {
+    const value = { create: [], update: [{ id: 2, collection: 'headline', item: { id: 12, title: 'B by an editor who may update it' } }], delete: [] };
+    const readOnly = ctx({ canUpdateCollection: () => false });
+    const applied = applyM2AValue(baselineOf(A, B), value, readOnly);
+
+    // Shown in the (read-only) block and emitted again unchanged
+    expect((applied.rows[1].item as Record<string, unknown>).title).toBe('B by an editor who may update it');
+    expect(mergeChanges(buildM2AChanges(applied.rows, baselineOf(A, B), readOnly, applied.linkBaselines), applied.passthrough, 'id')).toEqual(value);
+  });
+
   it('keeps junction fields the interface does not edit', () => {
     const value = {
       create: [{ collection: 'text', item: { title: 'Staged' }, hidden_on_mobile: true }],

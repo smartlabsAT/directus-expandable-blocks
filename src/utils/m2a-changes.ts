@@ -322,8 +322,10 @@ export function applyM2AValue(baseline: ReadonlyMap<string, BaselineRow>, stampe
       ...rest
     } = entry;
     if (relation.sortField) delete rest[relation.sortField];
-    // Item edits of a block the user cannot read are kept as they are (never applied, never dropped)
-    const extras: Record<string, unknown> = isItemObject(related) && !itemShown
+    // Item edits this user cannot emit again - the block is not readable, or its collection not
+    // updatable for them - are kept as they are (shown when readable, never dropped)
+    const keepItemEdits = isItemObject(related) && (!itemShown || !ctx.canUpdateCollection(target.collection));
+    const extras: Record<string, unknown> = keepItemEdits
       ? { ...rest, [relation.collectionField]: collection, [relation.junctionField]: deepClone(related) }
       : rest;
     if (Object.keys(extras).length > 0) target[JUNCTION_EXTRAS] = deepClone(extras);
