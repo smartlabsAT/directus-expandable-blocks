@@ -18,6 +18,7 @@
         v-else-if="collections.length > 1"
         placement="bottom"
         show-arrow
+        full-height
       >
         <template #activator="{ toggle }">
           <v-button
@@ -30,7 +31,7 @@
           </v-button>
         </template>
 
-        <v-list>
+        <v-list class="eb-add-block-menu">
           <v-list-item
             v-for="collection in collections"
             :key="collection.collection"
@@ -63,6 +64,7 @@
         v-else-if="showAddExisting && existingCollections.length > 1"
         placement="bottom"
         show-arrow
+        full-height
       >
         <template #activator="{ toggle }">
           <v-button
@@ -76,7 +78,7 @@
           </v-button>
         </template>
 
-        <v-list>
+        <v-list class="eb-add-block-menu">
           <v-list-item
             v-for="collection in existingCollections"
             :key="collection.collection"

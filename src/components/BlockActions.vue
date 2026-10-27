@@ -2,6 +2,7 @@
   <v-menu
     placement="bottom-end"
     show-arrow
+    full-height
   >
     <template #activator="{ toggle }">
       <v-button
@@ -15,7 +16,7 @@
       </v-button>
     </template>
 
-    <v-list>
+    <v-list class="eb-block-actions-menu">
       <v-list-item
         v-if="allowDuplicate && !isDeleted"
         clickable

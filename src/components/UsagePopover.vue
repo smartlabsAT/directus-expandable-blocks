@@ -1,5 +1,5 @@
 <template>
-  <v-menu :placement="placement" show-arrow class="usage-popover">
+  <v-menu :placement="placement" show-arrow full-height class="usage-popover">
     <template #activator="{ toggle }">
       <v-chip
         x-small
@@ -11,7 +11,7 @@
       </v-chip>
     </template>
     
-    <div class="usage-popover-content">
+    <div class="usage-popover-content eb-usage-popover">
       <v-list class="usage-popover-list">
       <v-list-item disabled>
         <v-list-item-icon>

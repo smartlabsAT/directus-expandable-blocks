@@ -15,7 +15,7 @@
     </template>
 
     <!-- Main Content -->
-    <div class="drawer-collection-body">
+    <div class="drawer-collection-body eb-item-selector-drawer">
       <!-- Search Panel -->
       <ItemSearchPanel
           v-model:search-query="searchQuery"
@@ -233,7 +233,7 @@
 
     <!--  Actions -->
     <template #actions>
-      <div class="action-buttons-wrapper">
+      <div class="action-buttons-wrapper eb-item-selector-actions">
       <v-button
           v-if="allowDuplicate"
           :disabled="selectedItems.length === 0"

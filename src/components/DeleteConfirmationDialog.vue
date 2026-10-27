@@ -4,7 +4,7 @@
     @update:model-value="$emit('update:modelValue', $event)"
     @esc="handleCancel"
   >
-    <v-card>
+    <v-card class="eb-delete-dialog">
       <v-card-title>
         <div style="display: flex; align-items: center; gap: 12px;">
           <v-icon 

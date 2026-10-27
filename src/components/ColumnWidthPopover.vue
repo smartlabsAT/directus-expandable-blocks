@@ -3,13 +3,14 @@
       v-model="isOpen"
       :show-arrow="false"
       placement="bottom"
+      full-height
       :close-on-content-click="false"
   >
     <template #activator="{ toggle }">
       <span ref="activatorEl" @click="toggle" style="display: none;" />
     </template>
     
-    <div class="column-width-popover">
+    <div class="column-width-popover eb-column-width-popover">
       <v-slider
           v-model="relativeWidth"
           :min="-50"

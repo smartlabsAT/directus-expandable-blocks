@@ -27,7 +27,7 @@
     </template>
 
     <!-- Main Content -->
-    <div class="drawer-content">
+    <div class="drawer-content eb-item-edit-drawer">
       <!-- Loading State -->
       <v-progress-circular v-if="loading" indeterminate />
 
@@ -51,7 +51,7 @@
 
   <!-- Unsaved Changes Dialog -->
   <v-dialog v-model="confirmDialog" @esc="confirmDialog = false">
-    <v-sheet>
+    <v-sheet class="eb-item-edit-confirm-dialog">
       <v-notice type="warning" icon="warning">
         You have unsaved changes
       </v-notice>

@@ -121,10 +121,11 @@
     <!-- WYSIWYG Field -->
     <div v-else-if="isWysiwyg" class="wysiwyg-field">
       <span class="field-value">{{ strippedHtml }}</span>
-      <v-menu 
-          v-if="hasLongContent" 
-          placement="bottom" 
+      <v-menu
+          v-if="hasLongContent"
+          placement="bottom"
           show-arrow
+          full-height
           :close-on-content-click="false"
       >
         <template #activator="{ toggle }">
@@ -139,7 +140,7 @@
             <v-icon name="expand_more" x-small />
           </v-button>
         </template>
-        <div class="wysiwyg-popover">
+        <div class="wysiwyg-popover eb-field-display-popover">
           <div class="wysiwyg-content" v-html="sanitizedHtml"></div>
         </div>
       </v-menu>
@@ -170,7 +171,7 @@
           @esc="showImageModal = false"
       >
         <template #default>
-          <div class="image-modal-wrapper" @click="showImageModal = false">
+          <div class="image-modal-wrapper eb-image-dialog" @click="showImageModal = false">
             <img 
                 :src="fullSizeImageUrl" 
                 :alt="getFilename || 'Image'"
@@ -208,9 +209,10 @@
       <v-chip x-small class="json-chip">
         JSON
       </v-chip>
-      <v-menu 
-          placement="bottom" 
+      <v-menu
+          placement="bottom"
           show-arrow
+          full-height
           :close-on-content-click="false"
       >
         <template #activator="{ toggle }">
@@ -225,7 +227,7 @@
             <v-icon name="code" x-small />
           </v-button>
         </template>
-        <div class="json-popover">
+        <div class="json-popover eb-field-display-popover">
           <pre>{{ formattedJson }}</pre>
         </div>
       </v-menu>

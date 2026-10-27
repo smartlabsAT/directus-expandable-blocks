@@ -24,6 +24,7 @@
       v-else
       placement="bottom"
       show-arrow
+      full-height
     >
       <template #activator="{ toggle }">
         <div
@@ -35,7 +36,7 @@
         </div>
       </template>
 
-      <v-list>
+      <v-list class="eb-status-menu">
         <v-list-item
           v-for="status in statuses"
           :key="status.value"

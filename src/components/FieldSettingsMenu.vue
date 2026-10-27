@@ -1,5 +1,5 @@
 <template>
-  <v-menu placement="bottom-end" show-arrow :close-on-content-click="false" >
+  <v-menu placement="bottom-end" show-arrow full-height :close-on-content-click="false">
     <template #activator="{ toggle }">
       <v-button
           v-tooltip.bottom="'Display Settings'"
@@ -12,7 +12,7 @@
       </v-button>
     </template>
 
-    <div class="settings-menu-content">
+    <div class="settings-menu-content eb-field-settings-menu">
       <div class="settings-columns">
         <!-- Left Column: Language & Display Options -->
         <div class="settings-column settings-column-left">
