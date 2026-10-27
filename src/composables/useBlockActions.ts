@@ -1,9 +1,8 @@
-import { deepClone, getActualItem, getItemCollection, TITLE_FIELDS, METADATA_FIELDS, addJunctionMetadata } from '../utils/helpers';
-import { emitChanges as emitHelper } from '../utils/emit-helpers';
+import { getActualItem, getItemCollection, TITLE_FIELDS, METADATA_FIELDS } from '../utils/helpers';
 import { logAction, logDebug, logWarn, logEvent, logError } from '../utils/logger-wrapper';
-import { isValidPrimaryKey, isValidCollection } from '../utils/validation';
+import { isValidPrimaryKey, isValidCollection, isExistingLink } from '../utils/validation';
 import { createNotificationHelpers } from '../utils/notifications';
-import { setLoadingState, clearLoadingState, updateBlockDirtyState } from '../utils/state-helpers';
+import { setLoadingState, clearLoadingState } from '../utils/state-helpers';
 import { RelationChecker, createUncheckedUsageInfo } from '../services/RelationChecker';
 import { createApiClient } from '../services/api-client';
 import type { IDirectusApiClient } from '../services/api-client.types';
@@ -22,38 +21,14 @@ import type { ExpandableBlocksContext } from '../types/composable-context';
  */
 export function useBlockActions(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
-  const { items, expandedItems, loading, blockOriginalStates, blockDirtyStates, originalItemOrder, isInternalUpdate } = ctx.state;
-  const { getItemId, isNewItem, prepareItemsForEmit, removeBlockState } = ctx.stateFns;
-  const { emit, api, props, stores: { notificationsStore }, helpers: { m2aHelper, deepEqual } } = ctx.deps;
+  const { items, expandedItems, loading } = ctx.state;
+  const { getItemId, isNewItem, emitCurrentState, discardBlock, rememberLinkBaseline } = ctx.stateFns;
+  const { api, props, stores: { notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { deleteDialog, itemToDelete, mergedOptions, canAddMoreBlocks } = ctx.ui;
   const { relation } = ctx.data;
   
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
-
-  /**
-   * Junction sort field of the resolved M2A relation
-   */
-  function getSortField(): string | undefined {
-    return relation.value?.sortField ?? undefined;
-  }
-
-  /**
-   * Convert primary key to proper type (number if numeric string)
-   */
-  function getPrimaryKeyValue(): string | number {
-    if (typeof props.primaryKey === 'string' && !isNaN(Number(props.primaryKey))) {
-      return Number(props.primaryKey);
-    }
-    return props.primaryKey;
-  }
-
-  /**
-   * Get foreign key field name
-   */
-  function getForeignKeyField(): string {
-    return relation.value?.foreignKeyField ?? '';
-  }
 
   /**
    * Clean metadata fields from an item copy
@@ -84,34 +59,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   const { notifySuccess, notifyError, notifyWarning, notifyInfo } = createNotificationHelpers(notificationsStore);
 
   /**
-   * Build common debug data for emit operations
-   */
-  function buildDebugData(functionName: string, extraData: Record<string, unknown> = {}): Record<string, unknown> {
-    return {
-      function: functionName,
-      collection: props.collection,
-      field: props.field,
-      primaryKey: props.primaryKey,
-      itemsCount: items.value.length,
-      ...extraData
-    };
-  }
-
-  /**
-   * Update sort values for all items
-   */
-  function updateSortValues(itemsArray: JunctionRecord[]): void {
-    const sortField = getSortField();
-    if (!sortField) return;
-    
-    itemsArray.forEach((item, idx) => {
-      if (item[sortField] !== idx) {
-        item[sortField] = idx;
-      }
-    });
-  }
-
-  /**
    * Get junction collection name
    */
   function getJunctionCollection(): string {
@@ -120,22 +67,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       throw new Error(`Field ${props.collection}.${props.field} is not a resolvable M2A relation`);
     }
     return relation.value.junctionCollection;
-  }
-
-  /**
-   * Emit changes with proper internal update handling
-   */
-  function emitChanges(itemsArray: JunctionRecord[], source: string, extraDebugData?: Record<string, unknown>): void {
-    emitHelper({
-      items: itemsArray,
-      emit,
-      prepareItemsForEmit,
-      isInternalUpdate,
-      source,
-      sortField: getSortField(),
-      debugData: { itemCount: itemsArray.length, ...extraDebugData },
-      canUpdateItemFn: ctx.permissions?.canUpdateItem
-    });
   }
 
   /**
@@ -188,26 +119,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       item: { ...(currentItem.item as ItemRecord), ...newData }
     };
     items.value = updatedItems;
-    
-    // Update dirty state using helper
-    updateBlockDirtyState(
-      String(itemId),
-      updatedItems[index].item,
-      blockOriginalStates.value,
-      blockDirtyStates.value,
-      deepEqual
-    );
-    
-    // Emit with dirty tracking
-    emitHelper({
-      items: items.value,
-      emit,
-      prepareItemsForEmit,
-      isInternalUpdate,
-      source: 'updateItem',
-      sortField: getSortField(),
-      canUpdateItemFn: ctx.permissions?.canUpdateItem
-    });
+
+    // Emit the staged changes
+    emitCurrentState('updateItem');
   }
 
   /**
@@ -232,15 +146,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       item: defaultData // Just the default data, no ID
     };
     
-    // Add foreign key and sort value using helper
-    addJunctionMetadata(
-      newItem,
-      getForeignKeyField(),
-      props.primaryKey ? getPrimaryKeyValue() : undefined,
-      getSortField(),
-      items.value.length
-    );
-    
     // Add to items array
     items.value = [...items.value, newItem];
     
@@ -248,27 +153,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     expandedItems.value.push(getItemId(newItem));
     
     // Emit changes
-    emitHelper({
-      items: items.value,
-      emit,
-      prepareItemsForEmit,
-      isInternalUpdate,
-      source: 'NEW ITEM - addNewItem (no API calls)',
-      sortField: getSortField(),
-      debugData: {
-        function: 'addNewItem',
-        collection: collection,
-        newItemStructure: {
-          hasId: !!newItem.id,
-          collection: newItem.collection,
-          itemType: typeof newItem.item,
-          foreignKey: (newItem as Record<string, unknown>)[getForeignKeyField()],
-          defaultData: defaultData
-        },
-        totalItemsCount: items.value.length
-      },
-      canUpdateItemFn: ctx.permissions?.canUpdateItem
-    });
+    emitCurrentState('addNewItem');
     
     notifyInfo('Block Added', 'New block added. Save to persist changes.');
   }
@@ -299,37 +184,13 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     // Remove from expanded items
     expandedItems.value = expandedItems.value.filter(id => id !== itemId);
     
-    // Remove from block states
-    removeBlockState(String(itemId));
-    
     // Remove from items array
     const updatedItems = [...items.value];
     updatedItems.splice(index, 1);
-    
-    // Update sort values
-    updateSortValues(updatedItems);
-    
     items.value = updatedItems;
     
     // Emit changes to activate save button
-    emitHelper({
-      items: updatedItems,
-      emit,
-      prepareItemsForEmit,
-      isInternalUpdate,
-      source: 'unlinkItem',
-      sortField: getSortField(),
-      debugData: {
-        function: 'unlinkItem',
-        unlinkedItem: {
-          id: item.id,
-          collection: item.collection,
-          itemId: itemId
-        },
-        remainingItemsCount: updatedItems.length
-      },
-      canUpdateItemFn: ctx.permissions?.canUpdateItem
-    });
+    emitCurrentState('unlinkItem');
     
     logDebug('Item unlinked', { itemId, remainingItems: updatedItems.length });
     notifySuccess('Unlinked', 'Block unlinked successfully');
@@ -366,31 +227,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       const deletedIds = deletedItems.map(item => getItemId(item));
       expandedItems.value = expandedItems.value.filter(id => !deletedIds.includes(id));
       
-      deletedIds.forEach(id => {
-        blockOriginalStates.value.delete(id);
-        blockDirtyStates.value.delete(id);
-      });
-      
-      // Update items array - WICHTIG: items.value direkt aktualisieren!
       items.value = items.value.filter(item => !(item && item.item === null));
       
-      // Update original order
-      const deletedItemIds = deletedItems.map(item => item.id).filter(Boolean);
-      originalItemOrder.value = originalItemOrder.value.filter(id => !deletedItemIds.includes(id));
-      
       // Emit changes
-      emitHelper({
-        items: items.value,
-        emit,
-        prepareItemsForEmit,
-        isInternalUpdate,
-        source: 'SAVE STATE - removeAllDeletedItems',
-        sortField: getSortField(),
-        debugData: buildDebugData('removeAllDeletedItems', {
-          deletedCount: deletedItems.length
-        }),
-        canUpdateItemFn: ctx.permissions?.canUpdateItem
-      });
+      emitCurrentState('removeAllDeletedItems');
       
       logAction('Successfully removed all deleted items');
       
@@ -431,47 +271,13 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       
       // Remove from state
       expandedItems.value = expandedItems.value.filter(id => id !== itemId);
-      blockOriginalStates.value.delete(itemId);
-      
-      // Update originalItemOrder to remove deleted item
-      originalItemOrder.value = originalItemOrder.value.filter(id => String(id) !== String(item.id));
-      logDebug('Updated originalItemOrder after deletion', { order: originalItemOrder.value });
-      
+
       const updatedItems = [...items.value];
       updatedItems.splice(index, 1);
-      
-      // Update sort values
-      updateSortValues(updatedItems);
-      
       items.value = updatedItems;
       
       // Emit changes
-      emitHelper({
-        items: updatedItems,
-        emit,
-        prepareItemsForEmit,
-        isInternalUpdate,
-        source: 'SAVE STATE - confirmDeleteItem',
-        sortField: getSortField(),
-        debugData: {
-          function: 'confirmDeleteItem',
-          collection: props.collection,
-          field: props.field,
-          primaryKey: props.primaryKey,
-          deletedItem: {
-            id: item.id,
-            collection: item.collection,
-            itemType: typeof item.item,
-            foreignKey: item[getForeignKeyField() || 'unknown']
-          },
-          remainingItemsCount: updatedItems.length,
-          junctionInfo: {
-            junctionCollection: relation.value?.junctionCollection,
-            foreignKeyField: relation.value?.foreignKeyField
-          }
-        },
-        canUpdateItemFn: ctx.permissions?.canUpdateItem
-      });
+      emitCurrentState('confirmDeleteItem');
       
       itemToDelete.value = null;
       
@@ -520,23 +326,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         item: itemCopy // Copied data without ID
       };
       
-      // Add foreign key and sort value using helper
-      addJunctionMetadata(
-        newItem,
-        getForeignKeyField(),
-        props.primaryKey ? getPrimaryKeyValue() : undefined,
-        getSortField(),
-        index + 1
-      );
-      
-      if (getForeignKeyField() && props.primaryKey) {
-        logDebug('Foreign key assignment (duplicate)', {
-          foreignKey: getForeignKeyField(),
-          primaryKey: props.primaryKey,
-          value: newItem[getForeignKeyField()]
-        });
-      }
-      
       // Insert at position
       const updatedItems = [...items.value];
       updatedItems.splice(index + 1, 0, newItem);
@@ -546,25 +335,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       expandedItems.value.push(dupKey);
       
       // Emit changes
-      emitHelper({
-        items: updatedItems,
-        emit,
-        prepareItemsForEmit,
-        isInternalUpdate,
-        source: 'DUPLICATE - duplicateItem (no API calls)',
-        sortField: getSortField(),
-        debugData: buildDebugData('duplicateItem', {
-          originalItem: {
-            id: item.id,
-            collection: item.collection
-          },
-          duplicatedItem: {
-            tempId: dupKey,
-            collection: collection
-          }
-        }),
-        canUpdateItemFn: ctx.permissions?.canUpdateItem
-      });
+      emitCurrentState('duplicateItem');
       
       notifySuccess('Duplicated', 'Block duplicated. Save to persist changes.');
       
@@ -611,40 +382,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         };
       }
       items.value = updatedItems;
-      
-      // Update dirty state using helper
-      const blockId = getItemId(item);
-      if (blockId) {
-        const newItemData = updatedItems[index].item || updatedItems[index];
-        updateBlockDirtyState(
-          String(blockId),
-          newItemData,
-          blockOriginalStates.value,
-          blockDirtyStates.value,
-          deepEqual
-        );
-      }
-      
+
       // Emit changes
-      emitHelper({
-        items: items.value,
-        emit,
-        prepareItemsForEmit,
-        isInternalUpdate,
-        source: 'SAVE STATE - updateItemStatus',
-        sortField: getSortField(),
-        debugData: buildDebugData('updateItemStatus', {
-          itemId,
-          targetCollection: collection,
-          newStatus,
-          item: {
-            id: item.id,
-            collection: item.collection,
-            itemType: typeof item.item
-          }
-        }),
-        canUpdateItemFn: ctx.permissions?.canUpdateItem
-      });
+      emitCurrentState('updateItemStatus');
       
       // Don't show notification - status not saved yet
       
@@ -657,56 +397,19 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   /**
    * Discard changes for a specific block
    */
-  function discardChanges(item: JunctionRecord, index: number): void {
+  function discardChanges(item: JunctionRecord, _index: number): void {
     if (props.disabled) return;
-    
-    const blockId = item.id?.toString();
-    if (!blockId) return;
-    
-    const originalData = blockOriginalStates.value.get(blockId);
-    if (!originalData) {
-      logWarn('No original data found for block', { blockId });
+
+    const blockId = getItemId(item);
+    if (!ctx.stateFns.getBaselineRow(blockId)) {
+      logWarn('No saved state found for block', { blockId });
       return;
     }
-    
-    logDebug(`discardChanges called for ${blockId}`, {
-      hasOriginalData: !!originalData,
-      currentDirtyState: blockDirtyStates.value.get(blockId)
-    });
-    
-    // Update local state with original data
-    const updatedItems = [...items.value];
-    updatedItems[index] = {
-      ...item,
-      item: deepClone(originalData)
-    };
-    items.value = updatedItems;
-    
-    // Clear dirty state for this block BEFORE emitting
-    blockDirtyStates.value.set(blockId, false);
-    logDebug(`Cleared dirty state for block ${blockId}`);
-    
-    // Verify the item is actually restored
-    const restoredData = updatedItems[index].item;
-    const isRestored = deepEqual(restoredData, originalData);
-    logDebug(`Discard verification for ${blockId}: isRestored=${isRestored}`);
-    
-    // Emit the change
-    emitHelper({
-      items: items.value,
-      emit,
-      prepareItemsForEmit,
-      isInternalUpdate,
-      source: 'SAVE STATE - discardBlockChanges',
-      sortField: getSortField(),
-      debugData: buildDebugData('discardBlockChanges', {
-        blockId,
-        index,
-        isRestored
-      }),
-      canUpdateItemFn: ctx.permissions?.canUpdateItem
-    });
-    
+
+    // Restore the loaded item data; the change set no longer contains edits for this block
+    discardBlock(blockId);
+    emitCurrentState('discardChanges');
+
     // Show notification
     notifySuccess('Changes Discarded', 'Block reverted to last saved state');
   }
@@ -733,15 +436,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         item: itemToAdd
       };
       
-      // Add foreign key and sort value
-      addJunctionMetadata(
-        newItem,
-        getForeignKeyField(),
-        props.primaryKey ? getPrimaryKeyValue() : undefined,
-        getSortField(),
-        items.value.length + index
-      );
-      
+      if (isExistingLink(newItem.id)) {
+        rememberLinkBaseline(String(newItem.id), itemToAdd);
+      }
+
       return newItem;
     });
   }
@@ -763,19 +461,8 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     }
     
     // Emit changes
-    emitHelper({
-      items: items.value,
-      emit,
-      prepareItemsForEmit,
-      isInternalUpdate,
-      source,
-      sortField: getSortField(),
-      debugData: {
-        ...debugData,
-        totalItemsCount: items.value.length
-      },
-      canUpdateItemFn: ctx.permissions?.canUpdateItem
-    });
+    logDebug(source, debugData);
+    emitCurrentState(source);
   }
 
   /**
@@ -784,13 +471,8 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   function onSort(): void {
     if (props.disabled) return;
     
-    // Update sort values if we have a sort field
-    updateSortValues(items.value);
-    
-    // Emit changes
-    emitChanges(items.value, 'SAVE STATE - onSort', buildDebugData('onSort', {
-      sortField: getSortField()
-    }));
+    // Emit changes (sort values are planned from the list order)
+    emitCurrentState('onSort');
   }
 
   /**
@@ -995,37 +677,14 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       
       // Remove from state
       expandedItems.value = expandedItems.value.filter(id => id !== itemId);
-      blockOriginalStates.value.delete(itemId);
-      blockDirtyStates.value.delete(itemId);
-      
-      // Update originalItemOrder
-      originalItemOrder.value = originalItemOrder.value.filter(id => String(id) !== String(item.id));
-      
+
       // Update items array
       const updatedItems = [...items.value];
       updatedItems.splice(index, 1);
-      updateSortValues(updatedItems);
       items.value = updatedItems;
       
       // Emit changes
-      emitHelper({
-        items: updatedItems,
-        emit,
-        prepareItemsForEmit,
-        isInternalUpdate,
-        source: 'deleteItemWithConfirmation',
-        sortField: getSortField(),
-        debugData: {
-          function: 'deleteItemWithConfirmation',
-          deletedItem: {
-            id: item.id,
-            collection: item.collection
-          },
-          deleteContent: options.deleteContent,
-          remainingItemsCount: updatedItems.length
-        },
-        canUpdateItemFn: ctx.permissions?.canUpdateItem
-      });
+      emitCurrentState('deleteItemWithConfirmation');
       
       // Show appropriate notification
       if (options.deleteContent) {
@@ -1064,9 +723,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     onSort,
     
     // Usage Checking
-    checkItemUsage,
-    
-    // Helper
-    getSortField
+    checkItemUsage
   };
 }

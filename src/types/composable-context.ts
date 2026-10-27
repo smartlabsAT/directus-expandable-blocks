@@ -1,14 +1,17 @@
 import type { Ref, ComputedRef } from 'vue';
 import type {
+  BaselineRow,
   JunctionRecord,
   CollectionInfo,
+  ItemRecord,
   UseExpandableBlocksProps,
   ExpandableBlocksOptions,
-  DirectusFormValues,
   M2AFieldInfo
 } from '.';
 import type { M2AHelper } from '../utils/m2a-helper';
 import type { M2ARelationConfig } from '../utils/m2a-relation';
+import type { AppliedValue } from '../utils/m2a-changes';
+import type { M2AFieldValue } from '../composables/useBlockState';
 
 /**
  * Shared state context for all composables
@@ -17,12 +20,10 @@ export interface BlockStateContext {
   items: Ref<JunctionRecord[]>;
   expandedItems: Ref<string[]>;
   loading: Ref<Record<string | number, boolean>>;
-  blockOriginalStates: Ref<Map<string, any>>;
-  blockDirtyStates: Ref<Map<string, boolean>>;
-  originalItemOrder: Ref<(string | number)[]>;
-  isInternalUpdate: Ref<boolean>;
-  isInitialLoad: Ref<boolean>;
-  isFullyInitialized: Ref<boolean>;
+  /** True while the baseline is (re)loaded from the API */
+  isReloading: Ref<boolean>;
+  /** Junction rows as last loaded from the API (never mutated) */
+  baseline: Ref<Map<string, BaselineRow>>;
   deletedItemsCount: ComputedRef<number>;
 }
 
@@ -32,12 +33,15 @@ export interface BlockStateContext {
 export interface BlockStateFunctions {
   getItemId: (item: JunctionRecord) => string;
   isNewItem: (item: JunctionRecord) => boolean;
-  prepareItemsForEmit: (items: JunctionRecord[], sortField?: string, canUpdateItemFn?: (item: JunctionRecord) => boolean) => any[];
-  updateOriginalState: (blockId: string, state: any) => void;
-  markBlockDirty: (blockId: string, isDirty: boolean) => void;
-  removeBlockState: (blockId: string) => void;
-  isBlockDirty: (blockId: string, currentData: any) => boolean;
-  resetBlockState: (blockId: string) => void;
+  isBlockDirty: (blockId: string) => boolean;
+  discardBlock: (blockId: string) => void;
+  getBaselineRow: (blockId: string) => BaselineRow | undefined;
+  setBaseline: (rows: BaselineRow[], applied: AppliedValue | null, value?: unknown) => void;
+  rememberLinkBaseline: (rowId: string, item: ItemRecord) => void;
+  /** Emit the staged changes of the current block list */
+  emitCurrentState: (source: string) => void;
+  isOwnValue: (value: unknown) => boolean;
+  rememberValue: (value: unknown) => void;
 }
 
 /**
@@ -45,7 +49,7 @@ export interface BlockStateFunctions {
  */
 export interface BlockDependencies {
   api: any;
-  emit: (event: 'input', value: any[]) => void;
+  emit: (event: 'input', value: M2AFieldValue) => void;
   props: UseExpandableBlocksProps;
   stores: {
     notificationsStore: any;
@@ -57,6 +61,8 @@ export interface BlockDependencies {
     m2aHelper: M2AHelper;
     deepEqual: (a: any, b: any) => boolean;
   };
+  /** Primary key field of a block collection */
+  getItemPrimaryKeyField: (collection: string) => string;
 }
 
 /**
@@ -68,6 +74,8 @@ export interface BlockUIContext {
   mergedOptions: ComputedRef<ExpandableBlocksOptions>;
   canAddMoreBlocks: ComputedRef<boolean>;
   availableStatuses: Array<{ value: string; label: string }>;
+  /** Editing a content version or draft */
+  isVersion: ComputedRef<boolean>;
 }
 
 /**
@@ -82,8 +90,6 @@ export interface BlockDataContext {
   allowedCollections: Ref<CollectionInfo[]>;
   allowedCollectionsForExisting: Ref<CollectionInfo[]>;
   m2aStructure: Ref<M2AFieldInfo | null>;
-  values: Ref<DirectusFormValues>;
-  initialValues: Ref<DirectusFormValues>;
 }
 
 /**
@@ -93,6 +99,8 @@ export interface PermissionFunctions {
   canUpdateItem: (item: JunctionRecord) => boolean;
   canReadItem: (item: JunctionRecord) => boolean;
   canDeleteItem: (item: JunctionRecord) => boolean;
+  canReadCollection: (collection: string) => boolean;
+  canUpdateCollection: (collection: string) => boolean;
 }
 
 /**

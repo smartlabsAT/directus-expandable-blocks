@@ -49,6 +49,8 @@ export interface DirectusNotification {
 export interface DirectusFieldsStore {
   getFieldsForCollection: (collection: string) => DirectusField[];
   getField: (collection: string, field: string) => DirectusField | null;
+  /** Primary key field of a collection (present in the Directus 11/12 app store) */
+  getPrimaryKeyFieldForCollection?: (collection: string) => DirectusField | null;
 }
 
 export interface DirectusRelationsStore {

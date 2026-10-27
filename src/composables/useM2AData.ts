@@ -1,35 +1,46 @@
 import { computed } from 'vue';
 import { logger } from '../utils/logger-wrapper';
-import { isValidPrimaryKey, isItemObject } from '../utils/validation';
+import { isValidPrimaryKey } from '../utils/validation';
+import { deepClone } from '../utils/helpers';
 import { createApiClient } from '../services/api-client';
-import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
+import { createNotificationHelpers } from '../utils/notifications';
+import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, DEFAULT_PRIMARY_KEY_FIELD, type M2ARelationConfig } from '../utils/m2a-relation';
+import { applyM2AValue, type AppliedValue, type PendingLink } from '../utils/m2a-changes';
 import type { IDirectusApiClient } from '../services/api-client.types';
-import type { JunctionRecord } from '../types';
+import type { BaselineRow, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
+/** Collection status Directus treats as usable; any other status is inactive (Directus 12 licensing) */
+const ACTIVE_COLLECTION_STATUS = 'active';
+
 /**
- * Composable for managing data loading and M2A handling in the expandable blocks extension
- * 
- * Responsibilities:
- * - Data loading from API
- * - M2A structure analysis
- * - Collection and relation management
- * - Processing loaded and pasted data
+ * Mirrors Directus' isCollectionInactive: a collection without a status, or with 'active', can be
+ * queried; naming an inactive collection in a query makes the API reject the whole request.
  */
-export function useM2AData(
-  ctx: ExpandableBlocksContext,
-  updateOriginalItemOrder: (order: (string | number)[]) => void,
-  clearStateTracking: () => void
-) {
+function isCollectionActive(collectionInfo: { meta?: { status?: string | null } | null } | null | undefined): boolean {
+  const status = collectionInfo?.meta?.status;
+  return status === undefined || status === null || status === ACTIVE_COLLECTION_STATUS;
+}
+
+/**
+ * Composable for data loading and M2A handling in the expandable blocks extension
+ *
+ * Responsibilities:
+ * - M2A relation resolution and structure analysis
+ * - Allowed collection management
+ * - Loading the baseline (junction rows) and applying the field value on top of it
+ */
+export function useM2AData(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
-  const { items, blockOriginalStates, blockDirtyStates, originalItemOrder, isInternalUpdate, isInitialLoad, isFullyInitialized } = ctx.state;
-  const { getItemId, updateOriginalState, markBlockDirty } = ctx.stateFns;
-  const { api, props, stores: { relationsStore, fieldsStore, collectionsStore }, helpers: { m2aHelper } } = ctx.deps;
+  const { isReloading } = ctx.state;
+  const { setBaseline } = ctx.stateFns;
+  const { api, props, stores: { relationsStore, fieldsStore, collectionsStore, notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { mergedOptions } = ctx.ui;
   const { relationInfo, relation, relationUnavailable, allowedCollections, allowedCollectionsForExisting, m2aStructure } = ctx.data;
-  
+
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
+  const { notifyError } = createNotificationHelpers(notificationsStore);
 
   // Computed property for allowed collections map
   const allowedCollectionsMap = computed(() => {
@@ -237,364 +248,128 @@ export function useM2AData(
     }
   }
 
-  /**
-   * Load full item data from the API
-   * @param isAfterSave - True if this is being called after a save operation
-   */
-  async function loadFullItemData(isAfterSave: boolean = false) {
-    try {
-      if (!isValidPrimaryKey(props.primaryKey)) {
-        items.value = [];
-        return;
-      }
+  /** Read access to a collection (permissions are optional in tests and older stores) */
+  function canReadCollection(collection: string): boolean {
+    return ctx.permissions?.canReadCollection(collection) ?? true;
+  }
 
-      // Only set isInitialLoad to true if it's actually the first load
-      if (items.value.length === 0 && !isFullyInitialized.value) {
-        isInitialLoad.value = true;
-        clearStateTracking();
-      }
-      
-      const currentRelation = relation.value;
-      if (!currentRelation) {
-        // Unresolvable relation: nothing to load, the interface stays read-only
-        items.value = [];
-        isFullyInitialized.value = true;
-        return;
-      }
+  function changesContext(currentRelation: M2ARelationConfig) {
+    return {
+      relation: currentRelation,
+      getItemPrimaryKeyField,
+      canUpdateCollection: (collection: string) => ctx.permissions?.canUpdateCollection(collection) ?? true,
+    };
+  }
 
-      const query = {
-        fields: buildJunctionQueryFields(currentRelation, currentRelation.allowedCollections),
+  /** Junction rows of the current parent, i.e. the saved state of the field */
+  async function fetchBaselineRows(currentRelation: M2ARelationConfig): Promise<BaselineRow[]> {
+    const readable = currentRelation.allowedCollections.filter(
+      (collection) => canReadCollection(collection) && isCollectionActive(collectionsStore.getCollection(collection)),
+    );
+    const response = await apiClient.searchItems(currentRelation.junctionCollection, {
+      fields: buildJunctionQueryFields(currentRelation, readable),
+      filter: { [currentRelation.foreignKeyField]: { _eq: props.primaryKey } },
+      sort: [currentRelation.sortField ?? currentRelation.junctionPrimaryKeyField, currentRelation.junctionPrimaryKeyField],
+      limit: -1,
+    });
+    const records = Array.isArray(response.data) ? response.data : [];
+    return records.map((record: Record<string, unknown>) => toInternalRow(record, currentRelation, getItemPrimaryKeyField));
+  }
+
+  /** Display data for existing items that a staged value links (one request per collection) */
+  async function hydrateLinkedItems(applied: AppliedValue): Promise<void> {
+    const byCollection = new Map<string, PendingLink[]>();
+    for (const link of applied.pendingLinks) {
+      byCollection.set(link.collection, [...(byCollection.get(link.collection) ?? []), link]);
+    }
+
+    for (const [collection, links] of byCollection) {
+      if (!canReadCollection(collection)) continue;
+      const pkField = getItemPrimaryKeyField(collection);
+      const response = await apiClient.searchItems(collection, {
+        fields: ['*'],
+        filter: { [pkField]: { _in: links.map((link) => link.key) } },
         limit: -1,
-        sort: currentRelation.sortField ?? undefined,
-        filter: {
-          [currentRelation.foreignKeyField]: {
-            _eq: props.primaryKey
-          }
-        }
-      };
+      });
+      const found = new Map(
+        (Array.isArray(response.data) ? response.data : []).map((item: ItemRecord) => [String(item[pkField]), item]),
+      );
 
-      const junctionCollection = currentRelation.junctionCollection;
-      const response = await apiClient.searchItems(junctionCollection, query);
-      
-      if (response.data) {
-        const records = Array.isArray(response.data) ? response.data : [response.data];
-        
-        logger.log('📥 LOAD FULL ITEM DATA:', {
-          recordsCount: records.length,
-          junctionCollection,
-          query,
-          sampleRecord: records[0]
-        });
-        
-        // Transform records to ensure consistent structure
-        const transformedRecords = records.map((record: any) => {
-          // Normalise the configured junction field names to the internal { id, collection, item } shape
-          const row = toInternalRow(record, currentRelation, getItemPrimaryKeyField);
-          const itemData = row.item ?? (row.itemKey !== null ? { [getItemPrimaryKeyField(row.collection)]: row.itemKey } : null);
-
-          return {
-            ...record,
-            id: row.id,
-            collection: row.collection,
-            item: itemData
-          };
-        });
-        
-        processLoadedRecords(transformedRecords, undefined, isAfterSave);
+      for (const link of links) {
+        const row = applied.rows.find((entry) => entry.id === link.rowId);
+        const item = found.get(String(link.key));
+        if (!row || !item) continue;
+        // Staged edits of the linked item win over the loaded values
+        row.item = { ...item, ...(row.item as ItemRecord) };
+        applied.linkBaselines.set(String(link.rowId), deepClone(item));
       }
-      
-      isFullyInitialized.value = true;
-      
+    }
+  }
+
+  let loadToken = 0;
+
+  /**
+   * Load the baseline from the API and show the field value applied on top of it. Used on mount
+   * and for every external value change (save, discard, version switch, pasted raw value).
+   * A newer reload discards the results of an older one. Nothing is written to the API.
+   */
+  async function reload(value: unknown): Promise<void> {
+    const currentRelation = relation.value;
+    if (!currentRelation) return;
+
+    const token = ++loadToken;
+    isReloading.value = true;
+
+    try {
+      const rows = isValidPrimaryKey(props.primaryKey) ? await fetchBaselineRows(currentRelation) : [];
+      if (token !== loadToken) return;
+
+      const baselineMap = new Map(rows.map((row) => [String(row.id), row]));
+      const applied = applyM2AValue(baselineMap, value, changesContext(currentRelation));
+      await hydrateLinkedItems(applied);
+      if (token !== loadToken) return;
+
+      setBaseline(rows, applied, value);
     } catch (error) {
-      logger.error('Error loading data:', error);
-      isFullyInitialized.value = true;
+      logger.error('Failed to load blocks', error);
+      notifyError('Blocks could not be loaded', 'Reload the page. Nothing was changed.');
     } finally {
-      isInitialLoad.value = false;
+      if (token === loadToken) isReloading.value = false;
     }
-  }
-
-  /**
-   * Process pasted data and merge with existing items
-   * @param pastedData - The pasted array containing mixed data types
-   */
-  async function processPasteData(pastedData: any[]) {
-    logger.log('📋 PROCESS PASTE DATA - Start:', {
-      totalItems: pastedData.length,
-      currentItemsCount: items.value.length
-    });
-    
-    // Track pasted IDs for visual feedback
-    const pastedIds = new Set<string | number>();
-    
-    // Save current dirty states before reloading
-    const currentDirtyStates = new Map(blockDirtyStates.value);
-    
-    // First, ensure we have the latest data
-    await loadFullItemData();
-    
-    // Process each pasted item
-    const newItems: JunctionRecord[] = [];
-    
-    for (const pastedItem of pastedData) {
-      logger.debug('Processing pasted item:', {
-        type: typeof pastedItem,
-        isObject: typeof pastedItem === 'object',
-        hasId: pastedItem?.id !== undefined,
-        hasItem: pastedItem?.item !== undefined,
-        structure: pastedItem
-      });
-      
-      // Handle different paste formats
-      if (isItemObject(pastedItem)) {
-        if (pastedItem['id'] && pastedItem['collection']) {
-          // Full junction record format
-          pastedIds.add(pastedItem['id']);
-          
-          // Load full item data if only ID is provided
-          if (typeof pastedItem['item'] === 'number' || typeof pastedItem['item'] === 'string') {
-            try {
-              const itemData = await apiClient.loadItemWithRelations(pastedItem['collection'], pastedItem['item']);
-              pastedItem['item'] = itemData;
-            } catch (error) {
-              logger.warn(`Failed to load item data for ${pastedItem['collection']}/${pastedItem['item']}:`, error);
-            }
-          }
-          
-          newItems.push(pastedItem as JunctionRecord);
-        } else if (pastedItem['collection'] && pastedItem['item']) {
-          // Item without junction ID - create new junction
-          const junctionData: any = {
-            collection: pastedItem['collection'],
-            item: typeof pastedItem['item'] === 'object' ? pastedItem['item'].id : pastedItem['item']
-          };
-          
-          // IMPORTANT: Copy over any existing fields from pastedItem (like extra_id)
-          Object.keys(pastedItem).forEach(key => {
-            if (key !== 'collection' && key !== 'item' && key !== 'id') {
-              junctionData[key] = pastedItem[key];
-            }
-          });
-          
-          // Add foreign key if not already present
-          if (relation.value?.foreignKeyField && props.primaryKey && !junctionData[relation.value.foreignKeyField]) {
-            const primaryKeyValue = typeof props.primaryKey === 'string' && !isNaN(Number(props.primaryKey)) 
-              ? Number(props.primaryKey) 
-              : props.primaryKey;
-            junctionData[relation.value.foreignKeyField] = primaryKeyValue;
-          }
-          
-          // Add sort value
-          if (relation.value?.sortField) {
-            junctionData[relation.value.sortField] = items.value.length + newItems.length;
-          }
-          
-          try {
-            if (!relation.value) throw new Error('M2A relation is not resolved');
-            const junctionCollection = relation.value.junctionCollection;
-            const createdJunction = await apiClient.createItem(junctionCollection, junctionData);
-            
-            createdJunction['item'] = pastedItem['item'];
-            pastedIds.add(createdJunction.id);
-            newItems.push(createdJunction);
-            
-            logger.debug('Created junction for pasted item:', createdJunction);
-          } catch (error) {
-            logger.error('Failed to create junction for pasted item:', error);
-          }
-        }
-      } else if (typeof pastedItem === 'number' || typeof pastedItem === 'string') {
-        // Just an ID - might be a junction ID
-        pastedIds.add(pastedItem);
-        
-        // Try to find this ID in our current items
-        const existingItem = items.value.find(item => item.id === pastedItem);
-        if (existingItem) {
-          logger.debug('Found existing item for pasted ID:', existingItem);
-        } else {
-          logger.warn('Pasted ID not found in current items:', pastedItem);
-        }
-      }
-    }
-    
-    // Restore dirty states from before the reload
-    currentDirtyStates.forEach((isDirty, blockId) => {
-      if (isDirty) {
-        markBlockDirty(blockId, true);
-      }
-    });
-    
-    // If we have new items, reload to get the updated list
-    if (newItems.length > 0) {
-      logger.log('📋 Created new junction records, reloading data...');
-      
-      // Save dirty states again before second reload
-      const dirtyStatesBeforeReload = new Map(blockDirtyStates.value);
-      
-      await loadFullItemData();
-      
-      // Restore dirty states after reload
-      dirtyStatesBeforeReload.forEach((isDirty, blockId) => {
-        if (isDirty) {
-          markBlockDirty(blockId, true);
-        }
-      });
-    }
-    
-    // Mark all pasted items as dirty
-    pastedIds.forEach(id => {
-      const item = items.value.find(i => i.id === id);
-      if (item) {
-        const itemId = getItemId(item);
-        if (itemId) {
-          markBlockDirty(itemId, true);
-          logger.debug(`📋 Marked pasted item ${itemId} as dirty`);
-        }
-      }
-    });
-    
-    logger.log('📋 PROCESS PASTE DATA - Complete:', {
-      pastedCount: pastedIds.size,
-      totalItems: items.value.length
-    });
-  }
-
-  /**
-   * Process loaded records and update state
-   * @param fullRecords - Array of junction records with full item data
-   * @param pastedIds - Optional set of IDs that were pasted
-   * @param isAfterSave - True if this is being called after a save operation
-   */
-  function processLoadedRecords(fullRecords: JunctionRecord[], pastedIds?: Set<string | number>, isAfterSave: boolean = false) {
-    logger.log('📥 PROCESS LOADED RECORDS - Start:', {
-      recordsCount: fullRecords.length,
-      isInitialLoad: isInitialLoad.value,
-      isInternalUpdate: isInternalUpdate.value,
-      currentItemsCount: items.value.length,
-      hasPastedIds: !!pastedIds,
-      pastedIdsCount: pastedIds?.size || 0
-    });
-    
-    // Special handling for paste events
-    if (pastedIds && pastedIds.size > 0) {
-      logger.log('📋 PASTE EVENT - Updating dirty states for pasted items');
-      
-      fullRecords.forEach(record => {
-        const itemId = getItemId(record);
-        if (itemId && pastedIds.has(record.id)) {
-          // Mark pasted items as dirty
-          markBlockDirty(itemId, true);
-          
-          // Store current state as original (to enable revert)
-          const itemData = record.item || record;
-          if (itemData && typeof itemData === 'object') {
-            updateOriginalState(itemId, { ...itemData });
-          }
-          
-          logger.debug(`📋 Marked pasted item ${itemId} as dirty`);
-        }
-      });
-    }
-    
-    // Update items array
-    items.value = fullRecords;
-    
-    // Initialize block states for all items
-    fullRecords.forEach(record => {
-      const itemId = getItemId(record);
-      if (!itemId) return;
-      
-      // Special handling for initial load - preserve existing original states
-      if (isInitialLoad.value) {
-        const itemData = record.item || record;
-        if (itemData && typeof itemData === 'object' && !blockOriginalStates.value.has(itemId)) {
-          updateOriginalState(itemId, { ...itemData });
-          // On initial load, items are clean unless marked otherwise
-          if (!pastedIds?.has(record.id)) {
-            markBlockDirty(itemId, false);
-          }
-        }
-      } else if (!isInternalUpdate.value || isAfterSave) {
-        // For non-initial loads OR after save events
-        const itemData = record.item || record;
-        if (itemData && typeof itemData === 'object') {
-          // After a save, ALWAYS update original state to the new saved state
-          if (isAfterSave) {
-            updateOriginalState(itemId, { ...itemData });
-            markBlockDirty(itemId, false);
-          } else if (!blockOriginalStates.value.has(itemId)) {
-            // For new blocks without original state
-            updateOriginalState(itemId, { ...itemData });
-            // Set clean unless already marked dirty
-            if (!blockDirtyStates.value.has(itemId)) {
-              markBlockDirty(itemId, false);
-            }
-          } else {
-            // Block exists with original state - preserve dirty state if it exists
-            if (!blockDirtyStates.value.has(itemId)) {
-              markBlockDirty(itemId, false);
-            }
-          }
-        }
-      }
-    });
-    
-    // Update original item order
-    // Skip updating order after save, as it's already updated in watchSaveEvents
-    if (!isAfterSave) {
-      const currentOrder = fullRecords
-        .map(record => record.id)
-        .filter((id): id is string | number => id !== undefined);
-      updateOriginalItemOrder(currentOrder);
-    }
-    
-    logger.log('📥 PROCESS LOADED RECORDS - Complete:', {
-      itemsCount: items.value.length,
-      dirtyStatesCount: blockDirtyStates.value.size,
-      originalStatesCount: blockOriginalStates.value.size,
-      originalOrder: originalItemOrder.value
-    });
   }
 
   /**
    * Initialize M2A data loading
    */
-  async function initialize() {
+  async function initialize(): Promise<void> {
     try {
       // Resolve the junction configuration first; everything below depends on it
       loadRelationInfo();
+      if (!relation.value) return;
 
-      // Analyze M2A structure
       await analyzeM2AStructure();
-      
-      // Load allowed collections
       await loadAllowedCollections();
-      
-      // Load allowed collections for existing
       await loadAllowedCollectionsForExisting();
-      
-      // Load initial data
-      await loadFullItemData();
+      await reload(props.value);
     } catch (error) {
       logger.error('Error initializing M2A data:', error);
-      isFullyInitialized.value = true;
     }
   }
 
   return {
     // Data
     allowedCollectionsMap,
-    
-    // Data Loading
-    loadFullItemData,
-    processLoadedRecords,
-    processPasteData,
-    
+
+    // Loading
+    reload,
+    getItemPrimaryKeyField,
+
     // M2A Structure
     analyzeM2AStructure,
     loadAllowedCollections,
     loadAllowedCollectionsForExisting,
     loadRelationInfo,
-    
+
     // Initialize
     initialize
   };

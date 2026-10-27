@@ -1,13 +1,13 @@
-import { ref, computed, nextTick, markRaw, type Ref } from 'vue';
+import { ref, computed, markRaw } from 'vue';
 import { useApi, useStores } from '@directus/extensions-sdk';
 import { M2AHelper, type M2AFieldInfo } from '../utils/m2a-helper';
 import type { M2ARelationConfig } from '../utils/m2a-relation';
-import { deepClone, deepEqual, getLinkedItemRef } from '../utils/helpers';
+import { deepEqual, getLinkedItemRef } from '../utils/helpers';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
-import { isItemObject } from '../utils/validation';
+import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 import { getUsageService, usageKey, type ItemRef } from '../services/usage-service';
 import { toBlockUsageInfo, type BlockUsageInfo } from '../services/RelationChecker';
-import { useBlockState } from './useBlockState';
+import { useBlockState, type M2AFieldValue } from './useBlockState';
 import { useBlockActions } from './useBlockActions';
 import { useM2AData } from './useM2AData';
 import { useBlockWatchers } from './useBlockWatchers';
@@ -18,7 +18,6 @@ import type {
   JunctionRecord, 
   CollectionInfo, 
   RelationInfo,
-  DirectusFormValues,
   DirectusFieldsStore,
   DirectusRelationsStore,
   DirectusCollectionsStore,
@@ -29,17 +28,16 @@ import type { ExpandableBlocksContext } from '../types/composable-context';
 // Use the UseExpandableBlocksProps from types/index.ts instead
 import type { UseExpandableBlocksProps as BaseProps } from '../types';
 
-// Extend to allow null values
-export interface UseExpandableBlocksProps extends Omit<BaseProps, 'value'> {
-  value: JunctionRecord[] | null;
+export interface UseExpandableBlocksProps extends BaseProps {
   options?: ExpandableBlocksOptions;
 }
 
+/** Query parameter Directus uses for the content version being edited */
+const VERSION_QUERY_PARAM = 'version';
+
 export function useExpandableBlocks(
   props: UseExpandableBlocksProps,
-  emit: (event: 'input', value: any[]) => void,
-  values: Ref<DirectusFormValues>,
-  initialValues: Ref<DirectusFormValues>
+  emit: (event: 'input', value: M2AFieldValue) => void
 ) {
   // API and stores
   const api = useApi();
@@ -84,12 +82,20 @@ export function useExpandableBlocks(
   // Computed properties
   const sortable = computed(() => mergedOptions.value?.enableSorting !== false);
   
-  const saveButtonWouldBeActive = computed(() => {
-    if (!values.value || !initialValues.value || !props.field) return false;
-    const currentValue = values.value[props.field];
-    const initialValue = initialValues.value[props.field];
-    return JSON.stringify(currentValue) !== JSON.stringify(initialValue);
+  /**
+   * Editing a content version or draft. Directus 12 passes the version to interfaces (null on
+   * main); Directus 11 does not, so the route query is the fallback.
+   */
+  const isVersion = computed(() => {
+    if (props.version) return true;
+    if (props.version === null) return false;
+    return typeof window !== 'undefined' && new URLSearchParams(window.location.search).has(VERSION_QUERY_PARAM);
   });
+
+  /** Primary key field of a block collection */
+  function getItemPrimaryKeyField(collection: string): string {
+    return fieldsStore.getPrimaryKeyFieldForCollection?.(collection)?.field ?? DEFAULT_PRIMARY_KEY_FIELD;
+  }
 
   const shouldShowItemId = computed(() => {
     const value = mergedOptions.value?.showItemId;
@@ -112,26 +118,28 @@ export function useExpandableBlocks(
   });
 
   // Initialize block state
-  const blockState = useBlockState();
+  const blockState = useBlockState({
+    emit,
+    relation,
+    isVersion,
+    canUpdateCollection: (collection: string) => canUpdateCollection(collection),
+    getItemPrimaryKeyField,
+  });
   const {
     items,
     expandedItems,
     loading,
-    blockOriginalStates,
-    blockDirtyStates,
-    originalItemOrder,
-    isInitialLoad,
-    isInternalUpdate,
-    isFullyInitialized,
+    isReloading,
+    baseline,
     deletedItemsCount,
     isBlockDirty,
-    prepareItemsForEmit,
-    resetBlockState,
-    markBlockDirty,
-    clearStateTracking,
-    updateOriginalState,
-    updateOriginalItemOrder,
-    removeBlockState,
+    discardBlock,
+    getBaselineRow,
+    setBaseline,
+    rememberLinkBaseline,
+    emitCurrentState,
+    isOwnValue,
+    rememberValue,
     getItemId,
     isNewItem
   } = blockState;
@@ -160,23 +168,21 @@ export function useExpandableBlocks(
       items,
       expandedItems,
       loading,
-      blockOriginalStates,
-      blockDirtyStates,
-      originalItemOrder,
-      isInternalUpdate,
-      isInitialLoad,
-      isFullyInitialized,
+      isReloading,
+      baseline,
       deletedItemsCount
     },
     stateFns: {
       getItemId,
       isNewItem,
-      prepareItemsForEmit,
-      updateOriginalState,
-      markBlockDirty,
-      removeBlockState,
       isBlockDirty,
-      resetBlockState
+      discardBlock,
+      getBaselineRow,
+      setBaseline,
+      rememberLinkBaseline,
+      emitCurrentState,
+      isOwnValue,
+      rememberValue
     },
     deps: {
       api,
@@ -191,14 +197,16 @@ export function useExpandableBlocks(
       helpers: {
         m2aHelper,
         deepEqual
-      }
+      },
+      getItemPrimaryKeyField
     },
     ui: {
       deleteDialog,
       itemToDelete,
       mergedOptions: computed(() => mergedOptions.value),
       canAddMoreBlocks,
-      availableStatuses
+      availableStatuses,
+      isVersion
     },
     data: {
       relationInfo,
@@ -206,31 +214,30 @@ export function useExpandableBlocks(
       relationUnavailable,
       allowedCollections,
       allowedCollectionsForExisting,
-      m2aStructure,
-      values,
-      initialValues
+      m2aStructure
     },
     permissions: {
       canUpdateItem,
       canReadItem,
-      canDeleteItem
+      canDeleteItem,
+      canReadCollection,
+      canUpdateCollection
     }
   };
 
   // Initialize composables with context
   const blockActions = useBlockActions(ctx);
-  const m2aData = useM2AData(ctx, updateOriginalItemOrder, clearStateTracking);
-  /**
-   * Reload blocks; after a save also refresh usage, because the saved links of
-   * this parent changed (not awaited: watchers must not wait for usage requests).
-   */
-  async function loadFullItemDataAndRefreshUsage(isAfterSave: boolean = false): Promise<void> {
-    await m2aData.loadFullItemData(isAfterSave);
-    if (isAfterSave) {
+  const m2aData = useM2AData(ctx);
+  // Every external value change reloads the blocks; usage is refreshed as well because a save or a
+  // version switch changes which items are linked (not awaited: no watcher waits for usage requests)
+  const watchers = useBlockWatchers({
+    props,
+    state: { isOwnValue, rememberValue },
+    reload: async (value: unknown) => {
+      await m2aData.reload(value);
       void refreshBlockUsageData();
     }
-  }
-  const watchers = useBlockWatchers(ctx, updateOriginalItemOrder, clearStateTracking, loadFullItemDataAndRefreshUsage, m2aData.processPasteData);
+  });
   const uiHelpers = useUIHelpers(ctx);
   const permissions = usePermissionChecks(computed(() => mergedOptions.value));
   
@@ -383,23 +390,9 @@ export function useExpandableBlocks(
       props
     });
     
-    // Store the original order from props.value
-    if (Array.isArray(props.value)) {
-      originalItemOrder.value = props.value.map(item => {
-        return isItemObject(item) ? item.id : item;
-      });
-    }
-    
     try {
       // Load field options first
       await loadFieldOptions();
-      
-      // Copy values to initialValues if needed
-      if (initialValues.value && values.value && props.field) {
-        if (!initialValues.value[props.field] && values.value[props.field]) {
-          initialValues.value[props.field] = deepClone(values.value[props.field]);
-        }
-      }
       
       // Initialize M2A data
       await m2aData.initialize();
@@ -411,12 +404,6 @@ export function useExpandableBlocks(
       
       // Setup watchers
       watchers.setupWatchers();
-      
-      // Mark as fully initialized
-      await nextTick();
-      setTimeout(() => {
-        isFullyInitialized.value = true;
-      }, 100);
       
     } catch (error) {
       logError('Error initializing expandable blocks', error);
@@ -513,10 +500,9 @@ export function useExpandableBlocks(
       allowedCollectionsForExisting,
       deleteDialog,
       itemToDelete,
-      isInitialLoad,
+      isReloading,
+      isVersion,
       mergedOptions,
-      blockOriginalStates,
-      originalItemOrder,
       availableStatuses,
       blockUsageData,
       usageKeySignature,
@@ -524,7 +510,6 @@ export function useExpandableBlocks(
     
     // Computed
     sortable,
-    saveButtonWouldBeActive,
     shouldShowItemId,
     shouldShowCollectionName,
     canAddMoreBlocks,
@@ -567,10 +552,8 @@ export function useExpandableBlocks(
     // UI helpers
     ...uiHelpers,
     
-    // From useM2AData (for interface.vue if needed)
-    loadFullItemData: m2aData.loadFullItemData,
-    processLoadedRecords: m2aData.processLoadedRecords,
-    processPasteData: m2aData.processPasteData,
+    // From useM2AData
+    reload: m2aData.reload,
     
     // Permissions
     ...permissions

@@ -154,8 +154,10 @@ describe('usage requests of a 99-block page', () => {
     const page = await mountPage();
     wrapper = page.wrapper;
 
-    // Directus hands the saved value back as plain ids: the save path of useBlockWatchers
-    await wrapper.setProps({ value: page.rows.map((row) => row.id) });
+    // After a save Directus hands the field back as the saved key array (here a reordered one, as after
+    // saving a drag-and-drop change). Any external value change reloads the blocks and refreshes usage once;
+    // a save that leaves the key array unchanged needs no reload.
+    await wrapper.setProps({ value: page.rows.map((row) => row.id).reverse() });
     await vi.advanceTimersByTimeAsync(SETTLE_MS);
 
     expect(page.fake.detailPosts()).toHaveLength(2 * BLOCK_COLLECTIONS.length);

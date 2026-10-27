@@ -30,7 +30,7 @@
               :disabled="disabled"
               :collection-icon="getCollectionIcon(item)"
               :is-new="isNewItem(item)"
-              :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item), item.item)) || isDeletedItem(item)"
+              :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
               :is-deleted="isDeletedItem(item)"
               :title="getItemTitle(item)"
               :collection-name="getCollectionName(item)"
@@ -61,7 +61,7 @@
                 <block-actions
                   :allow-duplicate="allowDuplicate && canUpdateItem(item)"
                   :allow-delete="allowDelete && canDeleteItem(item)"
-                  :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item), item.item)) || isDeletedItem(item)"
+                  :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
                   :is-deleted="isDeletedItem(item)"
                   :is-new="isNewItem(item)"
                   @duplicate="$emit('duplicate', item, index)"
@@ -145,7 +145,7 @@ const emit = defineEmits<{
 const getItemId = (item: JunctionRecord) => props.expandableBlocks.getItemId(item);
 const getActualItemId = (item: JunctionRecord) => props.expandableBlocks.getActualItemId(item);
 const isNewItem = (item: JunctionRecord) => props.expandableBlocks.isNewItem(item);
-const isBlockDirty = (itemId: string, itemData: any) => props.expandableBlocks.isBlockDirty(itemId, itemData);
+const isBlockDirty = (itemId: string) => props.expandableBlocks.isBlockDirty(itemId);
 const getItemTitle = (item: JunctionRecord) => props.expandableBlocks.getItemTitle(item);
 const getCollectionName = (item: JunctionRecord) => props.expandableBlocks.getCollectionName(item);
 const getCollectionIcon = (item: JunctionRecord) => props.expandableBlocks.getCollectionIcon(item);

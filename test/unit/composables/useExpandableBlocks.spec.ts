@@ -1,34 +1,41 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
 import { useExpandableBlocks } from '@/composables/useExpandableBlocks';
 
-// Mock all sub-composables
-vi.mock('@/composables/useBlockState', () => ({
-  useBlockState: vi.fn(() => ({
-    // State
-    items: ref([]),
-    expandedItems: ref([]),
-    loading: ref(false),
-    blockOriginalStates: ref(new Map()),
-    blockDirtyStates: ref(new Set()),
-    originalItemOrder: ref([]),
-    isInternalUpdate: ref(false),
-    isInitialLoad: ref(true),
-    isFullyInitialized: ref(false),
-    
-    // State functions
-    getItemId: vi.fn((item) => item.id),
-    isNewItem: vi.fn((item) => typeof item.id === 'string' && item.id.startsWith('new_')),
-    prepareItemsForEmit: vi.fn((items) => items),
-    updateOriginalState: vi.fn(),
-    markBlockDirty: vi.fn(),
-    removeBlockState: vi.fn(),
-    updateOriginalItemOrder: vi.fn(),
-    clearStateTracking: vi.fn(),
-    isBlockDirty: vi.fn(),
-    resetBlockState: vi.fn()
-  }))
+// Block state mock with the change-set state API
+const { blockStateMock } = vi.hoisted(() => ({
+  blockStateMock: (
+    vue: { ref: typeof import('vue').ref; computed: typeof import('vue').computed },
+    overrides: Record<string, unknown> = {}
+  ) => {
+    const { ref, computed } = vue;
+    return {
+      items: ref([]),
+      expandedItems: ref([]),
+      loading: ref(false),
+      isReloading: ref(false),
+      baseline: ref(new Map()),
+      deletedItemsCount: computed(() => 0),
+      getItemId: vi.fn((item: { id: unknown }) => item.id),
+      isNewItem: vi.fn((item: { id: unknown }) => typeof item.id === 'string' && item.id.startsWith('new_')),
+      isBlockDirty: vi.fn(() => false),
+      discardBlock: vi.fn(),
+      getBaselineRow: vi.fn(),
+      setBaseline: vi.fn(),
+      rememberLinkBaseline: vi.fn(),
+      emitCurrentState: vi.fn(),
+      isOwnValue: vi.fn(() => false),
+      rememberValue: vi.fn(),
+      ...overrides
+    };
+  }
 }));
+
+// Mock all sub-composables
+vi.mock('@/composables/useBlockState', async () => {
+  const vue = await import('vue');
+  return { useBlockState: vi.fn(() => blockStateMock(vue)) };
+});
 
 vi.mock('@/composables/useBlockActions', () => ({
   useBlockActions: vi.fn(() => ({
@@ -47,9 +54,7 @@ vi.mock('@/composables/useBlockActions', () => ({
 vi.mock('@/composables/useM2AData', () => ({
   useM2AData: vi.fn(() => ({
     initialize: vi.fn().mockResolvedValue(undefined),
-    loadFullItemData: vi.fn().mockResolvedValue(undefined),
-    processLoadedRecords: vi.fn(),
-    processPasteData: vi.fn().mockResolvedValue(undefined),
+    reload: vi.fn().mockResolvedValue(undefined),
     allowedCollectionsMap: ref({})
   }))
 }));
@@ -147,8 +152,6 @@ vi.mock('@directus/extensions-sdk', () => ({
 describe('useExpandableBlocks', () => {
   let props;
   let emit;
-  let values;
-  let initialValues;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -163,8 +166,6 @@ describe('useExpandableBlocks', () => {
     };
     
     emit = vi.fn();
-    values = ref({ content_blocks: [] });
-    initialValues = ref({ content_blocks: [] });
   });
 
   describe('Initialization', () => {
@@ -175,7 +176,7 @@ describe('useExpandableBlocks', () => {
       const { useUIHelpers } = vi.mocked(await import('@/composables/useUIHelpers'));
       const { useBlockWatchers } = vi.mocked(await import('@/composables/useBlockWatchers'));
       
-      useExpandableBlocks(props, emit, values, initialValues);
+      useExpandableBlocks(props, emit);
       
       expect(useBlockState).toHaveBeenCalled();
       expect(useBlockActions).toHaveBeenCalled();
@@ -187,7 +188,7 @@ describe('useExpandableBlocks', () => {
     it('creates M2AHelper instance', async () => {
       const { M2AHelper } = vi.mocked(await import('@/utils/m2a-helper'));
       
-      useExpandableBlocks(props, emit, values, initialValues);
+      useExpandableBlocks(props, emit);
       
       expect(M2AHelper).toHaveBeenCalled();
     });
@@ -198,13 +199,11 @@ describe('useExpandableBlocks', () => {
       
       useM2AData.mockReturnValueOnce({
         initialize: mockInitialize,
-        loadFullItemData: vi.fn(),
-        processLoadedRecords: vi.fn(),
-        processPasteData: vi.fn(),
+        reload: vi.fn().mockResolvedValue(undefined),
         allowedCollectionsMap: ref({})
       });
       
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       
       // Call the initialize method
       await composable.initialize();
@@ -215,7 +214,7 @@ describe('useExpandableBlocks', () => {
 
   describe('Exposed API', () => {
     it('exposes all necessary properties and methods', () => {
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       
       // State properties
       expect(composable).toHaveProperty('items');
@@ -230,11 +229,9 @@ describe('useExpandableBlocks', () => {
       expect(composable).toHaveProperty('relationInfo');
       expect(composable).toHaveProperty('m2aStructure');
       expect(composable).toHaveProperty('allowedCollections');
-      expect(composable).toHaveProperty('isInitialLoad');
-      expect(composable).toHaveProperty('blockOriginalStates');
-      expect(composable).toHaveProperty('originalItemOrder');
+      expect(composable).toHaveProperty('isReloading');
+      expect(composable).toHaveProperty('isVersion');
       expect(composable).toHaveProperty('availableStatuses');
-      expect(composable).toHaveProperty('saveButtonWouldBeActive');
       expect(composable).toHaveProperty('shouldShowItemId');
       
       // Methods
@@ -251,13 +248,11 @@ describe('useExpandableBlocks', () => {
       expect(composable).toHaveProperty('discardChanges');
       expect(composable).toHaveProperty('updateItemStatus');
       expect(composable).toHaveProperty('onSort');
-      expect(composable).toHaveProperty('loadFullItemData');
-      expect(composable).toHaveProperty('processLoadedRecords');
-      expect(composable).toHaveProperty('processPasteData');
+      expect(composable).toHaveProperty('reload');
     });
 
     it('exposes refs that are reactive', () => {
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       
       expect(composable.items.value).toEqual([]);
       expect(composable.expandedItems.value).toEqual([]);
@@ -270,10 +265,14 @@ describe('useExpandableBlocks', () => {
       const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
       const { useBlockActions } = vi.mocked(await import('@/composables/useBlockActions'));
       
-      useExpandableBlocks(props, emit, values, initialValues);
+      useExpandableBlocks(props, emit);
       
-      // useBlockState is called without context
-      expect(useBlockState).toHaveBeenCalledWith();
+      // useBlockState gets the emit, the resolved relation and the version flag
+      expect(useBlockState).toHaveBeenCalledWith(expect.objectContaining({
+        emit,
+        relation: expect.anything(),
+        isVersion: expect.anything()
+      }));
       
       // useBlockActions is called with context
       const contextArg = useBlockActions.mock.calls[0][0];
@@ -286,8 +285,10 @@ describe('useExpandableBlocks', () => {
       expect(contextArg.deps).toHaveProperty('stores');
       expect(contextArg).toHaveProperty('ui');
       expect(contextArg).toHaveProperty('data');
-      expect(contextArg.data).toHaveProperty('values');
-      expect(contextArg.data).toHaveProperty('initialValues');
+      // The interface never reads or writes Directus' form state directly
+      expect(contextArg.data).not.toHaveProperty('values');
+      expect(contextArg.data).not.toHaveProperty('initialValues');
+      expect(contextArg.stateFns).toHaveProperty('emitCurrentState');
     });
   });
 
@@ -300,7 +301,7 @@ describe('useExpandableBlocks', () => {
         setupWatchers: mockSetupWatchers
       });
       
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       await composable.initialize();
       
       expect(mockSetupWatchers).toHaveBeenCalled();
@@ -313,27 +314,9 @@ describe('useExpandableBlocks', () => {
       const { useBlockActions } = vi.mocked(await import('@/composables/useBlockActions'));
       const { useM2AData } = vi.mocked(await import('@/composables/useM2AData'));
       
-      const mockState = {
-        items: ref([{ id: 1, collection: 'content_text', item: { title: 'Test' } }]),
-        expandedItems: ref([]),
-        loading: ref(false),
-        blockOriginalStates: ref(new Map()),
-        blockDirtyStates: ref(new Set()),
-        originalItemOrder: ref([]),
-        isInternalUpdate: ref(false),
-        isInitialLoad: ref(true),
-        isFullyInitialized: ref(false),
-        getItemId: vi.fn((item) => item.id),
-        isNewItem: vi.fn(),
-        prepareItemsForEmit: vi.fn(),
-        updateOriginalState: vi.fn(),
-        markBlockDirty: vi.fn(),
-        removeBlockState: vi.fn(),
-        updateOriginalItemOrder: vi.fn(),
-        clearStateTracking: vi.fn(),
-        isBlockDirty: vi.fn(),
-        resetBlockState: vi.fn()
-      };
+      const mockState = blockStateMock({ ref, computed }, {
+        items: ref([{ id: 1, collection: 'content_text', item: { title: 'Test' } }])
+      });
       
       const mockActions = {
         toggleExpand: vi.fn(),
@@ -349,9 +332,7 @@ describe('useExpandableBlocks', () => {
       
       const mockM2AData = {
         initialize: vi.fn().mockResolvedValue(undefined),
-        loadFullItemData: vi.fn().mockResolvedValue(undefined),
-        processLoadedRecords: vi.fn(),
-        processPasteData: vi.fn(),
+        reload: vi.fn().mockResolvedValue(undefined),
         allowedCollectionsMap: ref({})
       };
       
@@ -359,7 +340,7 @@ describe('useExpandableBlocks', () => {
       useBlockActions.mockReturnValueOnce(mockActions);
       useM2AData.mockReturnValueOnce(mockM2AData);
       
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       
       // Test that state is shared
       expect(composable.items.value).toBe(mockState.items.value);
@@ -398,7 +379,7 @@ describe('useExpandableBlocks', () => {
         }))
       });
       
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       await composable.initialize();
       
       expect(mockGetFieldsForCollection).toHaveBeenCalledWith('pages');
@@ -419,27 +400,10 @@ describe('useExpandableBlocks', () => {
       
       const mockExpandedItems = ref([]);
       
-      useBlockState.mockReturnValueOnce({
+      useBlockState.mockReturnValueOnce(blockStateMock({ ref, computed }, {
         items: mockItems,
-        expandedItems: mockExpandedItems,
-        loading: ref(false),
-        blockOriginalStates: ref(new Map()),
-        blockDirtyStates: ref(new Set()),
-        originalItemOrder: ref([1, 2]),
-        isInternalUpdate: ref(false),
-        isInitialLoad: ref(true),
-        isFullyInitialized: ref(false),
-        getItemId: vi.fn((item) => item.id),
-        isNewItem: vi.fn(),
-        prepareItemsForEmit: vi.fn(),
-        updateOriginalState: vi.fn(),
-        markBlockDirty: vi.fn(),
-        removeBlockState: vi.fn(),
-        updateOriginalItemOrder: vi.fn(),
-        clearStateTracking: vi.fn(),
-        isBlockDirty: vi.fn(),
-        resetBlockState: vi.fn()
-      });
+        expandedItems: mockExpandedItems
+      }));
       
       // Mock M2AData to simulate items being loaded
       useM2AData.mockReturnValueOnce({
@@ -447,15 +411,13 @@ describe('useExpandableBlocks', () => {
           // Simulate loading items during initialization
           // Items are already set in the mock above
         }),
-        loadFullItemData: vi.fn(),
-        processLoadedRecords: vi.fn(),
-        processPasteData: vi.fn(),
+        reload: vi.fn().mockResolvedValue(undefined),
         allowedCollectionsMap: ref({})
       });
       
       props.options = { startExpanded: true };
       
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       await composable.initialize();
       
       // The implementation sets expandedItems synchronously after m2aData.initialize()
@@ -485,13 +447,11 @@ describe('useExpandableBlocks', () => {
       const error = new Error('Initialization error');
       useM2AData.mockReturnValueOnce({
         initialize: vi.fn().mockRejectedValue(error),
-        loadFullItemData: vi.fn(),
-        processLoadedRecords: vi.fn(),
-        processPasteData: vi.fn(),
+        reload: vi.fn().mockResolvedValue(undefined),
         allowedCollectionsMap: ref({})
       });
       
-      const composable = useExpandableBlocks(props, emit, values, initialValues);
+      const composable = useExpandableBlocks(props, emit);
       await composable.initialize();
       
       expect(logError).toHaveBeenCalledWith('Error initializing expandable blocks', error);

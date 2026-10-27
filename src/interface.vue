@@ -33,7 +33,7 @@
         :expanded-items="expandedItems"
         :loading="loading"
         :sortable="sortable && canSort"
-        :disabled="disabled"
+        :disabled="disabled || isReloading"
         :compact-mode="mergedOptions?.compactMode ?? false"
         :show-item-id="shouldShowItemId"
         :show-collection-name="shouldShowCollectionName"
@@ -53,7 +53,7 @@
     />
 
     <add-block-button
-        :disabled="disabled || !canAddBlocks"
+        :disabled="disabled || isReloading || !canAddBlocks"
         :collections="allowedCollectionsWithPermissions"
         :collections-for-existing="allowedCollectionsForExistingWithPermissions"
         :can-add="canAddMoreBlocks && canAddBlocks"
@@ -118,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import {toRefs, inject, ref, onMounted, onUnmounted, watch} from 'vue';
+import {toRefs, ref, onMounted, onUnmounted, watch} from 'vue';
 import { debounce } from 'lodash-es';
 import {useExpandableBlocks} from './composables/useExpandableBlocks';
 import {useItemSelector} from './composables/useItemSelector';
@@ -138,9 +138,6 @@ interface Props extends UseExpandableBlocksProps {
 const props = defineProps<Props>();
 const emit = defineEmits(['input']);
 
-// Get injected values from Directus
-const values = inject('values', ref({}));
-const initialValues = inject('initialValues', ref({}));
 
 // Get refs for reactive props
 const {value: _modelValue, collection: _collection, field: _field, primaryKey: _primaryKey, disabled, options: _options} = toRefs(props);
@@ -151,9 +148,7 @@ const isMounted = ref(false);
 // Initialize expandable blocks composable
 const expandableBlocks = useExpandableBlocks(
     props,
-    (event, value) => emit(event, value),
-    values,
-    initialValues
+    (event, value) => emit(event, value)
 );
 
 // Destructure everything we need
@@ -170,6 +165,7 @@ const {
   allowedCollectionsForExisting: _allowedCollectionsForExisting,
   deletedItemsCount,
   relationUnavailable,
+  isReloading,
 
   // Computed
   sortable,

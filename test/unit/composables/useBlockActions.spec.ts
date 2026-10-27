@@ -1,8 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref } from 'vue';
 import { useBlockActions } from '@/composables/useBlockActions';
-import { emitChanges } from '@/utils/emit-helpers';
-import { updateBlockDirtyState } from '@/utils/state-helpers';
 import { getActualItem } from '@/utils/helpers';
 import { RelationChecker } from '@/services/RelationChecker';
 
@@ -13,12 +11,8 @@ vi.mock('@/utils/helpers', () => ({
   getItemCollection: vi.fn((item) => item.collection),
   TITLE_FIELDS: ['title', 'name', 'headline'],
   METADATA_FIELDS: ['id', 'status', 'sort'],
-  addJunctionMetadata: vi.fn((item, _collection, _foreignKey, _primaryKey, _sortField) => item)
 }));
 
-vi.mock('@/utils/emit-helpers', () => ({
-  emitChanges: vi.fn()
-}));
 
 vi.mock('@/utils/logger-wrapper', () => ({
   logger: {
@@ -67,13 +61,13 @@ vi.mock('@/utils/notifications', () => ({
 vi.mock('@/utils/state-helpers', () => ({
   setLoadingState: vi.fn(),
   clearLoadingState: vi.fn(),
-  updateBlockDirtyState: vi.fn(),
   cleanupItemState: vi.fn()
 }));
 
 vi.mock('@/utils/validation', () => ({
   isValidPrimaryKey: vi.fn(() => true),
-  isValidCollection: vi.fn(() => true)
+  isValidCollection: vi.fn(() => true),
+  isExistingLink: vi.fn((id) => String(id).startsWith('existing_'))
 }));
 
 // Controllable RelationChecker mock so we can drive checkItemUsage's success
@@ -106,21 +100,19 @@ describe('useBlockActions', () => {
         ]),
         expandedItems: ref([]),
         loading: ref({}),
-        blockOriginalStates: ref(new Map([
-          ['1', { id: 1, title: 'Block 1' }],
-          ['2', { id: 2, title: 'Block 2' }]
-        ])),
-        blockDirtyStates: ref(new Set()),
-        originalItemOrder: ref([]),
-        isInternalUpdate: ref(false)
+        isReloading: ref(false)
       },
       stateFns: {
         getItemId: vi.fn((item) => item.id),
         isNewItem: vi.fn((item) => typeof item.id === 'string' && item.id.startsWith('new_')),
-        prepareItemsForEmit: vi.fn((items) => items),
-        updateOriginalState: vi.fn(),
-        markBlockDirty: vi.fn(),
-        removeBlockState: vi.fn()
+        isBlockDirty: vi.fn(() => false),
+        discardBlock: vi.fn(),
+        getBaselineRow: vi.fn((id) => ({ id, collection: 'content_text', item: { id: Number(id), title: `Block ${id}` }, sort: Number(id), itemKey: Number(id) })),
+        setBaseline: vi.fn(),
+        rememberLinkBaseline: vi.fn(),
+        emitCurrentState: vi.fn(),
+        isOwnValue: vi.fn(() => false),
+        rememberValue: vi.fn()
       },
       deps: {
         emit: vi.fn(),
@@ -252,7 +244,7 @@ describe('useBlockActions', () => {
       
       actions.addNewItem('content_text');
       
-      expect(vi.mocked(emitChanges)).toHaveBeenCalled();
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalled();
     });
   });
 
@@ -346,12 +338,12 @@ describe('useBlockActions', () => {
       expect(ctx.state.items.value[0].item.status).toBe('published');
     });
 
-    it('updates dirty state after status change', () => {
+    it('stages the status change', () => {
       const actions = useBlockActions(ctx);
-      
+
       actions.updateItemStatus(ctx.state.items.value[0], 0, 'published');
-      
-      expect(vi.mocked(updateBlockDirtyState)).toHaveBeenCalled();
+
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('updateItemStatus');
     });
 
     it('handles item not found', () => {
@@ -373,13 +365,12 @@ describe('useBlockActions', () => {
       expect(ctx.state.items.value[0].item).toEqual(newData);
     });
 
-    it('updates dirty state if data changed', () => {
+    it('stages the edit', () => {
       const actions = useBlockActions(ctx);
-      const newData = { id: 1, title: 'Updated Title' };
-      
-      actions.updateItem(0, newData);
-      
-      expect(vi.mocked(updateBlockDirtyState)).toHaveBeenCalled();
+
+      actions.updateItem(0, { id: 1, title: 'Updated Title' });
+
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('updateItem');
     });
   });
 
@@ -389,7 +380,7 @@ describe('useBlockActions', () => {
 
       actions.onSort();
 
-      expect(vi.mocked(emitChanges)).toHaveBeenCalled();
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalled();
     });
   });
 
