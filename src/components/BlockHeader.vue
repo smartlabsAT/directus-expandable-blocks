@@ -156,6 +156,165 @@ const usageTooltip = computed(() => {
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
+/*
+ * Header content styles (moved from the former global interface.scss). Kept before the
+ * component-specific rules below so that equal-specificity ties resolve as before.
+ */
+.block-item.no-permission .block-header .block-title {
+  color: var(--theme--foreground-subdued);
+  font-style: italic;
+}
+
+/*
+ * Drag handle and expand indicator are core <v-icon> roots: their `color` comes from
+ * v-icon's own rule, which out-specified the former global rule. Only the declarations
+ * that applied before the move are kept, so the icons look exactly as before.
+ */
+.drag-handle {
+  cursor: move;
+  transition: color $transition-fast;
+}
+
+.drag-handle:hover {
+  color: var(--theme--foreground);
+}
+
+.icon-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.collection-icon {
+  flex-shrink: 0;
+}
+
+.dirty-indicator {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--primary);
+  border-radius: 50%;
+  border: 2px solid var(--theme--background);
+  box-shadow: 0 0 0 1px var(--primary);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.deleted-indicator {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--danger);
+  border-radius: 50%;
+  border: 2px solid var(--theme--background);
+  box-shadow: 0 0 0 1px var(--danger);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+/* Scoped keyframes: Vue renames them to pulse-<scope id> */
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.1);
+  }
+}
+
+.new-indicator {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--success);
+  border-radius: 50%;
+  border: 2px solid var(--theme--background);
+  box-shadow: 0 0 0 1px var(--success);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.block-info {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.block-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.block-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--theme--foreground);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.block-title.deleted-title {
+  color: var(--theme--foreground-subdued);
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+
+.item-id {
+  font-size: 12px;
+  color: var(--theme--foreground-subdued);
+  white-space: nowrap;
+}
+
+.collection-chip {
+  font-size: 11px !important;
+}
+
+.expand-indicator {
+  transition: color 0.2s;
+  cursor: pointer;
+  margin-left: 8px;
+}
+
+.expand-indicator:hover {
+  color: var(--theme--foreground);
+}
+
+.expand-icon-container {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: absolute;
+  left: 50px;
+}
+
+.block-actions {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/* Component-specific rules */
 .usage-indicator {
   background-color: var(--warning-10);
   color: var(--warning);

@@ -83,6 +83,21 @@ describe('teleported menu surfaces', () => {
     expect(document.body.querySelector(`.v-menu-popper .v-menu-content > .${namespace}`)).not.toBeNull();
   });
 
+  it.each(surfaces)('$name: teleported content carries the component scope id', async ({ component, props, activator, namespace }) => {
+    wrapper = mount(component, { attachTo: document.body, props, global: { components: stubs, directives: { tooltip: {} } } });
+
+    await wrapper.find(activator).trigger('click');
+    await nextTick();
+
+    const scopeId = (component as { __scopeId?: string }).__scopeId;
+    const surface = document.body.querySelector(`.v-menu-popper .${namespace}`);
+
+    expect(scopeId).toMatch(/^data-v-[0-9a-f]{8}$/);
+    expect(surface?.hasAttribute(scopeId!)).toBe(true);
+    // The core wrapper is not ours: no rule of the extension may target it.
+    expect(document.body.querySelector('.v-menu-popper .v-menu-content')?.hasAttribute(scopeId!)).toBe(false);
+  });
+
   it.each(surfaces)('$name: menu sizes to its content (full-height replaces the removed global override)', ({ component, props }) => {
     wrapper = mount(component, { props, global: { components: stubs, directives: { tooltip: {} } } });
 

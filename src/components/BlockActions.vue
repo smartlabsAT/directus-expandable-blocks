@@ -99,6 +99,21 @@ defineEmits<{
 </script>
 
 <style scoped lang="scss">
+/*
+ * Menu item states (moved from the former global interface.scss). A clickable
+ * v-list-item renders as <button>, so `disabled` is a real attribute there.
+ */
+.eb-block-actions-menu .v-list-item[disabled] {
+  pointer-events: none;
+  background-color: var(--theme--background-subdued);
+}
+
+.eb-block-actions-menu .v-list-item.danger {
+  --v-list-item-color: var(--danger);
+  --v-list-item-color-hover: var(--danger);
+  --v-list-item-background-color-hover: var(--danger-10);
+}
+
 .action-description {
   font-size: 12px;
   color: var(--theme--foreground-subdued);

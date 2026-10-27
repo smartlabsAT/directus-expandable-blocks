@@ -1,0 +1,19 @@
+// Design tokens shared by the SFC style blocks of this extension.
+//
+// This partial MUST NOT emit CSS: it only declares SCSS variables. Consume it with
+// `@use '../styles/tokens' as *;` inside a `<style scoped lang="scss">` block that also
+// contains at least one literal rule (see issue #85 and config/scripts/css-guard.mjs).
+
+// Spacing scale
+$spacing-xs: 8px;
+$spacing-sm: 12px;
+$spacing-md: 16px;
+$spacing-lg: 20px;
+
+// Transitions
+$transition-fast: 0.2s ease;
+$transition-normal: 0.3s ease;
+
+// Block card borders
+$border-width: 2px;
+$expanded-border-width: 5px;

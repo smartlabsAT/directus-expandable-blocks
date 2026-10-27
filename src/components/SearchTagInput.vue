@@ -1714,6 +1714,7 @@ defineExpose({
 
     &.rotated {
       transform: rotate(180deg);
+      transition: transform 0.3s ease;
     }
   }
 }

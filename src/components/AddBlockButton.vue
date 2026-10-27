@@ -155,3 +155,41 @@ const hasAvailableCollections = computed(() => {
 });
 </script>
 
+
+<style scoped lang="scss">
+/* Add block controls (moved from the former global interface.scss) */
+.add-block-wrapper {
+  display: inline-block;
+  margin: 0;
+}
+
+.button-group {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.add-block-button {
+  margin: 0px;
+}
+
+.add-block-button.with-dropdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* :deep() keeps matching the label span that v-button renders around our content */
+.add-block-button.with-dropdown :deep(span) {
+  margin: 0;
+}
+
+.add-block-button.with-dropdown .v-icon:last-child {
+  margin-left: 4px;
+  opacity: 1;
+}
+
+.max-blocks-message {
+  margin-top: 12px;
+}
+</style>

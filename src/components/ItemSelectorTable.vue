@@ -679,11 +679,13 @@ defineExpose({
 
 <style scoped lang="scss">
 .item-selector-table-wrapper {
+  flex: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
   margin-top: 8px;
   position: relative;
+  background: var(--theme--background);
 }
 
 /* Fixed Header Container */
@@ -709,13 +711,19 @@ defineExpose({
   display: grid;
   grid-template-columns: v-bind(gridTemplateColumns);
   min-width: fit-content;
+  background: var(--theme--background);
+  border-bottom: 2px solid var(--theme--border-color);
+  box-shadow: 0 2px 4px -2px rgba(0, 0, 0, 0.1);
 }
 
 /* Table Body - Grid container for body */
 .table-body {
+  flex: 1;
   display: grid;
   grid-template-columns: v-bind(gridTemplateColumns);
   min-width: fit-content;
+  overflow: auto;
+  background: var(--theme--background);
 }
 
 .header-row {
@@ -1124,6 +1132,7 @@ defineExpose({
   height: 8px;
   border-radius: 50%;
   background: var(--theme--foreground-subdued);
+  flex-shrink: 0;
   
   &.status-published {
     background: var(--primary);

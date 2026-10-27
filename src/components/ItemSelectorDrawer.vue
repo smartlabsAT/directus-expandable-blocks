@@ -1090,6 +1090,66 @@ onMounted(async () => {
 
 
 <style scoped lang="scss">
+/*
+ * Drawer body styles (moved from the former global interface.scss). They live next to
+ * the markup so the drawer is styled identically when another extension renders it
+ * (e.g. layout-blocks via the /shared entry). Kept before the component-specific
+ * rules below so that equal-specificity ties resolve as before.
+ */
+.drawer-collection-body {
+  padding-left: var(--content-padding);
+  padding-right: var(--content-padding);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Empty, error and search-issue notices */
+.v-notice {
+  margin: 80px 24px;
+}
+
+.search-info-bar {
+  position: sticky;
+  top: 59px;
+  z-index: 10;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 24px;
+  background-color: var(--background-normal-alt);
+  border-bottom: 1px solid var(--theme--border-color-subdued);
+  gap: 16px;
+  border-radius: var(--theme--border-radius);
+}
+
+.search-info-bar .results-info {
+  font-size: 12px;
+  color: var(--theme--foreground-subdued);
+}
+
+.search-info-bar .results-info span {
+  font-weight: 600;
+}
+
+.search-info-bar .pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selection-info-inline a.deselect-link {
+  color: var(--primary);
+  cursor: pointer;
+  text-decoration: none;
+  transition: color var(--fast);
+  margin: 0 4px;
+}
+
+.selection-info-inline a.deselect-link:hover {
+  color: var(--primary-75);
+  text-decoration: underline;
+}
+
 /* Translation icon in field labels */
 
 /* Bold text in search info */

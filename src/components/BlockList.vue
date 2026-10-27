@@ -173,3 +173,24 @@ const hasAnyUsageIndicator = computed(() => {
 });
 </script>
 
+
+<style scoped lang="scss">
+/* Empty list placeholder */
+.empty-state {
+  text-align: center;
+  padding: 40px;
+  color: var(--theme--foreground-subdued);
+}
+
+/*
+ * SortableJS (vuedraggable) classes. They are set on the dragged BlockItem root, which
+ * carries this component's scope id because BlockItem is rendered in our #item slot.
+ */
+.sortable-ghost {
+  opacity: 0.5;
+}
+
+.sortable-drag {
+  opacity: 0;
+}
+</style>

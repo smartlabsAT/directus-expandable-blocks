@@ -267,8 +267,15 @@ function addLogicalOperator(op: 'AND' | 'OR') {
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
+/*
+ * Values of the former global `.drawer-collection-body ...` rules are merged into the
+ * rules below (they won the cascade before the move, see the CSS spec mapping table).
+ */
 .search-container {
-  padding: 16px;
+  padding: 16px 0;
+  background-color: var(--theme--background);
   border-bottom: 1px solid var(--theme--border-color-subdued);
 }
 
@@ -299,7 +306,7 @@ function addLogicalOperator(op: 'AND' | 'OR') {
   margin-top: 12px;
   background: var(--theme--background-subdued);
   border-radius: var(--theme--border-radius);
-  border: 1px solid var(--theme--border-color-subdued);
+  border: 1px solid var(--theme--border-subdued);
   overflow: hidden;
 }
 
@@ -363,34 +370,50 @@ function addLogicalOperator(op: 'AND' | 'OR') {
   gap: 8px;
 }
 
+.search-help-section:not(:last-child) {
+  margin-bottom: $spacing-lg;
+}
+
 .search-help-section h4 {
-  margin: 0;
-  font-size: 14px;
+  margin: 0 0 12px 0;
+  font-size: 13px;
   font-weight: 600;
   color: var(--theme--foreground-subdued);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
 }
 
 /* Field Chips */
 .field-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
 }
 
 .field-chip {
+  background: var(--theme--background);
+  border: 1px solid var(--theme--border-color);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all 0.2s ease;
 }
 
 .field-chip:hover {
+  background: var(--theme--primary-background);
+  border-color: var(--theme--primary);
   transform: translateY(-1px);
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
-.field-type {
+.field-chip .v-icon {
+  margin-right: 4px;
+  color: var(--theme--primary);
+}
+
+.field-chip .field-type {
   margin-left: 4px;
+  font-size: 11px;
+  color: var(--theme--foreground-subdued);
   opacity: 0.7;
-  font-size: 10px;
 }
 
 .translation-field-chip {
@@ -414,20 +437,23 @@ function addLogicalOperator(op: 'AND' | 'OR') {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px;
+  padding: 6px;
+  background: var(--theme--background);
+  border: 1px solid var(--theme--border-color);
   border-radius: var(--theme--border-radius);
   cursor: pointer;
-  transition: background-color 0.2s;
+  transition: all 0.2s ease;
 }
 
 .operator-item:hover {
-  background-color: var(--theme--background-normal);
+  background: var(--theme--primary-background);
+  border-color: var(--theme--primary);
 }
 
-.operator-button {
-  min-width: 50px;
+.operator-item .operator-button {
+  min-width: 40px;
   font-family: monospace;
-  font-weight: bold;
+  font-weight: 600;
 }
 
 .operator-info {
@@ -454,36 +480,48 @@ function addLogicalOperator(op: 'AND' | 'OR') {
 .logical-operators-grid {
   display: flex;
   gap: 8px;
+  margin-bottom: 12px;
 }
 
 .logical-operator-button {
-  padding: 8px 24px;
-  border: 2px solid var(--theme--border-color);
-  border-radius: var(--theme--border-radius);
-  background: var(--theme--background);
+  min-width: 60px;
+  padding: 4px 12px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 12px;
+  border: 1px solid;
+  border-radius: var(--theme--border-radius);
   cursor: pointer;
   transition: all 0.2s;
+  background: none;
+  text-transform: uppercase;
 }
 
-.logical-operator-button:hover {
-  background: var(--theme--background-normal);
-  border-color: var(--theme--border-color-accent);
+.logical-operator-button.and-button {
+  background-color: var(--theme--success-background);
+  color: var(--theme--success);
+  border-color: var(--theme--success);
 }
 
-.logical-operator-button.active {
-  background: var(--primary);
-  color: white;
-  border-color: var(--primary);
-}
-
+.logical-operator-button.and-button:hover,
 .logical-operator-button.and-button.active {
-  background: var(--primary);
+  background-color: var(--theme--success);
+  color: var(--white);
 }
 
+.logical-operator-button.or-button {
+  background-color: var(--theme--info-background);
+  color: var(--theme--info);
+  border-color: var(--theme--info);
+}
+
+.logical-operator-button.or-button:hover,
 .logical-operator-button.or-button.active {
-  background: var(--warning);
+  background-color: var(--theme--info);
+  color: var(--white);
+}
+
+/* Out-specifies the .or-button border color above (kept as before the move) */
+.logical-operator-button.or-button.active {
   border-color: var(--warning);
 }
 

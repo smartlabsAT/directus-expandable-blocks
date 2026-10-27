@@ -394,15 +394,19 @@ function capitalizeField(fieldName: string): string {
   align-items: center;
   gap: 8px;
   font-weight: 600;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
   color: var(--project-color);
   cursor: auto;
-
 }
 
 .field-selector-title {
   display: flex;
   align-items: center;
   gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
 }
 
 .field-name {

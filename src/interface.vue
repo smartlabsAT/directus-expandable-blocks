@@ -363,25 +363,42 @@ onUnmounted(() => {
 
 <style lang="scss" scoped>
 /*
- * Build-critical: this block MUST contain at least one literal CSS rule.
+ * Every rule of this extension is scoped to the SFC that renders the markup (Vue adds a
+ * data-v attribute), including slot content that core components teleport into
+ * #menu-outlet / #dialog-outlet. The extension ships no global CSS;
+ * config/scripts/css-guard.mjs fails the build on any unanchored selector.
  *
- * rollup-plugin-styler (used by the Directus extensions SDK build) decides whether a
- * style block still needs processing by trying to parse its content as JavaScript. A
- * block consisting solely of `@use` / `@import` parses cleanly as JS, so the plugin
- * treats it as already-processed and drops the whole stylesheet without failing the
- * build. Keeping a real rule here forces a parse error and the SCSS gets compiled.
- * See https://github.com/smartlabsAT/directus-expandable-blocks/issues/85
- *
- * Note: only C-style comments are allowed here - Vue's scoped-style transform parses
- * this block as plain CSS, where `//` is a syntax error. Rules from the @use'd file are
- * emitted globally (no data-v attribute), which is intentional: they style elements
- * rendered by child components.
+ * Only C-style comments are allowed in SFC style blocks: Vue's scoped-style transform
+ * runs on the raw SCSS source (before Sass), where `//` is a syntax error. A block must
+ * also contain at least one literal rule, otherwise rollup-plugin-styler drops it (#85).
  */
-@use './interface.scss';
+@use './styles/tokens' as *;
 
-/* Root container of this interface (also declared in interface.scss). */
+/* Root container of this interface */
 .expandable-blocks {
   display: flex;
   flex-direction: column;
+  gap: $spacing-sm;
+}
+
+/* Deleted items notice */
+.deleted-items-notice {
+  margin-bottom: $spacing-md;
+}
+
+.deleted-items-notice .deleted-items-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-md;
+}
+
+/* :deep() keeps matching the spans/buttons rendered inside the core v-button */
+.deleted-items-notice .deleted-items-content :deep(span) {
+  flex: 1;
+}
+
+.deleted-items-notice .deleted-items-content :deep(button) {
+  flex-shrink: 0;
 }
 </style>

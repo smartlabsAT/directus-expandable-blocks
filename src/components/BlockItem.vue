@@ -147,6 +147,164 @@ defineEmits<{
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
+/*
+ * Block card styles (moved from the former global interface.scss). Kept before the
+ * component-specific rules below so that equal-specificity ties resolve as before.
+ */
+.block-item {
+  background: var(--theme--background-normal);
+  border: $border-width solid var(--theme--border-color);
+  border-radius: var(--theme--border-radius);
+  transition: all $transition-normal;
+}
+
+/* Expanded state */
+.block-item.expanded {
+  border-color: var(--primary);
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, transparent, var(--theme--primary) 20%);
+}
+
+.block-item.expanded .block-header {
+  background: var(--theme--sidebar--section--toggle--background) !important;
+  border-bottom-color: var(--theme--border-color);
+}
+
+.block-item.expanded .block-content {
+  border-left: $expanded-border-width solid var(--theme--sidebar--section--toggle--background);
+  margin-top: -5px;
+  padding: 15px;
+  position: relative;
+  overflow: visible;
+}
+
+/* :deep() keeps matching nested core forms (e.g. group interfaces) inside the block */
+.block-item.expanded :deep(.v-form.grid) {
+  gap: 10px var(--theme--form--column-gap);
+}
+
+/* Disabled state */
+.block-item.disabled {
+  opacity: 0.6;
+}
+
+.block-item.disabled .block-header {
+  cursor: default;
+}
+
+.block-item.disabled .block-header:hover {
+  background: var(--theme--background);
+}
+
+/* Read-only state (no update permission) */
+.block-item.read-only .block-header {
+  background: var(--theme--background-subdued);
+  opacity: 0.9;
+}
+
+.block-item.read-only .block-content {
+  background: var(--background-normal-alt);
+}
+
+/* No permission state (no read permission) */
+.block-item.no-permission .block-header {
+  background: var(--background-normal-alt);
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.block-item.no-permission .block-header:hover {
+  background: var(--background-normal-alt);
+}
+
+/* Compact mode */
+.block-item.compact .block-header {
+  padding: $spacing-xs $spacing-sm;
+}
+
+/* Block header */
+.block-header {
+  display: flex;
+  align-items: center;
+  padding: $spacing-sm $spacing-md;
+  cursor: pointer;
+  user-select: none;
+  gap: $spacing-sm;
+  background: var(--theme--background-subdued);
+  transition: all $transition-fast;
+  border-bottom: 1px solid var(--theme--border-color-subdued);
+  margin-bottom: 5px;
+}
+
+.block-header:hover {
+  background: var(--theme--background-normal);
+}
+
+/* Block content (inline form) */
+.block-content {
+  padding: 20px;
+  border-top: 1px solid var(--theme--border-color-subdued);
+  background: var(--theme--background-subdued);
+  border-radius: 0 0 calc(var(--theme--border-radius) - 2px) calc(var(--theme--border-radius) - 2px);
+}
+
+/* Core form-field interfaces rendered inside the inline form */
+.block-content :deep(.interface) {
+  margin-bottom: 20px;
+}
+
+.block-content :deep(.interface:last-child) {
+  margin-bottom: 0;
+}
+
+.block-item.compact .block-content {
+  padding: 12px;
+}
+
+.block-header:hover:not(.disabled) {
+  background: var(--background-normal-alt);
+}
+
+/* Expand/collapse animation of .block-content (<transition name="expand">) */
+.expand-enter-active,
+.expand-leave-active {
+  transition: all 0.3s ease;
+  overflow: hidden;
+}
+
+.expand-enter-from {
+  opacity: 0;
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.expand-enter-to {
+  opacity: 1;
+  max-height: 1000px;
+}
+
+.expand-leave-from {
+  opacity: 1;
+  max-height: 1000px;
+}
+
+.expand-leave-to {
+  opacity: 0;
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* Follows the OS color scheme, as before the move */
+@media (prefers-color-scheme: dark) {
+  .block-item.expanded {
+    box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+  }
+}
+
+/* Component-specific rules */
 .usage-warning {
   margin-bottom: 20px;
 }
@@ -176,4 +334,3 @@ defineEmits<{
   }
 }
 </style>
-
