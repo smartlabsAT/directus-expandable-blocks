@@ -5,9 +5,11 @@
  * 'nnull'; an empty relational list counts as null). Field conditions are applied first, like the
  * app's applyConditions. The API does not enforce `meta.required`, so this is the only gate.
  *
- * Conditions are judged by a small filter evaluator. A rule it cannot judge (unsupported operator,
- * relational path, dynamic variable such as $CURRENT_USER or $NOW) makes the field "unknown" and it
- * is skipped: a save is never blocked on a rule this extension cannot evaluate.
+ * Conditions are judged by a small filter evaluator that mirrors Directus' validatePayload, quirks
+ * included, so a field is required exactly where the block's form marks it required. A rule it
+ * cannot judge (unsupported operator, relational path, dynamic variable such as $CURRENT_USER or
+ * $NOW) makes the field "unknown" and it is skipped: a save is never blocked on a rule this
+ * extension cannot evaluate.
  */
 
 interface FieldConditionLike {
@@ -47,76 +49,186 @@ function isDynamic(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith(DYNAMIC_VARIABLE_PREFIX);
 }
 
-function isEmptyValue(value: unknown): boolean {
-  return value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function contains(value: unknown, operand: unknown): boolean {
-  if (typeof value === 'string') return value.includes(String(operand));
-  if (Array.isArray(value)) return value.includes(operand);
-  return false;
+/** Joi.string() accepts only non-empty strings */
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value !== '';
+}
+
+/** Strings Joi.number() converts (its number coerce) */
+const NUMERIC_STRING = /^\s*[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:e[+-]?\d+)?\s*$/i;
+/** Strings Joi.date() reads as a timestamp */
+const TIMESTAMP_STRING = /^[+-]?\d+(\.\d+)?$/;
+const BLANK_STRING = /^\s*$/;
+
+/** The value as Joi.number() converts it; undefined when Joi rejects it */
+function toJoiNumber(value: unknown): number | undefined {
+  let number: number | undefined;
+  if (typeof value === 'number') number = value;
+  else if (typeof value === 'string' && NUMERIC_STRING.test(value)) number = parseFloat(value);
+  return number !== undefined && Number.isFinite(number) && Math.abs(number) <= Number.MAX_SAFE_INTEGER ? number : undefined;
+}
+
+/** The value as Joi.date() converts it (milliseconds); undefined when Joi rejects it */
+function toJoiDate(value: unknown): number | undefined {
+  let date: Date | undefined;
+  if (value instanceof Date) date = value;
+  else if (typeof value === 'number' && Number.isFinite(value)) date = new Date(value);
+  else if (typeof value === 'string' && !BLANK_STRING.test(value)) date = new Date(TIMESTAMP_STRING.test(value) ? parseFloat(value) : value);
+  const time = date?.getTime();
+  return time === undefined || Number.isNaN(time) ? undefined : time;
 }
 
 type Operator = (value: unknown, operand: unknown) => boolean | undefined;
+type TextMatch = (text: string, operand: string) => boolean;
 
-/** Loose equality on purpose: filter values arrive as strings for numeric fields */
+const startsWith: TextMatch = (text, operand) => text.startsWith(operand);
+const endsWith: TextMatch = (text, operand) => text.endsWith(operand);
+const includes: TextMatch = (text, operand) => text.includes(operand);
+const ignoringCase = (match: TextMatch): TextMatch => (text, operand) => match(text.toLowerCase(), operand.toLowerCase());
+
+/** `_eq`: the operand or - Directus adds it, filter values arrive as strings - its number/string counterpart */
+function equalsOperand(value: unknown, operand: unknown): boolean | undefined {
+  if (isPlainObject(operand) || Array.isArray(operand)) return undefined; // Joi compares deeply; not mirrored
+  const candidates: unknown[] = [operand];
+  if (typeof operand === 'number') candidates.push(String(operand));
+  else if (operand !== null && operand !== '' && typeof operand !== 'boolean' && !Number.isNaN(Number(operand))) candidates.push(Number(operand));
+  return candidates.includes(value);
+}
+
+/** `_in` / `_nin` compare strictly (Joi valid / invalid) */
+function listContains(value: unknown, operand: unknown): boolean | undefined {
+  return Array.isArray(operand) && operand.length > 0 ? operand.includes(value) : undefined;
+}
+
+/** String operators: Directus turns a non-string operand into "the value is true" */
+function textOperator(match: TextMatch, negate = false): Operator {
+  return (value, operand) => {
+    if (typeof operand !== 'string') return value === true;
+    return isText(value) && match(value, operand) !== negate;
+  };
+}
+
+/** `_contains` and its variants also match lists: (not) one entry of the list contains the operand */
+function containsOperator(match: TextMatch, negate = false): Operator {
+  return (value, operand) => {
+    if (typeof operand !== 'string') return value === true;
+    if (isText(value)) return match(value, operand) !== negate;
+    if (!Array.isArray(value)) return false;
+    return value.some((entry) => isText(entry) && match(entry, operand)) !== negate;
+  };
+}
+
+/**
+ * `_gt` / `_gte` / `_lt` / `_lte`: a number comparison when the operand is numeric, otherwise a
+ * date comparison - as in Directus
+ */
+function comparison(compare: (value: number, limit: number) => boolean): Operator {
+  return (value, operand) => {
+    if (operand instanceof Date || Number.isNaN(Number(operand))) {
+      const limit = toJoiDate(operand);
+      if (limit === undefined) return undefined;
+      const time = toJoiDate(value);
+      return time !== undefined && compare(time, limit);
+    }
+    const number = toJoiNumber(value);
+    return number !== undefined && compare(number, Number(operand));
+  };
+}
+
+function isSafeNumber(entry: unknown): boolean {
+  const number = Number(entry instanceof Date ? NaN : entry);
+  return !Number.isNaN(number) && Math.abs(number) <= Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * `_between` (inclusive) / `_nbetween`. Directus builds `_nbetween` as "less than the first AND
+ * greater than the second" value, so it never matches an ascending range; mirrored on purpose.
+ */
+function rangeOperator(inside: boolean): Operator {
+  return (value, operand) => {
+    if (!Array.isArray(operand) || operand.length < 2) return undefined;
+    const numeric = operand.every(isSafeNumber);
+    const low = numeric ? Number(operand[0]) : toJoiDate(operand[0]);
+    const high = numeric ? Number(operand[1]) : toJoiDate(operand[1]);
+    if (low === undefined || high === undefined) return undefined;
+    const current = numeric ? toJoiNumber(value) : toJoiDate(value);
+    if (current === undefined) return false;
+    return inside ? current >= low && current <= high : current < low && current > high;
+  };
+}
+
+/** Directus' filter operators as its validatePayload judges them (requireAll: missing values never match) */
 const OPERATORS: Record<string, Operator> = {
-  _eq: (value, operand) => value == operand,
-  _neq: (value, operand) => value != operand,
-  _in: (value, operand) => (Array.isArray(operand) ? operand.some((entry) => entry == value) : undefined),
-  _nin: (value, operand) => (Array.isArray(operand) ? !operand.some((entry) => entry == value) : undefined),
-  _null: (value, operand) => (operand ? value === null : value !== null),
-  _nnull: (value, operand) => (operand ? value !== null : value === null),
-  _empty: (value, operand) => (operand ? isEmptyValue(value) : !isEmptyValue(value)),
-  _nempty: (value, operand) => (operand ? !isEmptyValue(value) : isEmptyValue(value)),
-  _contains: (value, operand) => contains(value, operand),
-  _ncontains: (value, operand) => !contains(value, operand),
-  _starts_with: (value, operand) => typeof value === 'string' && value.startsWith(String(operand)),
-  _ends_with: (value, operand) => typeof value === 'string' && value.endsWith(String(operand)),
-  _gt: (value, operand) => (value as number) > (operand as number),
-  _gte: (value, operand) => (value as number) >= (operand as number),
-  _lt: (value, operand) => (value as number) < (operand as number),
-  _lte: (value, operand) => (value as number) <= (operand as number),
-  _between: (value, operand) =>
-    Array.isArray(operand) && operand.length === 2
-      ? (value as number) >= (operand[0] as number) && (value as number) <= (operand[1] as number)
-      : undefined,
-  _nbetween: (value, operand) =>
-    Array.isArray(operand) && operand.length === 2
-      ? (value as number) < (operand[0] as number) || (value as number) > (operand[1] as number)
-      : undefined,
+  _eq: (value, operand) => equalsOperand(value, operand),
+  _neq: (value, operand) => {
+    const equals = equalsOperand(value, operand);
+    return equals === undefined ? undefined : !equals;
+  },
+  _in: (value, operand) => listContains(value, operand),
+  _nin: (value, operand) => {
+    const contained = listContains(value, operand);
+    return contained === undefined ? undefined : !contained;
+  },
+  // `_null` / `_empty` and their negations ignore the operand; "empty" is only ''
+  _null: (value) => value === null,
+  _nnull: (value) => value !== null,
+  _empty: (value) => value === '',
+  _nempty: (value) => value !== '',
+  _contains: containsOperator(includes),
+  _icontains: containsOperator(ignoringCase(includes)),
+  _ncontains: containsOperator(includes, true),
+  _starts_with: textOperator(startsWith),
+  _nstarts_with: textOperator(startsWith, true),
+  _istarts_with: textOperator(ignoringCase(startsWith)),
+  _nistarts_with: textOperator(ignoringCase(startsWith), true),
+  _ends_with: textOperator(endsWith),
+  _nends_with: textOperator(endsWith, true),
+  _iends_with: textOperator(ignoringCase(endsWith)),
+  _niends_with: textOperator(ignoringCase(endsWith), true),
+  _gt: comparison((value, limit) => value > limit),
+  _gte: comparison((value, limit) => value >= limit),
+  _lt: comparison((value, limit) => value < limit),
+  _lte: comparison((value, limit) => value <= limit),
+  _between: rangeOperator(true),
+  _nbetween: rangeOperator(false),
+  _submitted: () => true,
 };
 
 /**
- * Whether an item matches a filter rule: true/false when the rule can be judged, undefined for
- * unsupported operators, relational paths and dynamic variables. Like the app (requireAll), a
- * condition on a field the item does not contain never matches.
+ * Whether an item matches a filter rule, judged like Directus' validatePayload with requireAll:
+ * true/false when the rule can be judged, undefined for unsupported operators (e.g. `_regex`),
+ * relational paths, dynamic variables and malformed operands. Like Directus, only the first key of
+ * each filter object and the first operator of a field count; a field the item does not contain
+ * never matches. A group is decided as soon as one known entry decides it.
  */
 export function evaluateRule(rule: Record<string, unknown>, item: Record<string, unknown>): boolean | undefined {
-  const results: boolean[] = [];
+  const [key] = Object.keys(rule);
+  if (key === undefined) return undefined;
+  const condition = rule[key];
 
-  for (const [key, condition] of Object.entries(rule)) {
-    if (key === '_and' || key === '_or') {
-      if (!Array.isArray(condition)) return undefined;
-      const nested = condition.map((entry) => evaluateRule(entry as Record<string, unknown>, item));
-      if (nested.includes(undefined)) return undefined;
-      results.push(key === '_and' ? nested.every(Boolean) : nested.some(Boolean));
-      continue;
-    }
-
-    if (isDynamic(key) || !condition || typeof condition !== 'object' || Array.isArray(condition)) return undefined;
-
-    for (const [operator, operand] of Object.entries(condition as Record<string, unknown>)) {
-      const evaluate = OPERATORS[operator];
-      if (!evaluate || isDynamic(operand) || (Array.isArray(operand) && operand.some(isDynamic))) return undefined;
-      const value = item[key];
-      const outcome = value === undefined ? false : evaluate(value, operand);
-      if (outcome === undefined) return undefined;
-      results.push(outcome);
-    }
+  if (key === '_and' || key === '_or') {
+    if (!Array.isArray(condition)) return undefined;
+    // An empty group matches (validatePayload reports no errors for it)
+    if (condition.length === 0) return true;
+    const results = condition.map((entry) => (isPlainObject(entry) ? evaluateRule(entry, item) : undefined));
+    const decisive = key === '_or';
+    if (results.includes(decisive)) return decisive;
+    return results.includes(undefined) ? undefined : !decisive;
   }
 
-  return results.every(Boolean);
+  if (isDynamic(key) || !isPlainObject(condition)) return undefined;
+  const [operator] = Object.keys(condition);
+  const evaluate = operator === undefined ? undefined : OPERATORS[operator];
+  if (!evaluate) return undefined;
+  const operand = condition[operator];
+  if (isDynamic(operand) || (Array.isArray(operand) && operand.some(isDynamic))) return undefined;
+
+  const value = Object.prototype.hasOwnProperty.call(item, key) ? item[key] : undefined;
+  return value === undefined ? false : evaluate(value, operand);
 }
 
 /** Effective `required` after field conditions (last match wins), undefined when not judgeable */
