@@ -44,7 +44,7 @@
 
         <div class="pagination-controls">
           <v-pagination
-              v-if="totalItems > itemsPerPage && totalPages > 1"
+              v-if="totalPages > 1"
               v-model="currentPageLocal"
               :length="totalPages"
               :total-visible="3"
@@ -126,8 +126,8 @@
 
               <!-- Relations/Usage Indicator -->
               <UsagePopover
-                v-if="itemRelations && itemRelations[item.id]"
-                :item-relations="itemRelations[item.id]"
+                v-if="itemRelations?.[item.id]"
+                :item-relations="itemRelations?.[item.id] ?? []"
                 :item-id="item.id"
                 @item-click="handleUsageItemClick"
               />
@@ -167,7 +167,7 @@
                 <span class="field-label">
                   {{ capitalizeField(getFieldLabel(field)) }}
                   <v-icon 
-                      v-if="isFieldTranslatable ? isFieldTranslatable(field) : false" 
+                      v-if="isFieldTranslatable?.(field) ?? false" 
                       name="translate" 
                       x-small
                       v-tooltip.top="'This field is translatable'"
@@ -193,7 +193,7 @@
           :items="items"
           :selected-items="selectedItems"
           :display-fields="displayFields"
-          :collection-name="props.collection"
+          :collection-name="props.collection ?? undefined"
           :available-fields="allAvailableFields"
           :item-relations="itemRelations"
           :show-ids="showIds"
@@ -261,7 +261,7 @@
 
   <!-- Item Edit Drawer -->
   <ItemEditDrawer
-    v-if="editingItem"
+    v-if="editingItem && collection"
     v-model="editDrawerOpen"
     :collection="collection"
     :primary-key="editingItem.id"

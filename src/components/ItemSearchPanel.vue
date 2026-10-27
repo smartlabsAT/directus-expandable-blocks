@@ -58,7 +58,7 @@
         
         <div class="search-help-content">
           <!-- Available Fields Section -->
-          <div class="search-help-section" v-if="nonTranslatableFields.length > 0 || translationInfo?.translationFields?.length > 0">
+          <div class="search-help-section" v-if="nonTranslatableFields.length > 0 || (translationInfo?.translationFields?.length ?? 0) > 0">
             <h4>Available Fields</h4>
             <div class="field-chips">
               <!-- Non-translatable fields -->
@@ -121,7 +121,7 @@
               <button
                   type="button"
                   class="logical-operator-button and-button"
-                  :class="{ active: searchTagInputRef?.defaultLogicalOp?.value === 'AND' }"
+                  :class="{ active: searchTagInputRef?.defaultLogicalOp === 'AND' }"
                   @click="addLogicalOperator('AND')"
               >
                 AND
@@ -129,7 +129,7 @@
               <button
                   type="button"
                   class="logical-operator-button or-button"
-                  :class="{ active: searchTagInputRef?.defaultLogicalOp?.value === 'OR' }"
+                  :class="{ active: searchTagInputRef?.defaultLogicalOp === 'OR' }"
                   @click="addLogicalOperator('OR')"
               >
                 OR
@@ -160,7 +160,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, type ComponentPublicInstance } from 'vue';
+import { ref, computed } from 'vue';
 import SearchTagInput from './SearchTagInput.vue';
 import SimpleSearchInput from './SimpleSearchInput.vue';
 
@@ -180,7 +180,7 @@ interface Props {
   availableFields?: FieldInfo[];
   translationInfo?: {
     hasTranslations: boolean;
-    translationFields: Array<{ field: string; name?: string; }>;
+    translationFields: Array<{ field: string; name?: string; type?: string; }>;
     translationLanguages?: string[];
   };
   totalItems?: number | null;
@@ -208,9 +208,9 @@ const nonTranslatableFields = computed(() => {
   return props.availableFields.filter(field => !translatableFieldNames.includes(field.field));
 });
 
-// Refs
-const searchTagInputRef = ref<ComponentPublicInstance>();
-const simpleSearchInputRef = ref<ComponentPublicInstance>();
+// Refs (typed with the exposed API of the child components; exposed refs are unwrapped)
+const searchTagInputRef = ref<InstanceType<typeof SearchTagInput>>();
+const simpleSearchInputRef = ref<InstanceType<typeof SimpleSearchInput>>();
 
 // Toggle state for tag search
 const useTagSearch = ref(false);
@@ -242,26 +242,25 @@ function handleSearchUpdate(value: string) {
 
 function addFieldToSearch(field: string) {
   if (useTagSearch.value) {
-    const searchInput = searchTagInputRef.value as { addFieldToSearch?: (field: string) => void };
-    searchInput?.addFieldToSearch?.(field);
+    searchTagInputRef.value?.addFieldToSearch(field);
   } else {
-    (simpleSearchInputRef.value as any)?.addFieldToSearch(field);
+    simpleSearchInputRef.value?.addFieldToSearch(field);
   }
 }
 
 function addOperatorToSearch(operator: string) {
   if (useTagSearch.value) {
-    (searchTagInputRef.value as any)?.addOperatorToSearch(operator);
+    searchTagInputRef.value?.addOperatorToSearch(operator);
   } else {
-    (simpleSearchInputRef.value as any)?.addOperatorToSearch(operator);
+    simpleSearchInputRef.value?.addOperatorToSearch(operator);
   }
 }
 
 function addLogicalOperator(op: 'AND' | 'OR') {
   if (useTagSearch.value) {
-    (searchTagInputRef.value as any)?.addLogicalOperator(op);
+    searchTagInputRef.value?.addLogicalOperator(op);
   } else {
-    (simpleSearchInputRef.value as any)?.addLogicalOperator(op);
+    simpleSearchInputRef.value?.addLogicalOperator(op);
   }
 }
 </script>

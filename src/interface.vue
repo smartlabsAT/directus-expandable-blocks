@@ -28,7 +28,7 @@
         :loading="loading"
         :sortable="sortable && canSort"
         :disabled="disabled"
-        :compact-mode="mergedOptions?.compactMode"
+        :compact-mode="mergedOptions?.compactMode ?? false"
         :show-item-id="shouldShowItemId"
         :show-collection-name="shouldShowCollectionName"
         :allow-duplicate="mergedOptions?.isAllowedDuplicate !== false && canDuplicate"
@@ -61,8 +61,8 @@
     <ItemSelectorDrawer
         :open="itemSelector.isOpen.value"
         :collection="itemSelector.selectedCollection.value"
-        :collection-name="itemSelector.selectedCollectionName.value"
-        :collection-icon="itemSelector.selectedCollectionIcon.value"
+        :collection-name="itemSelector.selectedCollectionName.value ?? undefined"
+        :collection-icon="itemSelector.selectedCollectionIcon.value ?? undefined"
         :items="itemSelector.availableItems.value"
         :loading="itemSelector.loading.value"
         :loading-details="itemSelector.loadingDetails.value"
@@ -122,6 +122,7 @@ import AddBlockButton from './components/AddBlockButton.vue';
 import ItemSelectorDrawer from './components/ItemSelectorDrawer.vue';
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog.vue';
 import type {UseExpandableBlocksProps} from './composables/useExpandableBlocks';
+import type { ItemUsageInfo } from './services/RelationChecker';
 import { logDebug } from './utils/logger-wrapper';
 
 interface Props extends UseExpandableBlocksProps {
@@ -222,7 +223,11 @@ const userPresets = useUserPresets();
 const userPresetsInitialized = ref(false);
 
 // Initialize item selector composable
-const itemSelector = useItemSelector(api, allowedCollections, mergedOptions.value);
+const itemSelector = useItemSelector(
+  api,
+  allowedCollections.value.map(({ collection }) => collection),
+  mergedOptions.value
+);
 
 // Override the open function to include user preferences
 const originalOpen = itemSelector.open;
@@ -260,7 +265,7 @@ function handleItemSelectionAsCopy(selectedItems: any[]) {
 }
 
 // Delete dialog state
-const deleteUsageInfo = ref(null);
+const deleteUsageInfo = ref<ItemUsageInfo | null>(null);
 const deleteUsageLoading = ref(false);
 const deleteUsageError = ref<string | null>(null);
 

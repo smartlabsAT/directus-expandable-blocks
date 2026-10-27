@@ -66,7 +66,7 @@
       —
     </v-chip>
     <v-chip
-      v-else-if="(usageData?.externalCount > 0) || (usageData?.internalCount > 0) || (usageCount && usageCount > 0)"
+      v-else-if="(usageData?.externalCount ?? 0) > 0 || (usageData?.internalCount ?? 0) > 0 || (usageCount ?? 0) > 0"
       x-small
       class="usage-indicator"
       v-tooltip="usageTooltip"

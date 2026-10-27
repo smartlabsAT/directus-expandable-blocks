@@ -104,10 +104,20 @@ import { useStores } from '@directus/extensions-sdk';
 import { extractItemTitle } from '../utils/helpers';
 import { getAdminItemUrl, isSameOriginUrl, openUrlInNewTab } from '../utils/url-safety';
 
+/** One segment of a usage path as returned by the expandable-blocks-api extension. */
+interface UsagePathSegment {
+  collection: string;
+  id: string | number;
+  field?: string;
+  title?: string;
+  collection_display?: string;
+  icon?: string;
+}
+
 interface UsageItem {
   id: string | number;
   title?: string;
-  path?: string | Array<{ collection: string; id: string | number; field?: string; }>;
+  path?: string | UsagePathSegment[];
   edit_url?: string;
   breadcrumbs?: Array<{
     label: string;
@@ -185,19 +195,19 @@ function openInNewTab(collection: string, item: UsageItem) {
   if (url) openUrlInNewTab(url);
 }
 
-function getPathArray(item: UsageItem): Array<{ collection: string; id: string | number; field?: string; }> {
+function getPathArray(item: UsageItem): UsagePathSegment[] {
   // Check if path is an array (new format from API)
   if (Array.isArray(item.path)) {
     return item.path;
   }
   // Check if breadcrumbs property exists (future compatibility)
   if (item.breadcrumbs && Array.isArray(item.breadcrumbs)) {
-    return item.breadcrumbs;
+    return item.breadcrumbs.map(({ label, collection = '', id = '', icon }) => ({ collection, id, title: label, icon }));
   }
   return [];
 }
 
-function formatPathAsBreadcrumbs(pathArray: Array<{ collection: string; id: string | number; field?: string; }>) {
+function formatPathAsBreadcrumbs(pathArray: UsagePathSegment[]) {
   if (!pathArray || pathArray.length === 0) return [];
   
   // Skip the first item (current item) to avoid duplication with the title

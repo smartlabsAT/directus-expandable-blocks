@@ -79,7 +79,7 @@
                 <nested-blocks
                   v-if="fieldValue && fieldValue.length > 0"
                   :blocks="fieldValue"
-                  :title="formatFieldName(fieldName)"
+                  :title="formatFieldName(String(fieldName))"
                 />
               </div>
             </template>

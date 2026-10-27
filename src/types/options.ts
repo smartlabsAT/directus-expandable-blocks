@@ -23,6 +23,8 @@ export interface ExpandableBlocksOptions {
   maxBlocks?: number | null;
   allowLinkExisting?: boolean;
   allowDuplicateExisting?: boolean;
+  /** Not offered in the options form; only honoured when set in the field's meta.options. */
+  allowForceDelete?: boolean;
   
   // Role-based Permissions
   rolesCanChangeStatus?: string[];

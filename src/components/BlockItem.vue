@@ -104,7 +104,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { JunctionRecord } from '../types';
+import type { ItemRecord, JunctionRecord } from '../types';
 
 interface Props {
   item: JunctionRecord;
@@ -138,7 +138,10 @@ interface Props {
 
 const props = defineProps<Props>();
 
-const itemData = computed(() => props.item.item || props.item);
+// The related item record; while `item` is only a primary key (or empty) the junction row is edited.
+const itemData = computed<ItemRecord | JunctionRecord>(() =>
+  typeof props.item.item === 'object' && props.item.item !== null ? props.item.item : props.item
+);
 
 defineEmits<{
   'toggle-expand': [];

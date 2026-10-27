@@ -465,14 +465,8 @@ function getFieldLabel(field: string): string {
 }
 
 function getFieldInfo(field: string) {
-  // First check in available fields
-  const fieldFromAvailable = props.availableFields?.find(f => f.field === field);
-  
-  if (fieldFromAvailable) {
-    return fieldFromAvailable;
-  }
-
-  return null;
+  // Undefined (not null) when unknown, so the result fits optional `fieldInfo` props
+  return props.availableFields?.find(f => f.field === field);
 }
 
 function isFieldSortable(field: string): boolean {

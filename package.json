@@ -68,7 +68,7 @@
     "verify:pack": "node config/scripts/verify-pack.mjs",
     "dev": "directus-extension build -w --no-minify",
     "link": "directus-extension link",
-    "type-check": "tsc --noEmit && echo '✅ TypeScript type-check passed!'",
+    "type-check": "vue-tsc --noEmit && echo '✅ TypeScript type-check passed!'",
     "type-check:strict": "tsc --noEmit --project config/tsconfig.strict.json",
     "type-check:quality": "tsc --noEmit --project config/tsconfig.quality.json",
     "test": "vitest --config config/vitest.config.ts",
@@ -118,7 +118,8 @@
     "vite": "^8.2.0",
     "vitest": "^4.1.10",
     "vue": "^3.5.44",
-    "vue-eslint-parser": "^10.4.1"
+    "vue-eslint-parser": "^10.4.1",
+    "vue-tsc": "^3.3.13"
   },
   "dependencies": {
     "dompurify": "^3.4.17",
