@@ -73,7 +73,11 @@ function junctionItemCollection(deps: ItemCopyDeps, relation: RelationLike, row:
   return collectionField ? (row[collectionField] as string | undefined) ?? null : null;
 }
 
-/** Turns loaded related rows into rows that will be created for the copy */
+/**
+ * Turns loaded related rows into rows that will be created for the copy. A copied row - and an
+ * expanded item of a junction row - can carry relations of its own: they get the same treatment
+ * on every level, since keys of existing rows anywhere in a create payload are moved, not copied.
+ */
 function copyRelatedRows(deps: ItemCopyDeps, relation: RelationLike, rows: unknown[]): Record<string, unknown>[] {
   const rowPk = deps.getPrimaryKeyField(relation.collection);
   const junctionField = relation.meta?.junction_field;
@@ -81,12 +85,16 @@ function copyRelatedRows(deps: ItemCopyDeps, relation: RelationLike, rows: unkno
   return rows.filter(isItemObject).map((row) => {
     // Without its own key the row is created; the API points the parent foreign key at the copy
     const { [rowPk]: _key, [relation.field]: _parent, ...copy } = row as Record<string, unknown>;
+    copyRelations(deps, o2mRelations(deps, relation.collection), [], copy);
 
     if (junctionField && isItemObject(copy[junctionField])) {
       // An expanded related item is copied as well (native "Save as Copy" with nested duplication fields)
       const itemCollection = junctionItemCollection(deps, relation, row as Record<string, unknown>);
       const related = { ...(copy[junctionField] as Record<string, unknown>) };
-      if (itemCollection) delete related[deps.getPrimaryKeyField(itemCollection)];
+      if (itemCollection) {
+        delete related[deps.getPrimaryKeyField(itemCollection)];
+        copyRelations(deps, o2mRelations(deps, itemCollection), [], related);
+      }
       copy[junctionField] = related;
     }
 

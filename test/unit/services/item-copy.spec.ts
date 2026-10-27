@@ -115,6 +115,63 @@ describe('buildItemCopy with nested m2a blocks', () => {
   });
 });
 
+describe('buildItemCopy with relations of the copied rows (second level)', () => {
+  // faq --o2m items--> faq_items --translations--> faq_items_translations;
+  // headline --m2a blocks--> content_headline --translations--> content_headline_translations
+  const relations = [
+    { collection: 'faq_items', field: 'faq_id', related_collection: 'faq', meta: { one_field: 'items' } },
+    { collection: 'faq_items_translations', field: 'faq_items_id', related_collection: 'faq_items', meta: { one_field: 'translations', junction_field: 'languages_code' } },
+    { collection: 'faq_items_translations', field: 'languages_code', related_collection: 'languages', meta: { junction_field: 'faq_items_id' } },
+    { collection: 'headline_blocks', field: 'headline_id', related_collection: 'headline', meta: { one_field: 'blocks', junction_field: 'item' } },
+    { collection: 'headline_blocks', field: 'item', related_collection: null, meta: { one_collection_field: 'collection', junction_field: 'headline_id' } },
+    { collection: 'content_headline_translations', field: 'content_headline_id', related_collection: 'content_headline', meta: { one_field: 'translations', junction_field: 'languages_code' } },
+  ];
+  const deps = (item: Record<string, unknown>, duplicationFields: string[] | null = null) => ({
+    api: { get: vi.fn().mockResolvedValue({ data: { data: item } }) },
+    getFields: () => [],
+    getRelationsForCollection: (collection: string) => relations.filter((r) => r.collection === collection || r.related_collection === collection),
+    getPrimaryKeyField: () => 'id',
+    getDuplicationFields: () => duplicationFields,
+    canRead: () => true,
+  });
+
+  it('never sends keys of rows related to a copied row (they would be moved, B1)', async () => {
+    const { item } = await buildItemCopy(deps({
+      id: 1, title: 'FAQ',
+      items: [{ id: 10, faq_id: 1, question: 'Q', translations: [71, 72] }],
+    }), 'faq', 1, {});
+
+    expect(item).toEqual({ title: 'FAQ (Copy)', items: [{ question: 'Q' }] });
+  });
+
+  it('copies expanded rows of a copied row as new rows', async () => {
+    const { item } = await buildItemCopy(deps({
+      id: 1, title: 'FAQ',
+      items: [{ id: 10, faq_id: 1, question: 'Q', translations: [{ id: 71, faq_items_id: 10, languages_code: 'de', answer: 'A' }] }],
+    }, ['title', 'items.*', 'items.translations.*']), 'faq', 1, {});
+
+    expect(item).toEqual({ title: 'FAQ (Copy)', items: [{ question: 'Q', translations: [{ languages_code: 'de', answer: 'A' }] }] });
+  });
+
+  it('never sends keys of rows related to an expanded junction item', async () => {
+    const { item } = await buildItemCopy(deps({
+      id: 5, title: 'x',
+      blocks: [{ id: 9, headline_id: 5, collection: 'content_headline', item: { id: 223, headline: 'H', translations: [28, 29] } }],
+    }, ['title', 'blocks.*', 'blocks.item:content_headline.*']), 'headline', 5, {});
+
+    expect(item).toEqual({ title: 'x (Copy)', blocks: [{ collection: 'content_headline', item: { headline: 'H' } }] });
+  });
+
+  it('never keeps such keys in a copy of an unsaved block either', () => {
+    const item = buildLocalItemCopy(deps({}), 'faq', {
+      title: 'Staged',
+      items: { create: [{ question: 'Q', translations: [71] }], update: [], delete: [] },
+    });
+
+    expect(item).toEqual({ title: 'Staged (Copy)', items: [{ question: 'Q' }] });
+  });
+});
+
 describe('buildLocalItemCopy', () => {
   it('never keeps keys of existing related rows in a copy of an unsaved block (B1)', () => {
     const item = buildLocalItemCopy(deps({}), 'headline', {
