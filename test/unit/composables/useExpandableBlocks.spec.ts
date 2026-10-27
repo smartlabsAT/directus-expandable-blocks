@@ -299,18 +299,21 @@ describe('useExpandableBlocks', () => {
   });
 
   describe('Watchers Setup', () => {
-    it('sets up watchers during initialization', async () => {
+    it('sets up its watchers while the component is set up, so Vue stops them on unmount', async () => {
       const { useBlockWatchers } = vi.mocked(await import('@/composables/useBlockWatchers'));
       const mockSetupWatchers = vi.fn();
-      
+
       useBlockWatchers.mockReturnValueOnce({
         setupWatchers: mockSetupWatchers
       });
-      
+
+      // interface.vue awaits the user presets before initialize(): watchers created there would
+      // belong to no component and keep reloading after the interface is gone
       const composable = useExpandableBlocks(props, emit);
+      expect(mockSetupWatchers).toHaveBeenCalledTimes(1);
+
       await composable.initialize();
-      
-      expect(mockSetupWatchers).toHaveBeenCalled();
+      expect(mockSetupWatchers).toHaveBeenCalledTimes(1);
     });
   });
 

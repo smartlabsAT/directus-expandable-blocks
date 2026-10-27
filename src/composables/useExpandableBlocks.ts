@@ -279,6 +279,11 @@ export function useExpandableBlocks(
   });
   const uiHelpers = useUIHelpers(ctx);
 
+  // Watch the field value from the start, synchronously in setup: Vue stops the watchers when the
+  // interface unmounts, and Directus 12 swaps in a version's or draft's delta once the versions are
+  // loaded - possibly before or while the blocks load. A newer reload supersedes an older one.
+  watchers.setupWatchers();
+
   /** References to items that no longer exist (rows the user merely cannot see are not counted) */
   const deletedItemsCount = computed(() => items.value.filter((item) => rowAccess.isDeletedItem(item)).length);
 
@@ -463,11 +468,6 @@ export function useExpandableBlocks(
     });
     
     try {
-      // Watch the field value before the first load: Directus 12 renders the form with the main
-      // item and swaps in a version's or draft's delta once the versions are loaded - possibly
-      // while the blocks are still loading. A newer reload supersedes the initial one.
-      watchers.setupWatchers();
-
       // Load field options first
       await loadFieldOptions();
 
