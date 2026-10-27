@@ -192,31 +192,5 @@ export function getItemCollection(item: JunctionRecord | ItemRecord): string | u
   return undefined;
 }
 
-/**
- * Add junction metadata (foreign key and sort field) to an item
- * @param item - The junction record to add metadata to
- * @param foreignKeyField - The foreign key field name
- * @param foreignKeyValue - The foreign key value to set
- * @param sortField - The sort field name (optional)
- * @param sortValue - The sort value to set (optional)
- */
-export function addJunctionMetadata(
-  item: JunctionRecord,
-  foreignKeyField?: string,
-  foreignKeyValue?: string | number,
-  sortField?: string,
-  sortValue?: number
-): void {
-  // Add foreign key if provided
-  if (foreignKeyField && foreignKeyValue !== undefined) {
-    (item as any)[foreignKeyField] = foreignKeyValue;
-  }
-  
-  // Add sort value if provided
-  if (sortField && sortValue !== undefined) {
-    (item as any)[sortField] = sortValue;
-  }
-}
-
 // Re-export deepEqual and deepClone for backward compatibility
 export { deepEqual, deepClone };

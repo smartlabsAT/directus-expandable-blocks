@@ -8,8 +8,7 @@ import {
   createStateDiff,
   safeStringify,
   setLoadingState,
-  clearLoadingState,
-  updateBlockDirtyState
+  clearLoadingState
 } from '@/utils/state-helpers';
 import { ref } from 'vue';
 
@@ -333,58 +332,6 @@ describe('state-helpers', () => {
       
       expect(loading.value.key1).toBeUndefined();
       expect(loading.value.key2).toBe(true);
-    });
-  });
-
-  describe('updateBlockDirtyState', () => {
-    it('marks block as dirty when data differs', () => {
-      const originalStates = new Map([['block-1', { id: 1, title: 'Original' }]]);
-      const dirtyStates = new Map();
-      const currentData = { id: 1, title: 'Modified' };
-      const deepEqualFn = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      
-      updateBlockDirtyState('block-1', currentData, originalStates, dirtyStates, deepEqualFn);
-      
-      expect(dirtyStates.get('block-1')).toBe(true);
-    });
-
-    it('marks block as clean when data matches', () => {
-      const originalStates = new Map([['block-1', { id: 1, title: 'Same' }]]);
-      const dirtyStates = new Map([['block-1', true]]);
-      const currentData = { id: 1, title: 'Same' };
-      const deepEqualFn = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      
-      updateBlockDirtyState('block-1', currentData, originalStates, dirtyStates, deepEqualFn);
-      
-      expect(dirtyStates.get('block-1')).toBe(false);
-    });
-
-    it('handles null original data', () => {
-      const originalStates = new Map(); // No original state
-      const dirtyStates = new Map();
-      const currentData = { id: 1, title: 'New' };
-      const deepEqualFn = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      
-      updateBlockDirtyState('block-1', currentData, originalStates, dirtyStates, deepEqualFn);
-      
-      expect(dirtyStates.get('block-1')).toBe(true);
-    });
-
-    it('handles complex nested changes', () => {
-      const originalStates = new Map([['block-1', { 
-        id: 1, 
-        meta: { tags: ['a', 'b'], author: 'John' }
-      }]]);
-      const dirtyStates = new Map();
-      const currentData = { 
-        id: 1, 
-        meta: { tags: ['a', 'b', 'c'], author: 'John' }
-      };
-      const deepEqualFn = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      
-      updateBlockDirtyState('block-1', currentData, originalStates, dirtyStates, deepEqualFn);
-      
-      expect(dirtyStates.get('block-1')).toBe(true);
     });
   });
 });

@@ -294,20 +294,13 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       
       // Update local state only
       const updatedItems = [...items.value];
-      if (item.item) {
-        updatedItems[index] = {
-          ...item,
-          item: {
-            ...(item.item as ItemRecord),
-            status: newStatus as 'published' | 'draft' | 'archived'
-          }
-        };
-      } else {
-        updatedItems[index] = {
-          ...item,
+      updatedItems[index] = {
+        ...item,
+        item: {
+          ...(item.item as ItemRecord),
           status: newStatus as 'published' | 'draft' | 'archived'
-        };
-      }
+        }
+      };
       items.value = updatedItems;
 
       // Emit changes
