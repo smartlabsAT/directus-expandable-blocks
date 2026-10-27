@@ -5,7 +5,7 @@
 [![GitHub release](https://img.shields.io/github/release/smartlabsAT/directus-expandable-blocks?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks/releases)
 [![license](https://img.shields.io/npm/l/directus-extension-expandable-blocks?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks/blob/master/LICENSE)
 [![Directus 11 | 12](https://img.shields.io/badge/Directus-11%20%7C%2012-64f?style=flat-square&logo=directus)](https://directus.io)
-[![Tests](https://img.shields.io/badge/tests-519%20passing-success?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks)
+[![Tests](https://img.shields.io/badge/tests-1095%20passing-success?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
 
 A powerful, production-ready M2A (Many-to-Any) interface extension for Directus with inline expandable editing, advanced item selection, comprehensive permissions, and seamless integration with Directus' native save system. **Also provides reusable ItemSelector components for other extensions.**
