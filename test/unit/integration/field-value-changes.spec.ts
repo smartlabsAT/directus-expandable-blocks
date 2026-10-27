@@ -104,6 +104,21 @@ describe('field value changes', () => {
     expect(baselineRequests()).toBe(before);
   });
 
+  it('loads the blocks once when Directus hands over an equal value again while they load', async () => {
+    const rows = buildJunctionRows(3, BLOCK_COLLECTIONS);
+    const mounted = mountInterface(rows, true);
+    wrapper = mounted.wrapper;
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+    // The form re-renders and passes a new array with the same keys
+    await wrapper.setProps({ value: rows.map((row) => row.id) });
+    mounted.release();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+    const baselineRequests = mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+    expect(baselineRequests).toBe(1);
+  });
+
   it('applies a version delta that arrives after the blocks were loaded', async () => {
     const rows = buildJunctionRows(3, BLOCK_COLLECTIONS);
     wrapper = mountInterface(rows).wrapper;

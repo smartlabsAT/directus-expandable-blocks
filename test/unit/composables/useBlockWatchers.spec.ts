@@ -38,6 +38,16 @@ describe('useBlockWatchers', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it('reloads once when the primary key and the value change together (item opened on 11.x)', async () => {
+    // The interface mounts with the placeholder key "+" and receives key and value in one update
+    const { props, reload } = setup(undefined);
+    props.primaryKey = 11;
+    props.value = [1, 2, 3];
+    await nextTick();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
   it('reloads when the primary key changes', async () => {
     const { props, reload } = setup();
     props.primaryKey = 6;

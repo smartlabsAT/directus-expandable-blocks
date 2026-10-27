@@ -30,7 +30,7 @@ function isKeyList(value: unknown): value is PrimaryKey[] {
 export function useM2AData(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
   const { isReloading, loadFailed } = ctx.state;
-  const { setBaseline } = ctx.stateFns;
+  const { setBaseline, rememberValue } = ctx.stateFns;
   const { api, props, stores: { relationsStore, fieldsStore, collectionsStore, notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { mergedOptions } = ctx.ui;
   const { relationInfo, relation, relationUnavailable, allowedCollections, allowedCollectionsForExisting, m2aStructure } = ctx.data;
@@ -307,6 +307,9 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
 
     const token = ++loadToken;
     isReloading.value = true;
+    // The value being loaded counts as seen: the form may hand over an equal value again meanwhile
+    // (re-render), which must not start a second load. A different value still supersedes this one.
+    rememberValue(value);
 
     try {
       const rows = isValidPrimaryKey(props.primaryKey) ? await fetchBaselineRows(currentRelation) : [];
