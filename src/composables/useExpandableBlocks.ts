@@ -55,9 +55,6 @@ export function useExpandableBlocks(
   const permissionsStore = usePermissionsStore ? usePermissionsStore() : null;
   const userStore = useUserStore ? (useUserStore() as DirectusUserStore) : null;
 
-  // Deleted vs. hidden related items (filtered read, no read, inactive collection)
-  const rowAccess = createRowAccess({ permissionsStore, userStore, collectionsStore });
-
   // Initialize M2A Helper and the shared (session-wide) usage service
   const m2aHelper = new M2AHelper(api, stores);
   const usageService = getUsageService(api);
@@ -66,6 +63,14 @@ export function useExpandableBlocks(
   const relationInfo = ref<RelationInfo | null>(null);
   const relation = ref<M2ARelationConfig | null>(null);
   const relationUnavailable = ref(false);
+
+  // Deleted vs. hidden related items (filtered read, no read, collection not expanded by the block query)
+  const rowAccess = createRowAccess({
+    permissionsStore,
+    userStore,
+    collectionsStore,
+    isLoadedCollection: (collection: string) => relation.value?.allowedCollections.includes(collection) ?? false
+  });
   const m2aStructure = ref<M2AFieldInfo | null>(null);
   const allowedCollections = ref<CollectionInfo[]>([]);
   const allowedCollectionsForExisting = ref<CollectionInfo[]>([]);

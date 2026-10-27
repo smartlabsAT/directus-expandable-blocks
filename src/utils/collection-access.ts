@@ -25,12 +25,14 @@ export function isCollectionActive(collectionInfo: CollectionStatusLike | null |
   return status === undefined || status === null || status === ACTIVE_COLLECTION_STATUS;
 }
 
-export interface RowAccessStores {
+export interface RowAccessDeps {
   permissionsStore: {
     getPermission?: (collection: string, action: 'read') => { access?: string | null } | null | undefined;
   } | null;
   userStore: { isAdmin?: boolean } | null;
   collectionsStore: { getCollection: (collection: string) => CollectionStatusLike | null | undefined };
+  /** Collections whose items the block query expands (the M2A's allowed collections) */
+  isLoadedCollection: (collection: string) => boolean;
 }
 
 export interface RowAccess {
@@ -44,11 +46,12 @@ export interface RowAccess {
 
 /**
  * The API returns a related item as null both when it was deleted and when the user may not see
- * it: a filtered (partial) read permission, no read permission, or an inactive collection that is
- * therefore never expanded. Only with unrestricted read on an active collection does null mean
- * "deleted" - everything else must be left alone, since other users still see those blocks.
+ * it: a filtered (partial) read permission, no read permission, or a collection the block query
+ * does not expand (inactive, or no longer allowed in the M2A). Only with unrestricted read on an
+ * expanded, active collection does null mean "deleted" - everything else must be left alone, since
+ * other users still see those blocks.
  */
-export function createRowAccess(stores: RowAccessStores): RowAccess {
+export function createRowAccess(stores: RowAccessDeps): RowAccess {
   function hasUnrestrictedRead(collection: string): boolean {
     if (stores.userStore?.isAdmin === true) return true;
     // Without a permissions store (tests, embedded use) access is unrestricted, like every other
@@ -59,7 +62,11 @@ export function createRowAccess(stores: RowAccessStores): RowAccess {
 
   function isDeletedItem(row: JunctionRecord): boolean {
     if (!row || row.item !== null) return false;
-    return hasUnrestrictedRead(row.collection) && isCollectionActive(stores.collectionsStore.getCollection(row.collection));
+    return (
+      stores.isLoadedCollection(row.collection) &&
+      hasUnrestrictedRead(row.collection) &&
+      isCollectionActive(stores.collectionsStore.getCollection(row.collection))
+    );
   }
 
   function isRestrictedItem(row: JunctionRecord): boolean {

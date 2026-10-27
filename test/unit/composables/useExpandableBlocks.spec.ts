@@ -454,6 +454,8 @@ describe('useExpandableBlocks', () => {
       }));
 
       const composable = useExpandableBlocks(props, emit);
+      // Both block collections are expanded by the block query
+      composable.relation.value = { allowedCollections: ['headline', 'text'] } as never;
 
       expect(composable.deletedItemsCount.value).toBe(1);
     });

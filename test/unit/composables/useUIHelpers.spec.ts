@@ -436,10 +436,12 @@ describe('useUIHelpers', () => {
 
   describe('Deleted vs. restricted rows', () => {
     /** UI helpers for a user with the given read access per collection (Directus permissions store shape) */
-    function createUIHelpers({ readAccess, isAdmin, inactive = [] }: {
+    function createUIHelpers({ readAccess, isAdmin, inactive = [], loaded = ['headline'] }: {
       readAccess: Record<string, 'none' | 'partial' | 'full'>;
       isAdmin: boolean;
       inactive?: string[];
+      /** Collections whose items the block query expands (the M2A's allowed collections) */
+      loaded?: string[];
     }) {
       const collectionsStore = {
         getCollection: (collection: string) => ({ collection, meta: { status: inactive.includes(collection) ? 'inactive' : 'active' } })
@@ -447,7 +449,8 @@ describe('useUIHelpers', () => {
       const access = createRowAccess({
         permissionsStore: { getPermission: (collection: string) => ({ access: readAccess[collection] ?? 'none' }) },
         userStore: { isAdmin },
-        collectionsStore
+        collectionsStore,
+        isLoadedCollection: (collection: string) => loaded.includes(collection)
       });
       return useUIHelpers({
         ...ctx,
@@ -484,6 +487,14 @@ describe('useUIHelpers', () => {
       const helpers = createUIHelpers({ readAccess: {}, isAdmin: true, inactive: ['headline'] });
       expect(helpers.isDeletedItem({ id: 17, collection: 'headline', item: null })).toBe(false);
       expect(helpers.isRestrictedItem({ id: 17, collection: 'headline', item: null })).toBe(true);
+    });
+
+    it('never treats rows of a collection that is no longer allowed as deleted, even for admins', () => {
+      // The block query only expands the allowed collections; other rows come back without their item
+      const helpers = createUIHelpers({ readAccess: {}, isAdmin: true, loaded: ['headline'] });
+      const row = { id: 17, collection: 'legacy_block', item: null };
+      expect(helpers.isDeletedItem(row)).toBe(false);
+      expect(helpers.isRestrictedItem(row)).toBe(true);
     });
 
     it('never flags rows whose item was loaded', () => {
