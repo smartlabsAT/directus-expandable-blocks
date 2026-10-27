@@ -66,6 +66,9 @@ importers:
       happy-dom:
         specifier: ^20.11.1
         version: 20.11.1
+      postcss:
+        specifier: ^8.5.25
+        version: 8.5.25
       sass:
         specifier: ^1.102.0
         version: 1.102.0
