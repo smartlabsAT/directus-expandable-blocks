@@ -115,22 +115,15 @@ export function useExpandableBlocks(
   }
 
   /**
-   * Content version or draft being edited (null on main). Directus 12 passes the version to
-   * interfaces; Directus 11 does not, so the route query decides - reactively, because switching
+   * Content version or draft being edited (null on main). Directus 12 passes the version to the
+   * item form's interfaces; Directus 11 does not, and a form inside a block (nested instance) passes
+   * its default null even in a draft - then the route query decides, reactively, because switching
    * versions in the item header only changes the query and does not remount the form.
    */
-  const versionKey = computed<string | null>(() => {
-    if (props.version) return props.version.key ?? null;
-    if (props.version === null) return null;
-    return queryVersionKey();
-  });
+  const versionKey = computed<string | null>(() => props.version?.key ?? queryVersionKey());
 
   /** Editing a content version or draft */
-  const isVersion = computed(() => {
-    if (props.version) return true;
-    if (props.version === null) return false;
-    return queryVersionKey() !== null;
-  });
+  const isVersion = computed(() => !!props.version || queryVersionKey() !== null);
 
   /** Primary key field of a block collection */
   function getItemPrimaryKeyField(collection: string): string {

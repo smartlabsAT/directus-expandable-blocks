@@ -603,6 +603,30 @@ describe('useExpandableBlocks', () => {
       expect(composable!.isVersion.value).toBe(false);
     });
 
+    it('falls back to the route when a nested form passes no version (Directus 12 passes null there)', async () => {
+      const { createRouter, createMemoryHistory } = await import('vue-router');
+      const { defineComponent, h } = await import('vue');
+      const { mount } = await import('@vue/test-utils');
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }]
+      });
+      await router.push('/content/pages/1?version=draft');
+      await router.isReady();
+      let composable: ReturnType<typeof useExpandableBlocks> | undefined;
+      const Host = defineComponent({
+        setup() {
+          // The v-form inside a block passes its default version: null
+          composable = useExpandableBlocks({ ...props, version: null }, emit);
+          return () => h('div');
+        }
+      });
+
+      mount(Host, { global: { plugins: [router] } });
+
+      expect(composable!.isVersion.value).toBe(true);
+    });
+
     it('trusts the version Directus 12 passes to interfaces', async () => {
       const { useBlockActions } = vi.mocked(await import('@/composables/useBlockActions'));
 
