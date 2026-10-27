@@ -34,7 +34,6 @@
   ],
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
     "./shared": {
@@ -62,7 +61,10 @@
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "pnpm run clean && directus-extension build && node build-types.js && node config/scripts/verify-build-output.mjs",
+    "build": "pnpm run clean && pnpm run build:interface && pnpm run build:shared && node build-types.js && pnpm run verify:build",
+    "build:interface": "directus-extension build",
+    "build:shared": "directus-extension build --type interface --input src/shared/index.ts --output dist/shared/index.js",
+    "verify:build": "node config/scripts/verify-build-output.mjs && tsc -p config/tsconfig.dist-types.json",
     "verify:pack": "node config/scripts/verify-pack.mjs",
     "dev": "directus-extension build -w --no-minify",
     "link": "directus-extension link",

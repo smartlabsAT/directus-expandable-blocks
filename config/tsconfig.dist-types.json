@@ -1,0 +1,15 @@
+{
+  // Type-checks the published declaration file on its own, as a consumer would see it:
+  // nothing from src/ is available and skipLibCheck is off, so unresolved names or
+  // relative imports in dist/shared/index.d.ts fail. Run after `pnpm build`.
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": false,
+    "types": []
+  },
+  "files": ["../dist/shared/index.d.ts"]
+}

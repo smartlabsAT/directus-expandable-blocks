@@ -841,3 +841,6 @@ export function useItemSelector(
     updateItemsPerPage
   };
 }
+
+/** State and methods returned by useItemSelector. */
+export type ItemSelectorReturn = ReturnType<typeof useItemSelector>;

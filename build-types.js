@@ -1,62 +1,30 @@
 /**
- * Build script to organize TypeScript definitions for shared components
- * This script runs after the main Directus extension build to set up .d.ts files
+ * Ships the hand-written declarations of the shared entry.
+ *
+ * Runs after `build:shared` has written dist/shared/index.js. The declarations live in
+ * src/shared/public-api.d.ts (kept in sync with the code by test/types/shared-api.check.ts)
+ * and must be self-contained, because only this one file is published next to the bundle.
  */
 
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import fs from 'fs';
 
-const execAsync = promisify(exec);
+const SOURCE = 'src/shared/public-api.d.ts';
+const TARGET = 'dist/shared/index.d.ts';
 
-// The shared entry reports the package version, so it cannot go stale
-const { version: PACKAGE_VERSION } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+/** Relative module specifiers would point into src/, which is not published. */
+const RELATIVE_IMPORT = /\bfrom\s+['"]\.{1,2}\/|\bimport\(\s*['"]\.{1,2}\//;
 
-async function buildTypeDefinitions() {
-  console.log('🔧 Setting up TypeScript definitions for shared components...');
-  
-  try {
-    console.log('📦 Organizing type definitions...');
-    
-    // Ensure dist/shared directory exists
-    if (!fs.existsSync('dist/shared')) {
-      fs.mkdirSync('dist/shared', { recursive: true });
-    }
-    
-    // Copy manual TypeScript definitions
-    if (fs.existsSync('src/shared/types.d.ts')) {
-      await execAsync('cp src/shared/types.d.ts dist/shared/index.d.ts');
-      console.log('✅ Copied shared type definitions to dist/shared/index.d.ts');
-    }
-    
-    // Create proper shared module exports. Re-exporting the main bundle wholesale keeps
-    // this entry identical to the public API in src/exports.ts, so it cannot advertise
-    // a name the bundle does not export.
-    const sharedExportContent = `
-/**
- * Shared ItemSelector API for other extensions
- * 
- * @example
- * import { useItemSelector, ItemSelectorDrawer } from 'directus-extension-expandable-blocks/shared';
- */
+const declarations = fs.readFileSync(SOURCE, 'utf8');
 
-export * from '../index.js';
-
-// Export version info
-export const SHARED_VERSION = '${PACKAGE_VERSION}';
-`;
-
-    fs.writeFileSync('dist/shared/index.js', sharedExportContent.trim());
-    console.log('✅ Created shared module export at dist/shared/index.js');
-    
-    console.log('✅ TypeScript definitions set up successfully!');
-    console.log('📁 Shared components available at: dist/shared/');
-    console.log('🔗 Import with: import { useItemSelector } from "directus-extension-expandable-blocks/shared"');
-    
-  } catch (error) {
-    console.error('❌ Error setting up type definitions:', error);
-    process.exit(1);
-  }
+if (RELATIVE_IMPORT.test(declarations)) {
+  console.error(`❌ ${SOURCE} must not import relative modules - inline the types instead.`);
+  process.exit(1);
 }
 
-buildTypeDefinitions();
+if (!fs.existsSync('dist/shared/index.js')) {
+  console.error('❌ dist/shared/index.js is missing - run `pnpm build:shared` first.');
+  process.exit(1);
+}
+
+fs.copyFileSync(SOURCE, TARGET);
+console.log(`✅ Copied ${SOURCE} to ${TARGET}`);
