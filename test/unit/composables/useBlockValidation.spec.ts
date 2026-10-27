@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { defineComponent, h, nextTick, ref } from 'vue';
+import { defineComponent, h, nextTick, provide, ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import { useBlockValidation, type BlockValidationDeps } from '@/composables/useBlockValidation';
 
@@ -122,6 +122,38 @@ describe('useBlockValidation', () => {
     expect(updateNestedValidationErrors).not.toHaveBeenCalled();
   });
 
+  it('keeps the errors of instances apart that edit fields of the same name (nested blocks)', () => {
+    // Directus' nested validation: a map per reporting key, flattened before saving
+    const store: Record<string, unknown[]> = {};
+    const nestedValidation = { updateNestedValidationErrors: (key: string, errors: unknown[]) => { store[key] = errors; } };
+    const instance = (rows: unknown[]) => defineComponent({
+      setup() {
+        useBlockValidation({
+          field: 'items',
+          items: ref(rows as never[]),
+          getItemId: (row) => String(row.id),
+          isNewItem: () => true,
+          getOriginalItem: () => null,
+          getFieldsForItem: () => [headline],
+          getItemTitle: () => 'Untitled'
+        });
+        return () => h('div');
+      }
+    });
+    const First = instance([{ id: 'new_1', collection: 'headline', item: {} }]);
+    const Second = instance([]);
+    const Page = defineComponent({
+      setup() {
+        provide('nestedValidation', nestedValidation);
+        return () => [h(First), h(Second)];
+      }
+    });
+
+    mount(Page);
+
+    expect(Object.values(store).flat()).toEqual([expect.objectContaining({ field: 'items.block-1.headline', type: 'required' })]);
+  });
+
   it('names a block without title by its position only', () => {
     const { updateNestedValidationErrors } = setup([{ id: 'new_1', collection: 'headline', item: {} }], {
       getItemTitle: () => ''
@@ -150,9 +182,10 @@ describe('useBlockValidation', () => {
     });
 
     const wrapper = mount(Host, { global: { provide: { nestedValidation: { updateNestedValidationErrors } } } });
-    expect(updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', [expect.objectContaining({ type: 'required' })]);
+    expect(updateNestedValidationErrors).toHaveBeenLastCalledWith(expect.stringMatching(/^blocks:/), [expect.objectContaining({ type: 'required' })]);
+    const [reportKey] = updateNestedValidationErrors.mock.calls.at(-1)!;
 
     wrapper.unmount();
-    expect(updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', []);
+    expect(updateNestedValidationErrors).toHaveBeenLastCalledWith(reportKey, []);
   });
 });

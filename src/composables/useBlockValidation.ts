@@ -53,9 +53,18 @@ export interface BlockValidationDeps {
  * block for its inline form.
  */
 export function useBlockValidation(deps: BlockValidationDeps) {
-  const hasInstance = getCurrentInstance() !== null;
+  const instance = getCurrentInstance();
+  const hasInstance = instance !== null;
   const nestedValidation =
     deps.nestedValidation ?? (hasInstance ? inject<NestedValidation>(NESTED_VALIDATION_KEY, NO_NESTED_VALIDATION) : NO_NESTED_VALIDATION);
+
+  /**
+   * Key this instance reports under. Directus only uses it to keep reports apart (a map that is
+   * flattened before saving); with the field name alone, an instance inside another block - a nested
+   * field of the same name - would overwrite or clear this instance's errors. Known limit: a nested
+   * instance unmounts with its collapsed parent block, and its errors go with it.
+   */
+  const reportKey = instance ? `${deps.field}:${instance.uid}` : deps.field;
 
   const blockErrors = computed(() => {
     const errorsByRow = new Map<string, { errors: BlockValidationError[]; fields: ValidatableField[] }>();
@@ -115,10 +124,10 @@ export function useBlockValidation(deps: BlockValidationDeps) {
     [blockErrors, isEnabled],
     () => {
       if (isEnabled.value) {
-        nestedValidation.updateNestedValidationErrors(deps.field, toNestedErrors());
+        nestedValidation.updateNestedValidationErrors(reportKey, toNestedErrors());
         reported = true;
       } else if (reported) {
-        nestedValidation.updateNestedValidationErrors(deps.field, []);
+        nestedValidation.updateNestedValidationErrors(reportKey, []);
         reported = false;
       }
     },
@@ -128,7 +137,7 @@ export function useBlockValidation(deps: BlockValidationDeps) {
   if (hasInstance) {
     onUnmounted(() => {
       stop();
-      if (reported) nestedValidation.updateNestedValidationErrors(deps.field, []);
+      if (reported) nestedValidation.updateNestedValidationErrors(reportKey, []);
     });
   }
 
