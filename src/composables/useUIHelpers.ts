@@ -62,7 +62,7 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     const willBeCreated = isTemporaryId(item.id) && !isExistingLink(item.id);
     const permissions = ctx.permissions?.getFieldPermissions?.(collection, willBeCreated);
 
-    return fieldsStore.getFieldsForCollection(collection)
+    const shown = fieldsStore.getFieldsForCollection(collection)
       .filter((field: any) => {
         if (field.meta?.hidden || field.meta?.readonly) return false;
         if (METADATA_FIELDS.includes(field.field)) return false;
@@ -75,7 +75,22 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
         }
         
         return true;
-      })
+      });
+
+    // The form renders a field inside a group only through that group: fields of a group that is
+    // not shown (hidden, filtered out, missing) are never rendered and could not be filled in
+    const shownByName = new Map(shown.map((field: any) => [field.field, field]));
+    const isRendered = (field: any, visited: Set<string> = new Set()): boolean => {
+      const group = field.meta?.group;
+      if (!group) return true;
+      const parent = shownByName.get(group);
+      if (!parent || visited.has(group)) return false;
+      visited.add(group);
+      return isRendered(parent, visited);
+    };
+
+    return shown
+      .filter((field: any) => isRendered(field))
       .map((field: any) =>
         permissions?.writable && !permissions.writable.includes(field.field)
           ? { ...field, meta: { ...field.meta, readonly: true } }

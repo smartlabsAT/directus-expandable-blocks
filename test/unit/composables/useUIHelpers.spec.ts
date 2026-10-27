@@ -266,6 +266,37 @@ describe('useUIHelpers', () => {
     });
   });
 
+  describe('Fields inside groups', () => {
+    const heroFields = [
+      { field: 'headline', meta: { interface: 'input' } },
+      { field: 'settings', type: 'alias', meta: { interface: 'group-detail', special: ['group'], hidden: true } },
+      { field: 'anchor', meta: { interface: 'input', group: 'settings', required: true } },
+      { field: 'layout', type: 'alias', meta: { interface: 'group-detail', special: ['group'] } },
+      { field: 'align', meta: { interface: 'input', group: 'layout' } },
+      { field: 'spacing', meta: { interface: 'input', group: 'layout_inner' } },
+    ];
+    const helpersFor = (options: Record<string, unknown> = {}) => useUIHelpers({
+      ...ctx,
+      deps: { ...ctx.deps, stores: { ...ctx.deps.stores, fieldsStore: { getFieldsForCollection: vi.fn(() => heroFields) } } },
+      ui: { ...ctx.ui, mergedOptions: ref(options) }
+    } as unknown as ExpandableBlocksContext);
+
+    it('leaves out fields of a group the form does not render (they could neither be seen nor filled in)', () => {
+      const names = helpersFor().getFieldsForItem({ id: 1, collection: 'hero', item: { id: 1 } }).map((field) => field.field);
+
+      // "settings" is hidden, "layout_inner" does not exist: their fields are never rendered
+      expect(names).toEqual(['headline', 'layout', 'align']);
+    });
+
+    it('leaves out fields whose group showFieldsFilter does not name', () => {
+      const names = helpersFor({ showFieldsFilter: ['headline', 'align'] })
+        .getFieldsForItem({ id: 1, collection: 'hero', item: { id: 1 } })
+        .map((field) => field.field);
+
+      expect(names).toEqual(['headline']);
+    });
+  });
+
   describe('Status of new blocks', () => {
     it('shows the default of the status field until a status is set', () => {
       const helpers = useUIHelpers({
