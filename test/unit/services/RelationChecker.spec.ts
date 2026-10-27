@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { RelationChecker } from '@/services/RelationChecker';
+import { RelationChecker, isSameUsageLocation, partitionUsageLocations } from '@/services/RelationChecker';
 
 // Mock the API client
 const mockGetItemUsage = vi.fn();
@@ -158,6 +158,89 @@ describe('RelationChecker', () => {
         totalCount: 2,
         currentPageUsage: false
       });
+    });
+  });
+
+  // Usage locations of different parent collections can share an id
+  // (pages #5 vs expandable #5); only the item being edited is the "current page".
+  describe('current page matching across collections', () => {
+    const flushFeatureCheck = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it('does not treat another collection with the same id as the current page', async () => {
+      const checker = new RelationChecker(mockApi, 5, 'pages');
+      mockGetItemUsage.mockResolvedValue({
+        total_count: 1,
+        locations: [{ collection: 'expandable', id: 5, field: 'blocks' }]
+      });
+
+      const result = await checker.checkItemUsage('content_text', 1);
+
+      expect(result.currentPageUsage).toBe(false);
+      expect(result.canDelete).toBe(false);
+    });
+
+    it('matches the current page by collection and id, tolerant to string/number ids', async () => {
+      const checker = new RelationChecker(mockApi, '5', 'pages');
+      mockGetItemUsage.mockResolvedValue({
+        total_count: 2,
+        locations: [
+          { collection: 'pages', id: 5, field: 'blocks' },
+          { collection: 'expandable', id: 5, field: 'blocks' }
+        ]
+      });
+
+      const result = await checker.checkItemUsage('content_text', 1);
+
+      expect(result.currentPageUsage).toBe(true);
+      expect(result.canDelete).toBe(false);
+    });
+
+    it('applies the same rule in checkMultipleItemsUsage', async () => {
+      const checker = new RelationChecker(mockApi, 5, 'pages');
+      await flushFeatureCheck();
+      mockLoadItemsWithRelations.mockResolvedValue([
+        { id: 1, usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'expandable', id: 5, field: 'blocks' }] },
+        { id: 2, usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'pages', id: '5', field: 'blocks' }] }
+      ]);
+
+      const result = await checker.checkMultipleItemsUsage([
+        { collection: 'content_text', id: 1 },
+        { collection: 'content_text', id: 2 }
+      ]);
+
+      expect(result.get('content_text:1')).toMatchObject({ currentPageUsage: false, canDelete: false });
+      expect(result.get('content_text:2')).toMatchObject({ currentPageUsage: true, canDelete: true });
+    });
+  });
+
+  describe('isSameUsageLocation / partitionUsageLocations', () => {
+    it('requires collection and id to match', () => {
+      expect(isSameUsageLocation({ collection: 'pages', id: 5 }, { collection: 'pages', id: '5' })).toBe(true);
+      expect(isSameUsageLocation({ collection: 'expandable', id: 5 }, { collection: 'pages', id: 5 })).toBe(false);
+      expect(isSameUsageLocation({ collection: 'pages', id: 6 }, { collection: 'pages', id: 5 })).toBe(false);
+    });
+
+    it('falls back to id-only matching when the current collection is unknown', () => {
+      expect(isSameUsageLocation({ collection: 'expandable', id: 5 }, { id: 5 })).toBe(true);
+    });
+
+    it('never matches without a current item id', () => {
+      expect(isSameUsageLocation({ collection: 'pages', id: 5 }, null)).toBe(false);
+      expect(isSameUsageLocation({ collection: 'pages', id: 5 }, { collection: 'pages', id: '' })).toBe(false);
+      expect(isSameUsageLocation({ collection: 'pages', id: 5 }, { collection: 'pages', id: null })).toBe(false);
+    });
+
+    it('partitions locations into current and external', () => {
+      const locations = [
+        { collection: 'pages', id: 5 },
+        { collection: 'expandable', id: 5 },
+        { collection: 'pages', id: 7 }
+      ];
+
+      const { current, external } = partitionUsageLocations(locations, { collection: 'pages', id: 5 });
+
+      expect(current).toEqual([{ collection: 'pages', id: 5 }]);
+      expect(external).toEqual([{ collection: 'expandable', id: 5 }, { collection: 'pages', id: 7 }]);
     });
   });
 });

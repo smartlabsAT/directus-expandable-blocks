@@ -102,6 +102,7 @@
       :loading="deleteUsageLoading"
       :error="deleteUsageError || null"
       :current-page-id="primaryKey || null"
+      :current-page-collection="collection"
       :allow-force-delete="mergedOptions?.allowForceDelete || false"
       @confirm="handleDeleteConfirm"
       @cancel="handleDeleteCancel"

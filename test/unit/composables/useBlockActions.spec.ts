@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { useBlockActions } from '@/composables/useBlockActions';
 import { emitChanges } from '@/utils/emit-helpers';
 import { updateBlockDirtyState } from '@/utils/state-helpers';
+import { RelationChecker } from '@/services/RelationChecker';
 
 // Mock dependencies
 vi.mock('@/utils/helpers', () => ({
@@ -468,6 +469,17 @@ describe('useBlockActions', () => {
         canDelete: true,
         hasUncheckedUsage: true
       });
+    });
+
+    it('passes the parent collection so usage locations are matched by collection and id', async () => {
+      mockRelationCheckerUsage.mockResolvedValueOnce({
+        totalCount: 0, currentPageUsage: false, locations: [], canDelete: true
+      });
+
+      const actions = useBlockActions(ctx);
+      await actions.checkItemUsage(usageItem);
+
+      expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages');
     });
   });
 });

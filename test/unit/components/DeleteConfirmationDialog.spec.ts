@@ -388,4 +388,51 @@ describe('DeleteConfirmationDialog', () => {
       }
     });
   });
+
+  describe('Current page detection', () => {
+    // pages #5 is the item being edited; expandable #5 is a different item with the same id.
+    const crossCollectionUsage: ItemUsageInfo = {
+      totalCount: 2,
+      currentPageUsage: true,
+      locations: [
+        { collection: 'pages', id: 5, field: 'blocks', title: 'Current Page', junction_id: 11 },
+        { collection: 'expandable', id: 5, field: 'blocks', title: 'Expandable 5', junction_id: 12 }
+      ],
+      canDelete: false
+    };
+
+    it('marks only the location with the same collection and id as "This Page"', async () => {
+      const wrapper = createWrapper({
+        usageInfo: crossCollectionUsage,
+        item: mockItem,
+        currentPageId: '5',
+        currentPageCollection: 'pages'
+      });
+
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      const currentPageRows = wrapper.findAll('.location-item-with-check.current-page');
+      expect(currentPageRows).toHaveLength(1);
+      expect(currentPageRows[0].text()).toContain('Current Page');
+      expect(wrapper.findAll('input.location-checkbox')).toHaveLength(1);
+    });
+
+    it('requires acknowledging the other collection before force delete', async () => {
+      const wrapper = createWrapper({
+        usageInfo: crossCollectionUsage,
+        item: mockItem,
+        currentPageId: 5,
+        currentPageCollection: 'pages'
+      });
+
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      expect(wrapper.findAll('.v-button')).toHaveLength(1); // only Cancel
+
+      await wrapper.find('input.location-checkbox').trigger('change');
+
+      const buttons = wrapper.findAll('.v-button');
+      expect(buttons).toHaveLength(2);
+      expect(buttons[1].text()).toBe('Force Delete');
+    });
+  });
 });

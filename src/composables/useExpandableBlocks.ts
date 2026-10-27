@@ -6,6 +6,7 @@ import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { isItemObject } from '../utils/validation';
 import { createApiClient } from '../services/api-client';
 import type { IDirectusApiClient } from '../services/api-client.types';
+import { partitionUsageLocations } from '../services/RelationChecker';
 import { useBlockState } from './useBlockState';
 import { useBlockActions } from './useBlockActions';
 import { useM2AData } from './useM2AData';
@@ -469,21 +470,13 @@ export function useExpandableBlocks(
             if (item.usage_summary?.total_count > 0) {
               const allUsageLocations = Array.isArray(item.usage_locations) ? item.usage_locations : [];
               
-              // Count locations on current page and external pages
-              let externalLocations = allUsageLocations;
-              let locationsOnCurrentPage = 0;
-              
-              if (currentParentId !== undefined && currentParentId !== null && currentParentId !== '') {
-                const currentParentIdStr = String(currentParentId);
-                // Count how many times it's used on current page
-                locationsOnCurrentPage = allUsageLocations.filter((location: any) => 
-                  String(location.id) === currentParentIdStr
-                ).length;
-                // External locations are those NOT on current page
-                externalLocations = allUsageLocations.filter((location: any) => 
-                  String(location.id) !== currentParentIdStr
-                );
-              }
+              // Split into usages on the item being edited (same collection AND id) and elsewhere;
+              // an id alone is ambiguous across parent collections (pages #5 vs expandable #5).
+              const { current: currentPageLocations, external: externalLocations } = partitionUsageLocations(
+                allUsageLocations,
+                { collection: props.collection, id: currentParentId }
+              );
+              const locationsOnCurrentPage = currentPageLocations.length;
               
               // Calculate counts
               const externalCount = externalLocations.length;

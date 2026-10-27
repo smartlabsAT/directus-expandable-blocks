@@ -926,7 +926,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         return null;
       }
       
-      const relationChecker = new RelationChecker(api, props.primaryKey);
+      const relationChecker = new RelationChecker(api, props.primaryKey, props.collection);
       return await relationChecker.checkItemUsage(collection, itemId);
       
     } catch (error) {

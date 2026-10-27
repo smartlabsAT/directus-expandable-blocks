@@ -19,6 +19,41 @@ export interface ItemUsageInfo {
   hasUncheckedUsage?: boolean;  // Indicates usage couldn't be verified
 }
 
+/** The item whose interface is being edited (the "current page" of a delete dialog). */
+export interface UsageLocationRef {
+  collection?: string | null;
+  id: string | number | null | undefined;
+}
+
+/**
+ * True when a usage location points at the given item. Usage locations of different
+ * parent collections can share an id (pages #5 vs expandable #5), so the collection
+ * has to match as well; ids are compared as strings (route params are strings).
+ * Without a known collection (legacy callers) only the id is compared.
+ */
+export function isSameUsageLocation(
+  location: Pick<ItemUsageLocation, 'collection' | 'id'>,
+  current: UsageLocationRef | null | undefined
+): boolean {
+  if (!current || current.id === null || current.id === undefined || current.id === '') return false;
+  if (String(location.id) !== String(current.id)) return false;
+  return !current.collection || location.collection === current.collection;
+}
+
+/**
+ * Splits usage locations into those on the current item and all others.
+ */
+export function partitionUsageLocations<T extends Pick<ItemUsageLocation, 'collection' | 'id'>>(
+  locations: T[],
+  current: UsageLocationRef | null | undefined
+): { current: T[]; external: T[] } {
+  const partition = { current: [] as T[], external: [] as T[] };
+  for (const location of locations) {
+    (isSameUsageLocation(location, current) ? partition.current : partition.external).push(location);
+  }
+  return partition;
+}
+
 interface DirectusAPI {
   post: (url: string, data?: any) => Promise<any>;
   get: (url: string, options?: any) => Promise<any>;
@@ -28,13 +63,18 @@ interface DirectusAPI {
 export class RelationChecker {
   private api: DirectusAPI;
   private apiClient: IDirectusApiClient;
-  private currentPageId: string | number | null;
+  private currentPage: UsageLocationRef | null;
   private isRelationCheckingAvailable: boolean = false;
 
-  constructor(api: DirectusAPI, currentPageId?: string | number | null) {
+  /**
+   * @param currentPageId - Primary key of the item being edited
+   * @param currentPageCollection - Collection of the item being edited; without it,
+   *   usage locations are matched by id only (legacy behaviour)
+   */
+  constructor(api: DirectusAPI, currentPageId?: string | number | null, currentPageCollection?: string | null) {
     this.api = api;
     this.apiClient = createApiClient(api as any);
-    this.currentPageId = currentPageId || null;
+    this.currentPage = currentPageId ? { id: currentPageId, collection: currentPageCollection ?? null } : null;
     
     // Check if relation checking is available on initialization
     this.checkFeatureAvailability();
@@ -79,8 +119,8 @@ export class RelationChecker {
           // Keep ALL locations, just mark which ones are on current page
           if (usageInfo.locations && Array.isArray(usageInfo.locations)) {
             for (const location of usageInfo.locations) {
-              // Check if this is the current page
-              if (this.currentPageId && String(location.id) === String(this.currentPageId)) {
+              // Check if this is the current page (same collection and id)
+              if (isSameUsageLocation(location, this.currentPage)) {
                 currentPageUsage = true;
               }
               
@@ -100,9 +140,7 @@ export class RelationChecker {
           const totalCount = usageInfo.total_count || locations.length;
           
           // Count external locations (not on current page)
-          const externalCount = locations.filter(loc => 
-            !this.currentPageId || String(loc.id) !== String(this.currentPageId)
-          ).length;
+          const externalCount = partitionUsageLocations(locations, this.currentPage).external.length;
           
           return {
             totalCount,
@@ -167,8 +205,8 @@ export class RelationChecker {
           }
           uniqueLocationKeys.add(locationKey);
           
-          // Check if this is the current page (compare as strings)
-          if (this.currentPageId && String(location.id) === String(this.currentPageId)) {
+          // Check if this is the current page (same collection and id)
+          if (isSameUsageLocation(location, this.currentPage)) {
             currentPageUsage = true;
           }
           
@@ -280,7 +318,7 @@ export class RelationChecker {
 
             if (itemData.usage_locations && Array.isArray(itemData.usage_locations)) {
               for (const location of itemData.usage_locations) {
-                if (this.currentPageId && location.id === this.currentPageId) {
+                if (isSameUsageLocation(location, this.currentPage)) {
                   currentPageUsage = true;
                 }
                 

@@ -151,13 +151,13 @@
                   :key="getLocationKey(location, index)"
                   class="location-item-with-check"
                   :class="{ 
-                    'current-page': location.id === currentPageId,
+                    'current-page': isCurrentPage(location),
                     'acknowledged': acknowledgedLocations.has(getLocationKey(location, index))
                   }"
                 >
                   <!-- Skip checkbox for current page -->
                   <input
-                    v-if="location.id !== currentPageId"
+                    v-if="!isCurrentPage(location)"
                     type="checkbox"
                     :checked="acknowledgedLocations.has(getLocationKey(location, index))"
                     @change="toggleLocationAcknowledgment(getLocationKey(location, index))"
@@ -187,7 +187,7 @@
                       />
                     </a>
                     <v-chip
-                      v-if="location.id === currentPageId"
+                      v-if="isCurrentPage(location)"
                       x-small
                       outlined
                     >
@@ -249,7 +249,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import type { ItemUsageInfo } from '../services/RelationChecker';
+import { isSameUsageLocation } from '../services/RelationChecker';
+import type { ItemUsageInfo, ItemUsageLocation } from '../services/RelationChecker';
 import type { JunctionRecord } from '../types';
 
 interface Props {
@@ -262,6 +263,8 @@ interface Props {
   loading?: boolean;
   error?: string | null;
   currentPageId?: string | number | null;
+  /** Collection of the item being edited; locations must match collection AND id. */
+  currentPageCollection?: string | null;
   allowForceDelete?: boolean;
 }
 
@@ -273,6 +276,7 @@ const props = withDefaults(defineProps<Props>(), {
   loading: false,
   error: null,
   currentPageId: null,
+  currentPageCollection: null,
   allowForceDelete: false
 });
 
@@ -303,9 +307,7 @@ watch(() => props.modelValue, (isOpen) => {
     
     // Auto-select current page
     if (props.currentPageId && props.usageInfo) {
-      const currentLocation = props.usageInfo.locations.find(
-        loc => loc.id === props.currentPageId
-      );
+      const currentLocation = props.usageInfo.locations.find(isCurrentPage);
       if (currentLocation) {
         selectedLocations.value.push(`${currentLocation.collection}:${currentLocation.id}`);
       }
@@ -317,7 +319,7 @@ watch(() => props.modelValue, (isOpen) => {
 const allAcknowledged = computed(() => {
   if (!props.usageInfo?.locations) return false;
   
-  const nonCurrentLocations = props.usageInfo.locations.filter(loc => loc.id !== props.currentPageId);
+  const nonCurrentLocations = props.usageInfo.locations.filter(loc => !isCurrentPage(loc));
   if (nonCurrentLocations.length === 0) return false;
   
   return nonCurrentLocations.every((location) => {
@@ -370,6 +372,10 @@ const confirmButtonText = computed(() => {
 });
 
 // Methods
+function isCurrentPage(location: Pick<ItemUsageLocation, 'collection' | 'id'>): boolean {
+  return isSameUsageLocation(location, { collection: props.currentPageCollection, id: props.currentPageId });
+}
+
 function getLocationKey(location: any, index: number): string {
   // Use junction_id if available for uniqueness, otherwise fall back to index
   if (location.junction_id) {
