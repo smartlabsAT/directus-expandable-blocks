@@ -65,6 +65,10 @@ failed usage check, and cleans up the `/shared` entry point. Smoke-tested on Dir
     vue-eslint-parser 10.4.0 → 10.4.1
   - @typescript-eslint/eslint-plugin, @typescript-eslint/parser 8.60.0 → 8.65.0
   - @playwright/test 1.60.0 → 1.62.1
+  - vue 3.5.40 → 3.5.44 (clears the `pnpm audit --prod` advisories, see Security)
+  - New runtime dependency **dompurify** 3.4.17 (rich-text sanitizing, see Security) and
+    devDependency **jsdom** 29.1.1 (DOMPurify does not support happy-dom, so the sanitizer
+    tests run under jsdom)
   - Held back deliberately:
     - **TypeScript 7.0.2** breaks the toolchain - `@vue/compiler-sfc` fails with
       "Failed to resolve extends base type", ESLint fails to load and one test file
@@ -88,14 +92,39 @@ failed usage check, and cleans up the `/shared` entry point. Smoke-tested on Dir
   `src/shared/utils/logger.ts` ([#74](https://github.com/smartlabsAT/directus-expandable-blocks/issues/74)).
 
 ### Security
+- **Rich-text previews are sanitized with DOMPurify**: the full-content popover of rich-text
+  cells in the item selector ("Add Existing") used a block-list filter that let
+  `javascript:` links, `<iframe srcdoc>`, forms with password inputs and `position:fixed`
+  overlays through, and any editor can store such HTML for an administrator to open. The
+  popover now uses DOMPurify - the sanitizer the Directus app itself uses (Directus 12.5.1
+  ships the same 3.4.17) - with a strict allow-list: no forms, embeds, SVG or MathML, no
+  `style`, `class`, `id` or event attributes, only http(s), mailto and relative URLs, and
+  every link opens in a new tab with `rel="noopener noreferrer"`. Adds about 30 KB (12 KB
+  gzipped) to the bundle.
+- **Field HTML is no longer parsed in the live document**: the cell text of rich-text fields
+  was extracted by assigning the value to `innerHTML` of a detached element, which starts
+  image loads and runs inline event handlers (only Directus' default CSP stopped them). The
+  text now comes from an inert `DOMParser` document.
+- **Request paths are encoded**: collection names and primary keys were put into API paths
+  unencoded, although some come from item data - Directus does not validate a junction row's
+  `collection` unless the item is nested in the same payload. A crafted value such as
+  `../users` could send a request, including the delete of "Delete permanently", to another
+  endpoint. Every dynamic path segment is now percent-encoded, and `.`, `..` and empty
+  segments are refused before any request is sent.
+- **Links opened from the extension**: "Open in new tab" in the usage popover and external
+  file downloads open with `noopener,noreferrer` and only for http(s) URLs; a usage
+  `edit_url` must be on the Directus origin, and external file URLs no longer navigate the
+  editor away from unsaved changes.
+- **`__proto__` keys in item data**: the state snapshots (`deepClone`) turned a `__proto__`
+  key of a JSON field into the clone's prototype and dropped it on save; it is now kept as
+  a regular property.
 - `.npmrc` is now git-ignored. It holds the npm publish token and was previously only
   uncommitted by luck.
-- `pnpm audit` reports 4 advisories (1 low, 3 moderate) in `unhead` and `joi`. Both are
-  transitive dependencies of `@directus/extensions-sdk`, which is a devDependency: they
-  are part of the build toolchain and are never contained in the published `dist/`
-  bundle, so installations of this extension are not exposed. Resolving them requires an
-  upstream update in Directus; forcing versions via overrides was considered and rejected
-  as the greater risk.
+- `pnpm audit --prod` reports no advisories. The remaining `pnpm audit` findings are all in
+  devDependencies (`@directus/extensions-sdk`, vite, vitest, the ESLint tooling, happy-dom):
+  they are part of the build and test toolchain and are never contained in the published
+  `dist/` bundle, so installations of this extension are not exposed. Forcing versions via
+  overrides was considered and rejected as the greater risk.
 
 ### Known issues
 - **"Delete Everywhere" bypasses Directus 12 drafts**: the actions in the "Delete
