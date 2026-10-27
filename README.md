@@ -46,7 +46,7 @@ Unlike other block editors, this extension **works directly with Directus' nativ
 - **Proper Dirty State** - Save button only appears when changes exist
 - **No Data Loss** - All changes tracked through Directus' form state
 - **Enterprise Ready** - Production-tested with comprehensive permissions
-- **100% Test Coverage** - 470 unit tests ensuring reliability
+- **Unit Tested** - Vitest suite for components, composables and utilities
 
 ## ✨ Features
 
@@ -121,8 +121,8 @@ Unlike other block editors, this extension **works directly with Directus' nativ
 - 💾 **Persistent Preferences** - Remember user settings
 
 #### **Code Quality**
-- ✅ **100% Test Coverage** - 470 passing unit tests
-- 🎯 **TypeScript Strict Mode** - Zero type errors
+- ✅ **Unit Tested** - Vitest suite for components, composables and utilities
+- 🎯 **TypeScript Strict Mode** - Zero type errors (`vue-tsc`, including Vue SFCs)
 - 📏 **ESLint Compliant** - Zero linting errors
 - 🏗️ **Modular Architecture** - 15+ reusable components
 - 📚 **Comprehensive Docs** - Wiki, API docs, and inline comments
@@ -134,7 +134,7 @@ Unlike other block editors, this extension **works directly with Directus' nativ
 - 🔌 **Composable Architecture** - Reusable Vue composables
 - 🎨 **Component Library** - Modular, tested components
 - 🔧 **Utility Functions** - Shared helpers and validators
-- 📝 **TypeScript Types** - Full type definitions
+- 📝 **TypeScript Types** - Type declarations for the shared ItemSelector API
 
 
 ## 📦 Installation
@@ -225,9 +225,8 @@ The interface provides extensive configuration grouped into logical sections:
 | `enableSorting` | boolean | `true` | Enable drag & drop reordering |
 | `showItemId` | boolean | `true` | Display item IDs |
 | `showCollectionName` | boolean | `true` | Show collection type |
-| `startExpanded` | boolean | `false` | Start with blocks expanded |
 | `accordionMode` | boolean | `false` | One block open at a time |
-| `compactMode` | boolean | `false` | Condensed view |
+| `showFieldsFilter` | array | `null` | Only show these fields in the inline editor |
 
 ### Permissions
 
@@ -243,31 +242,18 @@ The interface provides extensive configuration grouped into logical sections:
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `collection` | array | `[]` | Collections for new blocks |
-| `allowedCollectionsForExisting` | array | Falls back to `collection` | Collections for existing items |
+| `allowedCollections` | array | all M2A collections | Collections for new blocks |
+| `allowedCollectionsForExisting` | array | Falls back to `allowedCollections` | Collections for existing items |
 
-### Advanced
+### Role-based Permissions
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enableCache` | boolean | `true` | Enable API caching |
-| `enableTranslations` | boolean | `true` | Support translations |
-| `showUsageWarnings` | boolean | `true` | Show usage indicators |
-
-### Environment Variables
-
-Configure caching behavior:
-
-```bash
-# Cache TTL Settings (in minutes)
-EXPANDABLE_BLOCKS_CACHE_TTL_METADATA=30
-EXPANDABLE_BLOCKS_CACHE_TTL_SEARCH=5
-EXPANDABLE_BLOCKS_CACHE_TTL_DETAIL=10
-EXPANDABLE_BLOCKS_CACHE_TTL_PATHS=10
-
-# Maximum cache size
-EXPANDABLE_BLOCKS_CACHE_MAX_SIZE=50000
-```
+| `rolesCanChangeStatus` | array | all roles | Roles that may change a block's status |
+| `rolesCanSort` | array | all roles | Roles that may reorder blocks |
+| `rolesCanAddBlocks` | array | all roles | Roles that may add blocks |
+| `rolesCanDelete` | array | all roles | Roles that may delete blocks |
+| `rolesCanDuplicate` | array | all roles | Roles that may duplicate blocks |
 
 ## 🔗 Shared Components for Other Extensions
 
@@ -276,8 +262,8 @@ This extension provides **reusable ItemSelector components** that can be used in
 ### Quick Start for Extension Developers
 
 ```bash
-# Add as dependency to your extension
-npm install directus-extension-expandable-blocks
+# Add as dependency to your extension (1.4.0 or later)
+pnpm add directus-extension-expandable-blocks
 ```
 
 ```typescript
@@ -289,16 +275,16 @@ import {
 } from 'directus-extension-expandable-blocks/shared';
 
 // Configure for your extension
-const itemSelector = useItemSelector(api, ['pages', 'articles'], {
+const itemSelector = useItemSelector(api, [], {
   loggerPrefix: '[MyExtension]',
-  allowLink: true,
-  allowDuplicate: false,
   collectionIcons: {
     'pages': 'description',
     'articles': 'article'
   }
 });
 ```
+
+The shared entry is a bundle of its own: it carries the item selector and its component styles, not the interface or its stylesheet.
 
 ### Available Shared Components
 
@@ -310,16 +296,17 @@ const itemSelector = useItemSelector(api, ['pages', 'articles'], {
 
 ```typescript
 interface ItemSelectorConfig {
-  loggerPrefix?: string;           // Custom logging prefix
-  allowLink?: boolean;             // Allow linking items
-  allowDuplicate?: boolean;        // Allow duplicating items  
-  defaultItemsPerPage?: number;    // Pagination size
-  defaultLanguage?: string;        // Translation language
-  collectionIcons?: Record<string, string>; // Custom icons
-  fieldMappings?: Record<string, string>;   // Field name mappings
-  debug?: boolean;                 // Enable debug logging
+  loggerPrefix?: string;                    // Scope in debug log messages
+  apiClient?: IDirectusApiClient;           // Custom data access
+  defaultItemsPerPage?: number;             // Initial page size
+  defaultLanguage?: string;                 // Initial translation language
+  collectionIcons?: Record<string, string>; // Icon per collection
+  // Deprecated, no effect: allowLink, allowDuplicate (use the drawer's
+  // allow-link / allow-duplicate props), fieldMappings, debug
 }
 ```
+
+Debug logging is switched on in the browser with `localStorage.setItem('EXPANDABLE_BLOCKS_DEBUG', 'true')` and a reload.
 
 ### Full Documentation
 
@@ -334,18 +321,19 @@ interface ItemSelectorConfig {
     :collection="itemSelector.selectedCollection.value"
     :items="itemSelector.availableItems.value"
     :loading="itemSelector.loading.value"
-    :logger-prefix="'[LayoutBlocks]'"
+    :allow-duplicate="false"
     @close="itemSelector.close"
     @confirm="handleItemsSelected"
   />
 </template>
 
 <script setup>
+import { useApi } from '@directus/extensions-sdk';
 import { useItemSelector, ItemSelectorDrawer } from 'directus-extension-expandable-blocks/shared';
 
-const itemSelector = useItemSelector(api, ['layouts'], {
-  loggerPrefix: '[LayoutBlocks]',
-  allowDuplicate: false
+const api = useApi();
+const itemSelector = useItemSelector(api, [], {
+  loggerPrefix: '[LayoutBlocks]'
 });
 </script>
 ```
@@ -353,26 +341,25 @@ const itemSelector = useItemSelector(api, ['layouts'], {
 ## 🧪 Testing
 
 ```bash
-# Run all tests (100% coverage)
-npm run test -- --run
+# Run all tests once
+pnpm test --run
 
 # Test with UI
-npm run test:ui
+pnpm run test:ui
 
 # Coverage report
-npm run test:coverage
+pnpm run test:coverage
 
-# Type checking
-npm run type-check
+# Type checking (vue-tsc: TypeScript, Vue SFCs, shared API declarations)
+pnpm run type-check
 
 # Linting
-npm run lint
+pnpm run lint
 ```
 
-### Test Statistics
-- ✅ **470 unit tests** - All passing
-- ✅ **100% coverage** - Full test coverage
-- ✅ **0 TypeScript errors** - Strict mode compliant
+### Quality Gates
+- ✅ **Unit tests** - All passing in CI (Node 20 and 22)
+- ✅ **0 type errors** - `vue-tsc` in strict mode
 - ✅ **0 ESLint errors** - Clean code
 
 ## 📝 Development
@@ -382,18 +369,48 @@ npm run lint
 pnpm install
 
 # Development mode
-npm run dev
+pnpm dev
 
-# Production build
-npm run build
+# Production build (cleans dist/, builds and verifies both bundles)
+pnpm build
 
 # Type checking
-npm run type-check
+pnpm run type-check
 
 # Create demo videos
-npm run demo:product
-npm run demo:highlights
+pnpm run demo:product
+pnpm run demo:highlights
 ```
+
+### Releasing (maintainers)
+
+Releases are packed from a pristine checkout of the release tag, never from a working copy:
+
+```bash
+# 1. Bump the version (package.json only), update CHANGELOG.md, commit and tag - nothing is pushed
+pnpm run release:patch            # or release:minor / release:major
+git add package.json CHANGELOG.md
+git commit -m "chore: release vX.Y.Z"
+git tag vX.Y.Z
+
+# 2. Check, build and pack the tag in a fresh worktree
+RELEASE_DIR="$(mktemp -d)"
+git worktree add "$RELEASE_DIR" vX.Y.Z
+cd "$RELEASE_DIR"
+pnpm install --frozen-lockfile
+pnpm run release:check            # type-check, lint, tests, clean build, package contents
+pnpm pack                         # directus-extension-expandable-blocks-X.Y.Z.tgz
+tar -tzf directus-extension-expandable-blocks-X.Y.Z.tgz
+# expect exactly: package/LICENSE, package/README.md, package/package.json,
+# package/dist/index.js, package/dist/shared/index.js, package/dist/shared/index.d.ts
+
+# 3. Publish that tarball, clean up, then push
+pnpm publish directus-extension-expandable-blocks-X.Y.Z.tgz --no-git-checks
+cd - && git worktree remove "$RELEASE_DIR"
+git push origin HEAD vX.Y.Z          # the release branch and its tag
+```
+
+`--no-git-checks` is needed because the release worktree is a detached checkout of the tag; it is clean by construction.
 
 ### Project Structure
 
@@ -442,9 +459,8 @@ Made with ❤️ for the Directus community
 
 - **200+ commits** of continuous improvement
 - **15+ components** for modular architecture
-- **470 tests** ensuring reliability
-- **0 errors** in TypeScript and ESLint
-- **100% coverage** for peace of mind
+- **500+ unit tests** ensuring reliability
+- **0 errors** in TypeScript (`vue-tsc`) and ESLint
 
 ---
 
