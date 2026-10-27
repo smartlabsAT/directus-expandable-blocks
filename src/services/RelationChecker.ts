@@ -11,12 +11,37 @@ export interface ItemUsageLocation {
   junction_id?: string | number;  // Unique identifier for each usage
 }
 
+/**
+ * Why the usage of an item could not be verified (set together with hasUncheckedUsage).
+ * - usage-api-unavailable: the expandable-blocks-api extension is not installed/reachable
+ * - no-permission: the item could not be read with the current user's permissions
+ * - check-failed: the usage request failed or returned no usage data
+ * - missing-reference: the block carries no item/collection that could be checked
+ */
+export type UsageUncheckedReason = 'usage-api-unavailable' | 'no-permission' | 'check-failed' | 'missing-reference';
+
 export interface ItemUsageInfo {
   totalCount: number;
   currentPageUsage: boolean;
   locations: ItemUsageLocation[];
   canDelete: boolean;
   hasUncheckedUsage?: boolean;  // Indicates usage couldn't be verified
+  uncheckedReason?: UsageUncheckedReason;  // Why usage couldn't be verified
+}
+
+/**
+ * Result for an item whose usage could not be verified: deletion stays possible,
+ * but DeleteConfirmationDialog explains the reason and asks for an acknowledgement.
+ */
+export function createUncheckedUsageInfo(reason: UsageUncheckedReason): ItemUsageInfo {
+  return {
+    totalCount: 0,
+    currentPageUsage: false,
+    locations: [],
+    canDelete: true,
+    hasUncheckedUsage: true,
+    uncheckedReason: reason
+  };
 }
 
 /** The item whose interface is being edited (the "current page" of a delete dialog). */
@@ -154,16 +179,11 @@ export class RelationChecker {
       // Fallback: If custom API is not available or failed, try native approach
       logDebug('Custom API not available, using native API fallback', { collection, itemId });
       
-      // If relation checking is not available at all, return with warning flag
-      if (!this.isRelationCheckingAvailable) {
+      // Without the usage API there is nothing that could verify the usage. Use the awaited
+      // availability result - the constructor's own check may not have finished yet.
+      if (!hasCustomApi) {
         logDebug('Relation checking not available, returning with warning flag', { collection, itemId });
-        return {
-          totalCount: 0,
-          currentPageUsage: false,
-          locations: [],
-          canDelete: true, // Allow deletion but with warning
-          hasUncheckedUsage: true // Flag that usage couldn't be verified
-        };
+        return createUncheckedUsageInfo('usage-api-unavailable');
       }
 
       // Try to use native API, but it won't have usage_locations or usage_summary
@@ -178,13 +198,7 @@ export class RelationChecker {
       
       if (!itemData || itemData._no_permission) {
         logWarn('No data or permission for item', { collection, itemId });
-        return {
-          totalCount: 0,
-          currentPageUsage: false,
-          locations: [],
-          canDelete: true,
-          hasUncheckedUsage: true // Can't verify without data
-        };
+        return createUncheckedUsageInfo('no-permission');
       }
 
       const locations: ItemUsageLocation[] = [];
@@ -235,13 +249,7 @@ export class RelationChecker {
           hasUsageLocations: !!itemData.usage_locations,
           keys: Object.keys(itemData)
         });
-        return {
-          totalCount: 0,
-          currentPageUsage: false,
-          locations: [],
-          canDelete: true,
-          hasUncheckedUsage: true // Native API can't provide usage info
-        };
+        return createUncheckedUsageInfo('check-failed');
       }
 
       const totalCount = itemData.usage_summary?.total_count || 0;
@@ -257,13 +265,7 @@ export class RelationChecker {
       logError('Failed to check item usage', error, { collection, itemId });
       
       // In case of error, be permissive to not block users but flag as unchecked
-      return {
-        totalCount: 0,
-        currentPageUsage: false,
-        locations: [],
-        canDelete: true, // Allow deletion on error 
-        hasUncheckedUsage: true // Flag that usage couldn't be verified due to error
-      };
+      return createUncheckedUsageInfo('check-failed');
     }
   }
 
@@ -278,13 +280,7 @@ export class RelationChecker {
       logDebug('Relation checking not available, returning with warning flag for all items');
       for (const item of items) {
         const key = `${item.collection}:${item.id}`;
-        results.set(key, {
-          totalCount: 0,
-          currentPageUsage: false,
-          locations: [],
-          canDelete: true, // Allow deletion but with warning
-          hasUncheckedUsage: true // Flag that usage couldn't be verified
-        });
+        results.set(key, createUncheckedUsageInfo('usage-api-unavailable'));
       }
       return results;
     }

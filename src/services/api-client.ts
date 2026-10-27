@@ -454,10 +454,10 @@ export class DirectusApiClient implements IDirectusApiClient {
       const items = await this.loadItemsWithRelations(collection, [id]);
       const item = items?.[0];
       
-      // Check if we got an item back from the API
-      if (item) {
-        // Even if usage_locations or usage_summary are missing/empty, 
-        // we should still return a result (the API supports usage tracking)
+      // The /detail endpoint always adds usage_locations and usage_summary. Items without
+      // both come from the silent native fallback (detail request failed) and carry no usage
+      // information - report "unknown" (null) instead of "used nowhere".
+      if (item && (item.usage_locations !== undefined || item.usage_summary !== undefined)) {
         return {
           locations: item.usage_locations || [],
           total_count: item.usage_summary?.total_count || 0,

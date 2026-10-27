@@ -4,7 +4,7 @@ import { logAction, logDebug, logWarn, logEvent, logError } from '../utils/logge
 import { isValidPrimaryKey, isValidCollection } from '../utils/validation';
 import { createNotificationHelpers } from '../utils/notifications';
 import { setLoadingState, clearLoadingState, updateBlockDirtyState } from '../utils/state-helpers';
-import { RelationChecker } from '../services/RelationChecker';
+import { RelationChecker, createUncheckedUsageInfo } from '../services/RelationChecker';
 import { createApiClient } from '../services/api-client';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { ItemUsageInfo } from '../services/RelationChecker';
@@ -910,20 +910,27 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   }
 
   /**
-   * Check item usage across the system
+   * Check item usage across the system.
+   * Never returns null: when usage cannot be checked, a flagged result with the reason is
+   * returned so DeleteConfirmationDialog can explain it (null left the dialog without a
+   * confirm button and without any explanation).
    */
-  async function checkItemUsage(item: JunctionRecord): Promise<ItemUsageInfo | null> {
+  async function checkItemUsage(item: JunctionRecord): Promise<ItemUsageInfo> {
     try {
       const actualItem = getActualItem(item);
       const collection = getItemCollection(item);
+      // Junction rows whose related item was not expanded (e.g. no read permission on the
+      // related collection) carry the raw primary key instead of an object.
+      const itemId = actualItem !== null && typeof actualItem === 'object'
+        ? (actualItem as ItemRecord).id
+        : actualItem;
       
-      if (!actualItem || !collection) {
-        return null;
-      }
-      
-      const itemId = (actualItem as ItemRecord).id;
-      if (!itemId) {
-        return null;
+      if (!collection || itemId === null || itemId === undefined || itemId === '') {
+        logWarn('Cannot check item usage - block has no item reference', {
+          collection,
+          hasItem: actualItem !== null && actualItem !== undefined
+        });
+        return createUncheckedUsageInfo('missing-reference');
       }
       
       const relationChecker = new RelationChecker(api, props.primaryKey, props.collection);
@@ -931,17 +938,8 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       
     } catch (error) {
       logError('Failed to check item usage', error);
-      // Mirror RelationChecker's error contract instead of swallowing to null:
-      // returning null makes DeleteConfirmationDialog block the delete with no
-      // explanation, whereas the flagged result routes the user through the
-      // existing "cannot verify usage" warn-and-confirm path.
-      return {
-        totalCount: 0,
-        currentPageUsage: false,
-        locations: [],
-        canDelete: true,
-        hasUncheckedUsage: true,
-      };
+      // Mirror RelationChecker's error contract instead of swallowing to null.
+      return createUncheckedUsageInfo('check-failed');
     }
   }
 

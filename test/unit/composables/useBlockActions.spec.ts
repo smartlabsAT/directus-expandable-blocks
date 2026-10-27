@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { useBlockActions } from '@/composables/useBlockActions';
 import { emitChanges } from '@/utils/emit-helpers';
 import { updateBlockDirtyState } from '@/utils/state-helpers';
+import { getActualItem } from '@/utils/helpers';
 import { RelationChecker } from '@/services/RelationChecker';
 
 // Mock dependencies
@@ -81,7 +82,9 @@ const { mockRelationCheckerUsage } = vi.hoisted(() => ({
   mockRelationCheckerUsage: vi.fn()
 }));
 
-vi.mock('@/services/RelationChecker', () => ({
+vi.mock('@/services/RelationChecker', async (importOriginal) => ({
+  // Keep the real helpers (createUncheckedUsageInfo, ...) and only replace the class.
+  ...(await importOriginal<typeof import('@/services/RelationChecker')>()),
   // Regular function (not an arrow) so it is usable as a constructor via `new`.
   RelationChecker: vi.fn(function () {
     return { checkItemUsage: mockRelationCheckerUsage };
@@ -467,7 +470,8 @@ describe('useBlockActions', () => {
         currentPageUsage: false,
         locations: [],
         canDelete: true,
-        hasUncheckedUsage: true
+        hasUncheckedUsage: true,
+        uncheckedReason: 'check-failed'
       });
     });
 
@@ -480,6 +484,44 @@ describe('useBlockActions', () => {
       await actions.checkItemUsage(usageItem);
 
       expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages');
+    });
+
+    // TS F6: these branches used to return null, which left DeleteConfirmationDialog
+    // without a confirm button and without any explanation.
+    it('checks usage by the raw primary key when the related item is not expanded', async () => {
+      const usage = { totalCount: 1, currentPageUsage: true, locations: [], canDelete: true };
+      mockRelationCheckerUsage.mockResolvedValueOnce(usage);
+
+      const actions = useBlockActions(ctx);
+      const result = await actions.checkItemUsage({ id: '3', collection: 'content_text', item: 42 });
+
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 42);
+      expect(result).toEqual(usage);
+    });
+
+    it('returns a flagged missing-reference result when the block has no related item', async () => {
+      vi.mocked(getActualItem).mockReturnValueOnce(null);
+
+      const actions = useBlockActions(ctx);
+      const result = await actions.checkItemUsage({ id: '4', collection: 'content_text', item: null });
+
+      expect(mockRelationCheckerUsage).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        totalCount: 0,
+        currentPageUsage: false,
+        locations: [],
+        canDelete: true,
+        hasUncheckedUsage: true,
+        uncheckedReason: 'missing-reference'
+      });
+    });
+
+    it('returns a flagged missing-reference result when the collection is unknown', async () => {
+      const actions = useBlockActions(ctx);
+      const result = await actions.checkItemUsage({ id: '5', item: { id: 7 } } as any);
+
+      expect(mockRelationCheckerUsage).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'missing-reference' });
     });
   });
 });

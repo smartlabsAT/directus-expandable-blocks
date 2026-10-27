@@ -105,6 +105,35 @@ describe('RelationChecker', () => {
       expect(result.locations).toEqual([]);
       expect(result.canDelete).toBe(true);
       expect(result.hasUncheckedUsage).toBe(true);
+      expect(result.uncheckedReason).toBe('check-failed');
+    });
+
+    it('flags usage-api-unavailable only when the usage API is not installed', async () => {
+      mockIsFeatureAvailable.mockResolvedValue(false);
+      const checker = new RelationChecker(mockApi, 'page-123', 'pages');
+
+      const result = await checker.checkItemUsage('content_text', 1);
+
+      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'usage-api-unavailable' });
+      expect(mockLoadItemsWithRelations).not.toHaveBeenCalled();
+    });
+
+    it('flags no-permission when the item cannot be read', async () => {
+      mockGetItemUsage.mockResolvedValue(null);
+      mockLoadItemsWithRelations.mockResolvedValue([]);
+
+      const result = await relationChecker.checkItemUsage('content_text', 1);
+
+      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'no-permission' });
+    });
+
+    it('flags check-failed when the usage API returned no usage data', async () => {
+      mockGetItemUsage.mockResolvedValue(null);
+      mockLoadItemsWithRelations.mockResolvedValue([{ id: 1, title: 'native fallback without usage fields' }]);
+
+      const result = await relationChecker.checkItemUsage('content_text', 1);
+
+      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'check-failed' });
     });
 
     it('should handle no permission response', async () => {
