@@ -111,6 +111,7 @@
       :current-page-id="primaryKey || null"
       :current-page-collection="collection"
       :allow-force-delete="mergedOptions?.allowForceDelete || false"
+      :is-version="isVersion"
       @confirm="handleDeleteConfirm"
       @cancel="handleDeleteCancel"
     />
@@ -167,6 +168,7 @@ const {
   deletedItemsCount,
   relationUnavailable,
   isReloading,
+  isVersion,
 
   // Computed
   sortable,
@@ -191,9 +193,7 @@ const {
   addNewItem,
   addExistingItems,
   addAsNewItems,
-  showDeleteDialog: _showDeleteDialog,
   unlinkItem,
-  confirmDeleteItem: _confirmDeleteItem,
   removeAllDeletedItems,
   duplicateItem,
   discardChanges,
@@ -305,7 +305,7 @@ async function handleShowDeleteDialog(item: any, index: number) {
 }
 
 // Handle delete confirmation
-async function handleDeleteConfirm(options: { deleteContent: boolean; selectedLocations: string[] }) {
+async function handleDeleteConfirm(options: { deleteContent: boolean; otherUsages: number }) {
   if (!itemToDelete.value) return;
   
   deleteDialog.value = false;

@@ -69,6 +69,7 @@ const { mockBuildItemCopy } = vi.hoisted(() => ({ mockBuildItemCopy: vi.fn() }))
 vi.mock('@/services/item-copy', () => ({ buildItemCopy: mockBuildItemCopy }));
 
 vi.mock('@/utils/validation', () => ({
+  isItemObject: vi.fn((item) => typeof item === 'object' && item !== null),
   isValidPrimaryKey: vi.fn(() => true),
   isValidCollection: vi.fn(() => true),
   isExistingLink: vi.fn((id) => String(id).startsWith('existing_'))
@@ -345,62 +346,97 @@ describe('useBlockActions', () => {
     });
   });
 
-  describe('showDeleteDialog', () => {
-    it('shows delete dialog for existing blocks', () => {
-      const actions = useBlockActions(ctx);
-      
-      actions.showDeleteDialog(ctx.state.items.value[0], 0);
-      
-      expect(ctx.ui.deleteDialog.value).toBe(true);
-      expect(ctx.ui.itemToDelete.value).toEqual({ item: ctx.state.items.value[0], index: 0 });
+  describe('deleteItemWithConfirmation', () => {
+    const forbidden = () => Object.assign(new Error('Forbidden'), {
+      response: { status: 403, data: { errors: [{ message: 'You do not have permission' }] } }
     });
 
-    it('unlinks new blocks immediately without showing dialog', () => {
-      const newItem = {
-        id: 'new_123',
-        collection: 'content_text',
-        item: { title: 'New Block' }
-      };
-      ctx.state.items.value.push(newItem);
-      ctx.stateFns.isNewItem.mockImplementation((item) => {
-        return typeof item.id === 'string' && item.id.startsWith('new_');
-      });
-      
-      const actions = useBlockActions(ctx);
-      
-      actions.showDeleteDialog(newItem, 2);
-      
-      // For new items, the dialog should NOT be shown
-      expect(ctx.ui.deleteDialog.value).toBe(false);
-      expect(ctx.ui.itemToDelete.value).toBe(null);
-      // The item should be removed immediately
-      expect(ctx.state.items.value).not.toContain(newItem);
-    });
-  });
+    /** Notification helpers created by the composable under test */
+    async function notifications() {
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      return createNotificationHelpers.mock.results.at(-1).value;
+    }
 
-  describe('confirmDeleteItem', () => {
-    it('deletes the item and closes dialog', async () => {
-      ctx.ui.itemToDelete.value = { item: ctx.state.items.value[0], index: 0 };
-      ctx.ui.deleteDialog.value = true;
-      
-      const actions = useBlockActions(ctx);
-      
-      await actions.confirmDeleteItem();
-      
-      expect(ctx.state.items.value).toHaveLength(1);
-      expect(ctx.state.items.value[0].id).toBe('2');
-      expect(ctx.ui.deleteDialog.value).toBe(false);
-      expect(ctx.ui.itemToDelete.value).toBe(null);
+    beforeEach(() => {
+      ctx.state.items.value = [
+        { id: 1, collection: 'headline', item: { id: 11, title: 'Headline' } },
+        { id: 2, collection: 'headline', item: { id: 12, title: 'Other' } }
+      ];
+      ctx.ui.isVersion = ref(false);
+      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
     });
 
-    it('cleans up state after deletion', async () => {
-      ctx.ui.itemToDelete.value = { item: ctx.state.items.value[0], index: 0 };
+    it('aborts permanent delete when deleting the content fails', async () => {
+      ctx.deps.api.delete.mockRejectedValueOnce(forbidden());
       const actions = useBlockActions(ctx);
-      
-      await actions.confirmDeleteItem();
-      
-      // Check if state cleanup happens - the block is removed from items
-      expect(ctx.state.items.value.some(item => item.id === '1')).toBe(false);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect((await notifications()).notifyError).toHaveBeenCalledWith('Delete failed', 'You do not have permission');
+    });
+
+    it('deletes the content first and stages the junction removal', async () => {
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).toHaveBeenCalledTimes(1);
+      expect(ctx.deps.api.delete).toHaveBeenCalledWith('/items/headline/11');
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual([2]);
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('deletePermanently');
+    });
+
+    it('says how many other places now show a deleted reference', async () => {
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true, otherUsages: 2 });
+
+      expect((await notifications()).notifySuccess).toHaveBeenCalledWith(
+        'Item deleted',
+        expect.stringContaining('still used in 2 other places')
+      );
+    });
+
+    it('refuses permanent delete inside a version', async () => {
+      ctx.ui.isVersion = ref(true);
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+    });
+
+    it('refuses permanent delete without delete permission', async () => {
+      ctx.permissions = { canDeleteItem: vi.fn(() => false) };
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+    });
+
+    it('unassign never calls the API', async () => {
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: false });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual([2]);
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('unassign');
+    });
+
+    it('removes the confirmed block even if the list was reordered while the dialog was open', async () => {
+      const [first, second] = ctx.state.items.value;
+      ctx.state.items.value = [second, first];
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(first, 0, { deleteContent: false });
+
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual([2]);
     });
   });
 

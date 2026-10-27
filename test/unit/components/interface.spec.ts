@@ -123,8 +123,6 @@ const mockExpandableBlocks = {
   toggleExpand: vi.fn(),
   updateItem: vi.fn(),
   addNewItem: vi.fn(),
-  showDeleteDialog: vi.fn(),
-  confirmDeleteItem: vi.fn(),
   deleteItemWithConfirmation: vi.fn(),
   checkItemUsage: vi.fn().mockResolvedValue({
     totalCount: 0,
@@ -274,7 +272,7 @@ describe('interface.vue', () => {
       // Simulate confirm event from dialog
       await deleteDialog.vm.$emit('confirm', {
         deleteContent: true,
-        selectedLocations: []
+        otherUsages: 0
       });
       
       await wrapper.vm.$nextTick();

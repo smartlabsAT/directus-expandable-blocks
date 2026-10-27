@@ -1,6 +1,7 @@
 import { getActualItem, getItemCollection, TITLE_FIELDS, METADATA_FIELDS } from '../utils/helpers';
 import { logAction, logDebug, logWarn, logEvent, logError } from '../utils/logger-wrapper';
-import { isValidPrimaryKey, isValidCollection, isExistingLink } from '../utils/validation';
+import { isItemObject, isValidPrimaryKey, isValidCollection, isExistingLink } from '../utils/validation';
+import { getUserFriendlyErrorMessage } from '../utils/error-helpers';
 import { createNotificationHelpers } from '../utils/notifications';
 import { setLoadingState, clearLoadingState } from '../utils/state-helpers';
 import { RelationChecker, createUncheckedUsageInfo } from '../services/RelationChecker';
@@ -9,7 +10,7 @@ import { buildItemCopy, type ItemCopyDeps } from '../services/item-copy';
 import { diffItemFields } from '../utils/m2a-changes';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { ItemUsageInfo } from '../services/RelationChecker';
-import type { JunctionRecord, ItemRecord } from '../types';
+import type { JunctionRecord, ItemRecord, PrimaryKey } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
 /**
@@ -26,8 +27,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   const { items, expandedItems, loading } = ctx.state;
   const { getItemId, isNewItem, emitCurrentState, discardBlock, rememberLinkBaseline } = ctx.stateFns;
   const { api, props, stores: { notificationsStore, fieldsStore, relationsStore, collectionsStore }, helpers: { m2aHelper }, getItemPrimaryKeyField } = ctx.deps;
-  const { deleteDialog, itemToDelete, mergedOptions, canAddMoreBlocks } = ctx.ui;
-  const { relation } = ctx.data;
+  const { mergedOptions, canAddMoreBlocks } = ctx.ui;
   
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
@@ -78,17 +78,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
   // Create notification helpers bound to the notifications store
   const { notifySuccess, notifyError, notifyWarning, notifyInfo } = createNotificationHelpers(notificationsStore);
-
-  /**
-   * Get junction collection name
-   */
-  function getJunctionCollection(): string {
-    if (!relation.value) {
-      // Fail closed: never write to a guessed junction collection
-      throw new Error(`Field ${props.collection}.${props.field} is not a resolvable M2A relation`);
-    }
-    return relation.value.junctionCollection;
-  }
 
   /**
    * Toggle expand/collapse state for a block
@@ -179,42 +168,22 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     notifyInfo('Block Added', 'New block added. Save to persist changes.');
   }
 
-  /**
-   * Show delete confirmation dialog
-   */
-  function showDeleteDialog(item: JunctionRecord, index: number): void {
-    // For new items that haven't been saved yet, just unlink them immediately
-    if (isNewItem(item)) {
-      unlinkItem(item, index);
-      return;
-    }
-    
-    // For existing items, show the delete dialog as before
-    itemToDelete.value = { item, index };
-    deleteDialog.value = true;
-    logDebug('Delete dialog shown for item', { itemId: getItemId(item) });
+  /** Remove a block from the list; like every list change it is applied when the item is saved */
+  function removeRow(rowId: string): void {
+    expandedItems.value = expandedItems.value.filter((id) => id !== rowId);
+    items.value = items.value.filter((row) => getItemId(row) !== rowId);
   }
 
   /**
-   * Unlink item without deleting the actual content
-   * Only removes the junction record from the list
+   * Unassign a block: removes it from this list and keeps its item (staged until save)
    */
-  function unlinkItem(item: JunctionRecord, index: number): void {
+  function unlinkItem(item: JunctionRecord, _index: number): void {
     const itemId = getItemId(item);
-    
-    // Remove from expanded items
-    expandedItems.value = expandedItems.value.filter(id => id !== itemId);
-    
-    // Remove from items array
-    const updatedItems = [...items.value];
-    updatedItems.splice(index, 1);
-    items.value = updatedItems;
-    
-    // Emit changes to activate save button
+    removeRow(itemId);
     emitCurrentState('unlinkItem');
-    
-    logDebug('Item unlinked', { itemId, remainingItems: updatedItems.length });
-    notifySuccess('Unlinked', 'Block unlinked successfully');
+
+    logDebug('Item unlinked', { itemId, remainingItems: items.value.length });
+    notifySuccess('Unassigned', 'Removed from this list. Applied when you save.');
   }
 
   /**
@@ -238,56 +207,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       'References removed',
       `${removedIds.length} deleted ${removedIds.length === 1 ? 'reference' : 'references'} will be removed when you save.`
     );
-  }
-
-  /**
-   * Confirm and execute deletion
-   */
-  async function confirmDeleteItem(): Promise<void> {
-    if (!itemToDelete.value) return;
-    
-    const { item, index } = itemToDelete.value;
-    deleteDialog.value = false;
-    
-    try {
-      const itemId = getItemId(item);
-      setLoadingState(loading, itemId);
-      
-      // Delete junction record
-      if (item.id && !isNewItem(item)) {
-        const junctionCollection = getJunctionCollection();
-        await apiClient.deleteItem(junctionCollection, item.id);
-        
-        // Optionally delete the actual item
-        if (item.item && typeof item.item === 'object' && item.item !== null && item.collection) {
-          try {
-            await apiClient.deleteItem(item.collection, (item.item as ItemRecord).id);
-          } catch (error) {
-            logWarn('Failed to delete content item', { error });
-          }
-        }
-      }
-      
-      // Remove from state
-      expandedItems.value = expandedItems.value.filter(id => id !== itemId);
-
-      const updatedItems = [...items.value];
-      updatedItems.splice(index, 1);
-      items.value = updatedItems;
-      
-      // Emit changes
-      emitCurrentState('confirmDeleteItem');
-      
-      itemToDelete.value = null;
-      
-      notifySuccess('Deleted', 'Block deleted successfully');
-      
-    } catch (error) {
-      logEvent('Error deleting block', { error });
-      notifyError('Error', 'Failed to delete block');
-    } finally {
-      clearLoadingState(loading, getItemId(item));
-    }
   }
 
   /**
@@ -655,83 +574,71 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   }
 
   /**
-   * Delete item with usage confirmation
+   * Delete the block's item through the API (on its own, before anything else changes).
+   * Returns false - after telling the user why - when the item was not deleted.
+   */
+  async function deleteRelatedItem(item: JunctionRecord, rowId: string): Promise<boolean> {
+    // A content version or draft would still delete the item from the live content immediately
+    if (ctx.ui.isVersion.value || !ctx.permissions?.canDeleteItem(item)) {
+      notifyWarning('Delete not available', 'Unassign the block instead.');
+      return false;
+    }
+
+    const key = isItemObject(item.item) ? (item.item as ItemRecord)[getItemPrimaryKeyField(item.collection)] : null;
+    if (key === null || key === undefined) {
+      notifyWarning('Delete not available', 'This block has no stored item to delete. Unassign it instead.');
+      return false;
+    }
+
+    setLoadingState(loading, rowId);
+    try {
+      await apiClient.deleteItem(item.collection, key as PrimaryKey);
+      return true;
+    } catch (error) {
+      logError('Failed to delete item permanently', error, { collection: item.collection, key });
+      notifyError('Delete failed', getUserFriendlyErrorMessage(error, 'delete'));
+      return false;
+    } finally {
+      clearLoadingState(loading, rowId);
+    }
+  }
+
+  /**
+   * Remove a block confirmed in the delete dialog. "Unassign" is staged like every other change.
+   * "Delete permanently" cannot be staged - a change set only covers the junction rows - so the
+   * item is deleted right away; only when that succeeded is the block removed (staged as well).
+   * @param _index - Position when the dialog opened; the block is matched by id because the list
+   *   may have changed since
+   * @param options.otherUsages - Places other than this item that still use the block's item
    */
   async function deleteItemWithConfirmation(
-    item: JunctionRecord, 
-    index: number,
-    options: {
-      deleteContent: boolean;
-      selectedLocations?: string[];
-    }
+    item: JunctionRecord,
+    _index: number,
+    options: { deleteContent: boolean; otherUsages?: number }
   ): Promise<void> {
-    try {
-      const itemId = getItemId(item);
-      setLoadingState(loading, itemId);
-      
-      const junctionCollection = getJunctionCollection();
-      
-      // If we have selected locations, we need to remove the item from those locations
-      if (options.selectedLocations && options.selectedLocations.length > 0) {
-        // Parse location strings (format: "collection:id")
-        const locationIds = options.selectedLocations.map(loc => {
-          const [, id] = loc.split(':');
-          return id;
-        });
-        
-        // Find and delete junction records for these locations
-        // This is a simplified version - you might need to adjust based on your junction structure
-        logDebug('Removing item from selected locations', { locationIds });
-      }
-      
-      // Delete the junction record for current page
-      if (item.id && !isNewItem(item)) {
-        await apiClient.deleteItem(junctionCollection, item.id);
-        logDebug('Deleted junction record', { junctionId: item.id });
-      }
-      
-      // Delete the content item if requested
-      if (options.deleteContent && item.item && typeof item.item === 'object' && item.collection) {
-        try {
-          const contentItemId = (item.item as ItemRecord).id;
-          await apiClient.deleteItem(item.collection, contentItemId);
-          logDebug('Deleted content item', { collection: item.collection, id: contentItemId });
-        } catch (error) {
-          logWarn('Failed to delete content item', { error });
-          // Continue even if content deletion fails
-        }
-      }
-      
-      // Remove from state
-      expandedItems.value = expandedItems.value.filter(id => id !== itemId);
+    if (props.disabled) return;
 
-      // Update items array
-      const updatedItems = [...items.value];
-      updatedItems.splice(index, 1);
-      items.value = updatedItems;
-      
-      // Emit changes
-      emitCurrentState('deleteItemWithConfirmation');
-      
-      // Show appropriate notification
-      if (options.deleteContent) {
-        notifySuccess('Deleted', 'Item and all references deleted successfully');
-      } else {
-        notifySuccess('Unassigned', 'Item reference removed successfully');
-      }
-      
-    } catch (error) {
-      logError('Error deleting item', error);
-      notifyError('Error', 'Failed to delete item');
-    } finally {
-      clearLoadingState(loading, getItemId(item));
+    const rowId = getItemId(item);
+    if (options.deleteContent && !(await deleteRelatedItem(item, rowId))) return;
+
+    removeRow(rowId);
+    emitCurrentState(options.deleteContent ? 'deletePermanently' : 'unassign');
+
+    if (!options.deleteContent) {
+      notifySuccess('Unassigned', 'Removed from this list. Applied when you save.');
+      return;
     }
+    const others = options.otherUsages ?? 0;
+    const otherUsageText = others > 0
+      ? ` It was still used in ${others} other ${others === 1 ? 'place' : 'places'}; those now show a deleted reference.`
+      : '';
+    logAction('Item deleted permanently', { collection: item.collection, rowId, otherUsages: others });
+    notifySuccess('Item deleted', `The item was deleted. Save to remove it from this list.${otherUsageText}`);
   }
 
   return {
     // UI Actions
     toggleExpand,
-    showDeleteDialog,
     
     // CRUD Operations
     addNewItem,
@@ -739,7 +646,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     addAsNewItems,
     updateItem,
     unlinkItem,
-    confirmDeleteItem,
     removeAllDeletedItems,
     duplicateItem,
     discardChanges,

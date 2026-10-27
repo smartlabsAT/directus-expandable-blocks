@@ -39,10 +39,8 @@ vi.mock('@/composables/useBlockState', async () => {
 vi.mock('@/composables/useBlockActions', () => ({
   useBlockActions: vi.fn(() => ({
     toggleExpand: vi.fn(),
-    showDeleteDialog: vi.fn(),
     addNewItem: vi.fn(),
     updateItem: vi.fn(),
-    confirmDeleteItem: vi.fn(),
     duplicateItem: vi.fn(),
     discardChanges: vi.fn(),
     updateItemStatus: vi.fn(),
@@ -239,10 +237,10 @@ describe('useExpandableBlocks', () => {
       expect(composable).toHaveProperty('isNewItem');
       expect(composable).toHaveProperty('isBlockDirty');
       expect(composable).toHaveProperty('toggleExpand');
-      expect(composable).toHaveProperty('showDeleteDialog');
+      expect(composable).not.toHaveProperty('showDeleteDialog');
       expect(composable).toHaveProperty('addNewItem');
       expect(composable).toHaveProperty('updateItem');
-      expect(composable).toHaveProperty('confirmDeleteItem');
+      expect(composable).not.toHaveProperty('confirmDeleteItem');
       expect(composable).toHaveProperty('duplicateItem');
       expect(composable).toHaveProperty('discardChanges');
       expect(composable).toHaveProperty('updateItemStatus');
@@ -319,10 +317,8 @@ describe('useExpandableBlocks', () => {
       
       const mockActions = {
         toggleExpand: vi.fn(),
-        showDeleteDialog: vi.fn(),
         addNewItem: vi.fn(),
         updateItem: vi.fn(),
-        confirmDeleteItem: vi.fn(),
         duplicateItem: vi.fn(),
         discardChanges: vi.fn(),
         updateItemStatus: vi.fn(),

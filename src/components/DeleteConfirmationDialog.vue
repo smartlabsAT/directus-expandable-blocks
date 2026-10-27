@@ -105,22 +105,27 @@
                   <v-icon name="link_off" />
                   <div>
                     <strong>Unassign only</strong>
-                    <p>Remove from this page, keep the content</p>
+                    <p>Remove from this page, keep the content (applied when you save)</p>
                   </div>
                 </div>
               </label>
               
-              <label class="action-option" :class="{ selected: deleteContent }">
+              <label class="action-option" :class="{ selected: deleteContent, disabled: isVersion }">
                 <input
                   type="radio"
                   v-model="deleteContent"
                   :value="true"
+                  :disabled="isVersion"
                 />
                 <div class="option-content">
                   <v-icon name="delete" color="danger" />
                   <div>
                     <strong>Delete permanently</strong>
-                    <p>Remove content from database</p>
+                    <p>Deletes the item immediately (not undoable, independent of Save)</p>
+                    <p v-if="isVersion" class="option-hint">
+                      Not available while editing a draft or version: it would delete the item from the live
+                      content immediately. Unassign it here instead.
+                    </p>
                   </div>
                 </div>
               </label>
@@ -135,7 +140,7 @@
                 style="margin-top: 16px;"
               >
                 <div>
-                  <strong style="display: block;">This item is used in {{ usageInfo.totalCount - (usageInfo.currentPageUsage ? 1 : 0) }} other {{ (usageInfo.totalCount - (usageInfo.currentPageUsage ? 1 : 0)) === 1 ? 'location' : 'locations' }}</strong>
+                  <strong style="display: block;">This item is used in {{ otherUsageCount }} other {{ otherUsageCount === 1 ? 'location' : 'locations' }}</strong>
                   <span style="display: block; margin-top: 4px;">To delete this item permanently, you must acknowledge each usage location below.</span>
                 </div>
               </v-notice>
@@ -288,6 +293,8 @@ interface Props {
   /** Collection of the item being edited; locations must match collection AND id. */
   currentPageCollection?: string | null;
   allowForceDelete?: boolean;
+  /** Editing a content version or draft: permanent delete would bypass it and is not offered */
+  isVersion?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -299,22 +306,19 @@ const props = withDefaults(defineProps<Props>(), {
   error: null,
   currentPageId: null,
   currentPageCollection: null,
-  allowForceDelete: false
+  allowForceDelete: false,
+  isVersion: false
 });
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean];
-  'confirm': [options: { 
-    deleteContent: boolean; 
-    selectedLocations: string[];
-  }];
+  /** otherUsages: places other than the current item that still use the block's item */
+  'confirm': [options: { deleteContent: boolean; otherUsages: number }];
   'cancel': [];
 }>();
 
 // Local state
 const deleteContent = ref(false);
-const selectedLocations = ref<string[]>([]);
-const selectAll = ref(false);
 const acknowledgeRisk = ref(false);
 const acknowledgedLocations = ref<Set<string>>(new Set());
 
@@ -322,19 +326,15 @@ const acknowledgedLocations = ref<Set<string>>(new Set());
 watch(() => props.modelValue, (isOpen) => {
   if (isOpen) {
     deleteContent.value = false;
-    selectedLocations.value = [];
-    selectAll.value = false;
     acknowledgeRisk.value = false;
     acknowledgedLocations.value = new Set();
-    
-    // Auto-select current page
-    if (props.currentPageId && props.usageInfo) {
-      const currentLocation = props.usageInfo.locations.find(isCurrentPage);
-      if (currentLocation) {
-        selectedLocations.value.push(`${currentLocation.collection}:${currentLocation.id}`);
-      }
-    }
   }
+});
+
+/** Usages of the block's item other than the item being edited */
+const otherUsageCount = computed(() => {
+  if (!props.usageInfo) return 0;
+  return Math.max(0, props.usageInfo.totalCount - (props.usageInfo.currentPageUsage ? 1 : 0));
 });
 
 // Computed properties
@@ -458,8 +458,8 @@ function handleCancel() {
 
 function handleConfirm() {
   emit('confirm', {
-    deleteContent: deleteContent.value,
-    selectedLocations: selectedLocations.value
+    deleteContent: deleteContent.value && !props.isVersion,
+    otherUsages: otherUsageCount.value
   });
 }
 </script>
@@ -773,6 +773,22 @@ function handleConfirm() {
 .action-option.selected {
   border-color: var(--theme--primary);
   background: var(--theme--primary-background);
+}
+
+/* Option that is not available (permanent delete inside a version or draft) */
+.action-option.disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.action-option.disabled:hover {
+  border-color: var(--theme--border-color);
+  background: var(--theme--background);
+}
+
+.option-content .option-hint {
+  margin-top: 4px;
+  color: var(--theme--warning);
 }
 
 .action-option input[type="radio"] {

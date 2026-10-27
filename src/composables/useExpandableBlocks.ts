@@ -543,13 +543,11 @@ export function useExpandableBlocks(
     
     // Actions from blockActions
     toggleExpand: blockActions.toggleExpand,
-    showDeleteDialog: blockActions.showDeleteDialog,
     addNewItem: blockActions.addNewItem,
     addExistingItems: blockActions.addExistingItems,
     addAsNewItems: blockActions.addAsNewItems,
     updateItem: blockActions.updateItem,
     unlinkItem: blockActions.unlinkItem,
-    confirmDeleteItem: blockActions.confirmDeleteItem,
     removeAllDeletedItems: blockActions.removeAllDeletedItems,
     duplicateItem: blockActions.duplicateItem,
     discardChanges: blockActions.discardChanges,

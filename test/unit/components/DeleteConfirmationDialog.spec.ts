@@ -285,7 +285,7 @@ describe('DeleteConfirmationDialog', () => {
       
       expect(wrapper.emitted('confirm')?.[0]).toEqual([{
         deleteContent: true,
-        selectedLocations: []
+        otherUsages: 0
       }]);
     });
 
@@ -302,8 +302,36 @@ describe('DeleteConfirmationDialog', () => {
       
       expect(wrapper.emitted('confirm')?.[0]).toEqual([{
         deleteContent: false,
-        selectedLocations: []
+        otherUsages: 0
       }]);
+    });
+  });
+
+  describe('Permanent delete', () => {
+    it('reports the number of other usages with the confirmation', async () => {
+      const wrapper = createWrapper({ usageInfo: { ...mockUsageInfo, canDelete: true }, item: mockItem });
+
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      await wrapper.findAll('.v-button')[1].trigger('click');
+
+      expect(wrapper.emitted('confirm')?.[0]).toEqual([{ deleteContent: true, otherUsages: 2 }]);
+    });
+
+    it('disables "Delete permanently" in a content version or draft and explains why', () => {
+      const wrapper = createWrapper({
+        usageInfo: { ...mockUsageInfo, totalCount: 1, canDelete: true },
+        item: mockItem,
+        isVersion: true
+      });
+
+      expect(wrapper.findAll('input[type="radio"]')[1].attributes('disabled')).toBeDefined();
+      expect(wrapper.text()).toContain('Not available while editing a draft or version');
+    });
+
+    it('states that deleting permanently is immediate and independent of Save', () => {
+      const wrapper = createWrapper({ usageInfo: { ...mockUsageInfo, totalCount: 1, canDelete: true }, item: mockItem });
+
+      expect(wrapper.text()).toContain('not undoable, independent of Save');
     });
   });
 
@@ -509,7 +537,7 @@ describe('DeleteConfirmationDialog', () => {
       expect(confirmButton.text()).toBe('Delete at Own Risk');
 
       await confirmButton.trigger('click');
-      expect(wrapper.emitted('confirm')?.[0]).toEqual([{ deleteContent: true, selectedLocations: [] }]);
+      expect(wrapper.emitted('confirm')?.[0]).toEqual([{ deleteContent: true, otherUsages: 0 }]);
     });
   });
 });
