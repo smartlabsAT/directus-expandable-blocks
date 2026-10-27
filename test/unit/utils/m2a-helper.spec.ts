@@ -187,6 +187,28 @@ describe('M2AHelper', () => {
       });
     });
 
+    it('stops at a field it is already analysing (blocks that can contain themselves)', async () => {
+      const relationsFor = (collection: string) => [
+        { collection: `${collection}_blocks`, field: `${collection}_id`, related_collection: collection, meta: { one_field: 'blocks', junction_field: 'item' } },
+        { collection: `${collection}_blocks`, field: 'item', related_collection: null, meta: { junction_field: `${collection}_id`, one_collection_field: 'collection', one_allowed_collections: ['section', 'text'] } },
+      ];
+      const getRelationsForField = vi.fn((collection: string, field: string) => (field === 'blocks' ? relationsFor(collection) : []));
+      const stores = {
+        ...mockStores,
+        useRelationsStore: () => ({ getRelationsForField }),
+        useFieldsStore: () => ({
+          getFieldsForCollection: (collection: string) =>
+            ['pages', 'section'].includes(collection) ? [{ field: 'blocks', meta: { special: ['m2a'] } }] : [],
+        }),
+      };
+
+      const result = await new M2AHelper(mockApi, stores).analyzeM2AStructure('pages', 'blocks');
+
+      expect(result.nestedM2AFields?.section).toMatchObject({ collection: 'section', allowedCollections: ['section', 'text'] });
+      expect(result.nestedM2AFields?.section?.nestedM2AFields).toEqual({});
+      expect(getRelationsForField).toHaveBeenCalledTimes(2);
+    });
+
     it('handles custom junction collection names', async () => {
       // Need to create a new M2AHelper with custom mock
       const customMockStores = {

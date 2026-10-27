@@ -23,10 +23,13 @@ export class M2AHelper {
 
   /**
    * Analyze a collection to find all M2A fields and their nested structures
+   * @param visiting - Fields (`collection.field`) analysed further up; a block collection that can
+   *   contain itself would otherwise be analysed endlessly
    */
   async analyzeM2AStructure(
     collection: string, 
-    field: string
+    field: string,
+    visiting: ReadonlySet<string> = new Set()
   ): Promise<M2AFieldInfo> {
     // Junction names come from the relations store; nothing is guessed (see resolveM2ARelation)
     const resolved = resolveM2ARelation(this.relationsStore, this.fieldsStore, collection, field);
@@ -73,6 +76,8 @@ export class M2AHelper {
       nestedM2AFields: {}
     };
 
+    const path = new Set(visiting).add(`${collection}.${field}`);
+
     // Check each allowed collection for nested M2A fields
     for (const allowedCollection of allowedCollections) {
       try {
@@ -84,11 +89,13 @@ export class M2AHelper {
         if (m2aFields.length > 0) {
           fieldInfo.hasNestedM2A = true;
           for (const nestedField of m2aFields) {
+            if (path.has(`${allowedCollection}.${nestedField.field}`)) continue;
             try {
               // Recursively analyze nested M2A
               const nestedInfo = await this.analyzeM2AStructure(
                 allowedCollection, 
-                nestedField.field
+                nestedField.field,
+                path
               );
               fieldInfo.nestedM2AFields![allowedCollection] = nestedInfo;
             } catch (nestedError) {
