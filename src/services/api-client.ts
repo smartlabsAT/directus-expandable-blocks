@@ -9,6 +9,8 @@ import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { createApiAvailabilityChecker } from './api-availability-checker';
 import { getUsageService, usageKey } from './usage-service';
 import type { ApiAvailabilityChecker, FeatureSet } from './api-availability-checker';
+// Request paths are built with encodedPath before retryRequest, so an unsafe segment fails without retries
+import { encodedPath } from '../utils/url-safety';
 import type {
   IDirectusApiClient,
   ApiClientConfig,
@@ -93,8 +95,9 @@ export class DirectusApiClient implements IDirectusApiClient {
       // Add meta for counts
       params.meta = 'filter_count,total_count';
       
+      const itemsPath = encodedPath`/items/${collection}`;
       const response = await this.retryRequest(() => 
-        this.api.get(`/items/${collection}`, { params })
+        this.api.get(itemsPath, { params })
       );
       
       const result: SearchResult<T> = {
@@ -135,8 +138,9 @@ export class DirectusApiClient implements IDirectusApiClient {
             fields: fields || ['*.*']
           };
           
+          const detailPath = encodedPath`/expandable-blocks-api/${collection}/detail`;
           const response = await this.retryRequest(() =>
-            this.api.post(`/expandable-blocks-api/${collection}/detail`, payload)
+            this.api.post(detailPath, payload)
           );
           
           const items = response.data.data || [];
@@ -174,8 +178,9 @@ export class DirectusApiClient implements IDirectusApiClient {
         params.fields = '*.*';
       }
       
+      const itemsPath = encodedPath`/items/${collection}`;
       const response = await this.retryRequest(() =>
-        this.api.get(`/items/${collection}`, { params })
+        this.api.get(itemsPath, { params })
       );
       
       const items = response.data.data || [];
@@ -207,8 +212,9 @@ export class DirectusApiClient implements IDirectusApiClient {
         params.fields = '*.*';
       }
       
+      const itemPath = encodedPath`/items/${collection}/${id}`;
       const response = await this.retryRequest(() =>
-        this.api.get(`/items/${collection}/${id}`, { params })
+        this.api.get(itemPath, { params })
       );
       
       const item = response.data.data;
@@ -328,7 +334,8 @@ export class DirectusApiClient implements IDirectusApiClient {
       if (action === 'read') {
         // Try to read with limit 0 to check permission
         try {
-          await this.api.get(`/items/${collection}`, {
+          const itemsPath = encodedPath`/items/${collection}`;
+          await this.api.get(itemsPath, {
             params: { limit: 0, meta: 'total_count' }
           });
           allowed = true;
@@ -453,8 +460,9 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async createItem<T = any>(collection: string, data: Partial<T>): Promise<T> {
     try {
+      const itemsPath = encodedPath`/items/${collection}`;
       const response = await this.retryRequest(() =>
-        this.api.post(`/items/${collection}`, data)
+        this.api.post(itemsPath, data)
       );
       
       return response.data.data;
@@ -470,8 +478,9 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async updateItem<T = any>(collection: string, id: string | number, data: Partial<T>): Promise<T> {
     try {
+      const itemPath = encodedPath`/items/${collection}/${id}`;
       const response = await this.retryRequest(() =>
-        this.api.patch(`/items/${collection}/${id}`, data)
+        this.api.patch(itemPath, data)
       );
       
       return response.data.data;
@@ -487,8 +496,9 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async deleteItem(collection: string, id: string | number): Promise<void> {
     try {
+      const itemPath = encodedPath`/items/${collection}/${id}`;
       await this.retryRequest(() =>
-        this.api.delete(`/items/${collection}/${id}`)
+        this.api.delete(itemPath)
       );
     } catch (error) {
       logError('Failed to delete item', error, { collection, id });
@@ -562,8 +572,9 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async updatePreset(id: string | number, data: any): Promise<any> {
     try {
+      const presetPath = encodedPath`/presets/${id}`;
       const response = await this.retryRequest(() =>
-        this.api.patch(`/presets/${id}`, data)
+        this.api.patch(presetPath, data)
       );
       
       return response.data.data;
@@ -582,15 +593,17 @@ export class DirectusApiClient implements IDirectusApiClient {
    * GET /fields/:collection without logging - for optional probes whose failure is expected.
    */
   private async fetchFields(collection: string): Promise<FieldInfo[]> {
+    const fieldsPath = encodedPath`/fields/${collection}`;
     const response = await this.retryRequest(() =>
-      this.api.get(`/fields/${collection}`)
+      this.api.get(fieldsPath)
     );
     return response.data.data || [];
   }
 
   private async getCollectionInfo(collection: string): Promise<any> {
     try {
-      const response = await this.api.get(`/collections/${collection}`);
+      const collectionPath = encodedPath`/collections/${collection}`;
+      const response = await this.api.get(collectionPath);
       return response.data.data;
     } catch (error) {
       logWarn('Failed to get collection info', { collection, error });

@@ -19,6 +19,7 @@
 import { logDebug, logWarn } from '../utils/logger-wrapper';
 import { createApiAvailabilityChecker, type ApiAvailabilityChecker } from './api-availability-checker';
 import type { DirectusApiInstance } from './api-client.types';
+import { encodedPath } from '../utils/url-safety';
 
 /** Maximum number of item ids sent in one /detail request. */
 export const USAGE_BATCH_MAX_IDS = 100;
@@ -232,7 +233,7 @@ export class UsageService {
   }
 
   private async postDetail(collection: string, ids: Array<string | number>): Promise<DetailRow[]> {
-    const url = `/expandable-blocks-api/${encodeURIComponent(collection)}/detail`;
+    const url = encodedPath`/expandable-blocks-api/${collection}/detail`;
     const payload = { ids, fields: [...USAGE_REQUEST_FIELDS] };
     try {
       const response = await this.api.post(url, payload);

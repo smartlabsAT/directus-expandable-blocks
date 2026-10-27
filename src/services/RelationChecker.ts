@@ -7,6 +7,7 @@ import {
   type UsageLocation
 } from './usage-service';
 import type { DirectusApiInstance } from './api-client.types';
+import { encodedPath } from '../utils/url-safety';
 
 export interface ItemUsageLocation {
   collection: string;
@@ -239,7 +240,8 @@ export class RelationChecker {
         item: string | number;
       }
 
-      const junctionRecords = await this.api.get(`/items/${junctionCollection}`, {
+      const junctionPath = encodedPath`/items/${junctionCollection}`;
+      const junctionRecords = await this.api.get(junctionPath, {
         params: {
           filter: {
             _and: [
@@ -258,7 +260,8 @@ export class RelationChecker {
       });
 
       for (const record of recordsToDelete) {
-        await this.api.delete(`/items/${junctionCollection}/${record.id}`);
+        const junctionRecordPath = encodedPath`/items/${junctionCollection}/${record.id}`;
+        await this.api.delete(junctionRecordPath);
       }
 
       return true;
