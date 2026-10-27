@@ -288,4 +288,26 @@ describe('useItemSelector (Shared)', () => {
 
     expect(createScopedLogger).toHaveBeenCalledWith('ItemSelector');
   });
+
+  // TS F5: a consumer forwarding an options object with `loggerPrefix: undefined`
+  // must not crash the composable (spread used to override the default with undefined).
+  it('falls back to the default logger scope when loggerPrefix is explicitly undefined', () => {
+    expect(() => useItemSelector(mockApi, [], { loggerPrefix: undefined })).not.toThrow();
+    expect(createScopedLogger).toHaveBeenCalledWith('ItemSelector');
+  });
+
+  it('ignores explicitly undefined config values instead of overriding the defaults', () => {
+    const itemSelector = useItemSelector(mockApi, [], {
+      loggerPrefix: undefined,
+      defaultItemsPerPage: undefined,
+      defaultLanguage: undefined,
+      collectionIcons: undefined
+    });
+
+    expect(itemSelector.config.loggerPrefix).toBe('[ItemSelector]');
+    expect(itemSelector.config.defaultItemsPerPage).toBe(100);
+    expect(itemSelector.itemsPerPage.value).toBe(100);
+    expect(itemSelector.selectedLanguage.value).toBe('en-US');
+    expect(itemSelector.config.collectionIcons).toEqual({});
+  });
 });

@@ -1,6 +1,6 @@
 import { ref, watch } from 'vue';
 import { useStores } from '@directus/extensions-sdk';
-import { debounce } from 'lodash-es';
+import { debounce, pickBy } from 'lodash-es';
 import { handleApiError } from '../../utils/error-helpers';
 import type { TranslationInfo, FieldWithTranslation, LanguageOption } from '../../types';
 import { createApiClient } from '../../services/api-client';
@@ -8,6 +8,9 @@ import type { IDirectusApiClient, SearchOptions } from '../../services/api-clien
 import type { ItemSelectorConfig } from '../types/ItemSelectorConfig';
 import { DEFAULT_ITEM_SELECTOR_CONFIG } from '../types/ItemSelectorConfig';
 import { createScopedLogger } from '../../utils/logger-wrapper';
+
+/** Matches a bracketed logger prefix such as "[LayoutBlocks]" and captures its inner name. */
+const BRACKETED_PREFIX_PATTERN = /^\[(.*)\]$/;
 
 /**
  * Generic ItemSelector composable for reuse across extensions
@@ -22,11 +25,17 @@ export function useItemSelector(
   allowedCollections?: string[], 
   config: ItemSelectorConfig = {}
 ) {
-  // Merge provided config with defaults
-  const finalConfig = { ...DEFAULT_ITEM_SELECTOR_CONFIG, ...config };
+  // Merge provided config with defaults. Keys that a consumer explicitly sets to
+  // undefined/null (e.g. by forwarding a partially filled options object) must not
+  // override the defaults - otherwise `loggerPrefix`, `defaultLanguage`, ... end up undefined.
+  const providedConfig: ItemSelectorConfig = pickBy(
+    config,
+    (value) => value !== undefined && value !== null
+  );
+  const finalConfig = { ...DEFAULT_ITEM_SELECTOR_CONFIG, ...providedConfig };
   
   // Create scoped logger with configurable prefix (createScopedLogger adds the brackets itself)
-  const logger = createScopedLogger(finalConfig.loggerPrefix.replace(/^\[(.*)\]$/, '$1'));
+  const logger = createScopedLogger(finalConfig.loggerPrefix.replace(BRACKETED_PREFIX_PATTERN, '$1'));
   
   const { useCollectionsStore } = useStores();
   const collectionsStore = useCollectionsStore();
