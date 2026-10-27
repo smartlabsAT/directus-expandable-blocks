@@ -48,48 +48,15 @@ export class DirectusApiClient implements IDirectusApiClient {
   }
 
   /**
-   * Search items in a collection using external API when available, fallback to native
+   * Search items in a collection using the native Directus API
    */
   async searchItems<T = any>(
     collection: string,
     options: SearchOptions = {}
   ): Promise<SearchResult<T>> {
     try {
-      // Check if external API is available for enhanced search
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
-      
-      if (hasCustomApi && options.search) {
-        // Use external API for better search performance
-        try {
-          const payload = {
-            search: options.search,
-            filter: options.filter,
-            limit: options.limit || 50,
-            offset: options.offset || (options.page && options.limit ? (options.page - 1) * options.limit : 0),
-            sort: options.sort,
-            fields: options.fields
-          };
-          
-          const response = await this.retryRequest(() =>
-            this.api.post(`/expandable-blocks-api/${collection}/search`, payload)
-          );
-          
-          const result: SearchResult<T> = {
-            data: response.data.data || [],
-            meta: response.data.meta || {
-              filter_count: response.data.data?.length || 0,
-              total_count: response.data.total || response.data.data?.length || 0
-            }
-          };
-          
-          return result;
-        } catch {
-          // Silently fall back to native API
-          // This is expected when the external API is not available
-        }
-      }
-      
-      // Fallback to native Directus API
+      // Always use the native Directus API: expandable-blocks-api only provides /health and
+      // POST /:collection/detail, so probing a /search route just produced a 404 per search.
       const params: Record<string, any> = {};
       
       if (options.search) {
@@ -261,29 +228,8 @@ export class DirectusApiClient implements IDirectusApiClient {
     collection: string
   ): Promise<CollectionMetadata> {
     try {
-      // Check if external API is available for enhanced metadata
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
-      
-      if (hasCustomApi) {
-        // Try to get enhanced metadata from external API
-        try {
-          const response = await this.retryRequest(() =>
-            this.api.get(`/expandable-blocks-api/${collection}/metadata`)
-          );
-          
-          if (response.data) {
-            // If external API returns the old format with displayableFields, use it
-            if (response.data.displayableFields && response.data.displayableFields.length > 0) {
-              return response.data;
-            }
-          }
-        } catch {
-          // Silently fall back to native API
-          // This is expected when the external API is not available
-        }
-      }
-      
-      // Fallback to native Directus API
+      // Metadata always comes from the native Directus API: expandable-blocks-api has no
+      // /metadata route (only /health and POST /:collection/detail), the probe was a 404.
       // Fetch fields and relations in parallel
       const [fields, relations] = await Promise.all([
         this.getFieldsInfo(collection),
@@ -327,14 +273,7 @@ export class DirectusApiClient implements IDirectusApiClient {
     collection: string
   ): Promise<FieldInfo[]> {
     try {
-      const response = await this.retryRequest(() =>
-        this.api.get(`/fields/${collection}`)
-      );
-      
-      const fields = response.data.data || [];
-      
-      return fields;
-      
+      return await this.fetchFields(collection);
     } catch (error) {
       logError('Failed to get fields info', error, { collection });
       this.handleError(error as ApiError);
@@ -651,6 +590,16 @@ export class DirectusApiClient implements IDirectusApiClient {
    * Private helper methods
    */
 
+  /**
+   * GET /fields/:collection without logging - for optional probes whose failure is expected.
+   */
+  private async fetchFields(collection: string): Promise<FieldInfo[]> {
+    const response = await this.retryRequest(() =>
+      this.api.get(`/fields/${collection}`)
+    );
+    return response.data.data || [];
+  }
+
   private async getCollectionInfo(collection: string): Promise<any> {
     try {
       const response = await this.api.get(`/collections/${collection}`);
@@ -661,18 +610,16 @@ export class DirectusApiClient implements IDirectusApiClient {
     }
   }
 
-  private async getTranslationInfo(
+  /**
+   * Reads the fields of a `{collection}_translations` table and derives the translation
+   * info from it. Failures are expected (restricted setups) and only logged at debug level.
+   */
+  private async probeTranslationTable(
     collection: string,
-    fields: FieldInfo[],
-    relations: RelationInfo[]
+    translationTable: string
   ): Promise<TranslationInfo | undefined> {
-    // First, try the simple approach: check if a translation table exists
-    // Most common pattern is {collection}_translations
-    const possibleTranslationTable = `${collection}_translations`;
-    
     try {
-      // Try to get fields from the translation table directly
-      const translationFields = await this.getFieldsInfo(possibleTranslationTable);
+      const translationFields = await this.fetchFields(translationTable);
       
       if (translationFields && translationFields.length > 0) {
         // Find language field
@@ -694,15 +641,44 @@ export class DirectusApiClient implements IDirectusApiClient {
             .map(f => f.field);
           
           return {
-            translationsCollection: possibleTranslationTable,
+            translationsCollection: translationTable,
             languageField: languageField.field,
             translatableFields,
             languageCodeField: languageField.field
           };
         }
       }
-    } catch {
-      // Table doesn't exist or we can't access it, continue with relation-based detection
+    } catch (error) {
+      // Continue quietly with relation-based detection
+      logDebug('Translation table probe failed, using relation-based detection', {
+        collection: translationTable,
+        status: (error as ApiError)?.response?.status
+      });
+    }
+    
+    return undefined;
+  }
+
+  private async getTranslationInfo(
+    collection: string,
+    fields: FieldInfo[],
+    relations: RelationInfo[]
+  ): Promise<TranslationInfo | undefined> {
+    // First, try the simple approach: check if a translation table exists
+    // Most common pattern is {collection}_translations
+    const possibleTranslationTable = `${collection}_translations`;
+    // Only probe a table the user can see: Directus filters the relations list by read
+    // permission, so a translations table missing from it either does not exist or is not
+    // readable, and GET /fields/<table> would just answer 403.
+    const isTranslationTableReadable = relations.some(r =>
+      r.collection === possibleTranslationTable || r.related_collection === possibleTranslationTable
+    );
+    
+    if (isTranslationTableReadable) {
+      const directTranslationInfo = await this.probeTranslationTable(collection, possibleTranslationTable);
+      if (directTranslationInfo) {
+        return directTranslationInfo;
+      }
     }
     
     // Look for translations relation - be more flexible in detection
@@ -775,8 +751,18 @@ export class DirectusApiClient implements IDirectusApiClient {
       return undefined;
     }
     
-    // Get translation fields
-    const translationFields = await this.getFieldsInfo(translationsCollection);
+    // Get translation fields. Translations are optional for the selector: when they cannot
+    // be read, continue without them instead of failing the whole metadata load.
+    let translationFields: FieldInfo[];
+    try {
+      translationFields = await this.fetchFields(translationsCollection);
+    } catch (error) {
+      logDebug('Translation fields not readable, continuing without translations', {
+        collection: translationsCollection,
+        status: (error as ApiError)?.response?.status
+      });
+      return undefined;
+    }
     
     // Find language field
     const languageField = translationFields.find(f => 
