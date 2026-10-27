@@ -159,6 +159,12 @@ describe('validation', () => {
       expect(isExistingLink('existing_5678_1')).toBe(true);
     });
 
+    it('treats rows staged from a version or pasted value as links and temporary', () => {
+      expect(isExistingLink('existing_staged_0')).toBe(true);
+      expect(isTemporaryId('existing_staged_0')).toBe(true);
+      expect(isTemporaryId('new_staged_0')).toBe(true);
+    });
+
     it('returns false for other temporary IDs', () => {
       expect(isExistingLink('new_1234')).toBe(false);
       expect(isExistingLink('dup_1234')).toBe(false);

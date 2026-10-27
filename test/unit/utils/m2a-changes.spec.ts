@@ -1,0 +1,155 @@
+import { describe, it, expect } from 'vitest';
+import {
+  buildM2AChanges, applyM2AValue, legacyArrayToChanges, diffItemFields,
+  isEmptyChanges, mergeChanges, createEmptyChanges, type BaselineRow, type ChangesContext,
+} from '@/utils/m2a-changes';
+import type { M2ARelationConfig } from '@/utils/m2a-relation';
+
+const relation: M2ARelationConfig = {
+  junctionCollection: 'pages_blocks', junctionPrimaryKeyField: 'id', foreignKeyField: 'pages_id',
+  junctionField: 'item', collectionField: 'collection', sortField: 'sort',
+  allowedCollections: ['headline', 'text'], deselectAction: 'nullify',
+};
+const ctx = (overrides: Partial<ChangesContext> = {}): ChangesContext => ({
+  relation, getItemPrimaryKeyField: () => 'id', canUpdateCollection: () => true, ...overrides,
+});
+const row = (id: number, item: Record<string, unknown> | null, sort: number, collection = 'headline'): BaselineRow =>
+  ({ id, collection, item, sort, itemKey: item ? (item.id as number) : 5000 + id });
+const baselineOf = (...rows: BaselineRow[]) => new Map(rows.map((r) => [String(r.id), r]));
+const display = (b: BaselineRow) => ({ id: b.id, collection: b.collection, item: b.item ? JSON.parse(JSON.stringify(b.item)) : null });
+
+const A = row(1, { id: 11, title: 'A', translations: [28, 29] }, 1);
+const B = row(2, { id: 12, title: 'B' }, 2);
+const HIDDEN = row(3, null, 3);
+
+describe('buildM2AChanges', () => {
+  it('emits nothing for an untouched list', () => {
+    expect(isEmptyChanges(buildM2AChanges([display(A), display(B)], baselineOf(A, B), ctx()))).toBe(true);
+  });
+
+  it('sends only the changed field plus collection and item key (H3)', () => {
+    const current = [display(A), display(B)];
+    (current[0].item as Record<string, unknown>).title = 'A2';
+    expect(buildM2AChanges(current, baselineOf(A, B), ctx())).toEqual({
+      create: [], delete: [],
+      update: [{ id: 1, collection: 'headline', item: { id: 11, title: 'A2' } }],
+    });
+  });
+
+  it('never writes rows whose item is unreadable (H1)', () => {
+    const changes = buildM2AChanges([display(A), display(HIDDEN), display(B)], baselineOf(A, HIDDEN, B), ctx());
+    expect(changes.update).toEqual([]);
+    expect(changes.delete).toEqual([]);
+  });
+
+  it('never deletes rows that are not in the baseline (H2)', () => {
+    // Row 32 was added by another editor after our load: it is neither in rows nor baseline.
+    const changes = buildM2AChanges([display(A)], baselineOf(A, B), ctx());
+    expect(changes.delete).toEqual([2]);
+  });
+
+  it('ignores item edits for collections the user cannot update but keeps the reorder', () => {
+    const current = [display(B), display(A)];
+    (current[1].item as Record<string, unknown>).title = 'nope';
+    expect(buildM2AChanges(current, baselineOf(A, B), ctx({ canUpdateCollection: () => false }))).toEqual({
+      create: [], delete: [], update: [{ id: 2, sort: 1 }, { id: 1, sort: 2 }],
+    });
+  });
+
+  it('keeps sort values when only removing or appending', () => {
+    const current = [display(B), { id: 'new_1', collection: 'text', item: { title: 'New' } }];
+    expect(buildM2AChanges(current, baselineOf(A, B), ctx())).toEqual({
+      create: [{ collection: 'text', item: { title: 'New' } }], update: [], delete: [1],
+    });
+  });
+
+  it('renumbers when a block is inserted between persisted rows', () => {
+    const current = [display(A), { id: 'dup_1', collection: 'headline', item: { title: 'A (Copy)' } }, display(B)];
+    expect(buildM2AChanges(current, baselineOf(A, B), ctx())).toEqual({
+      create: [{ collection: 'headline', item: { title: 'A (Copy)' }, sort: 2 }],
+      update: [{ id: 2, sort: 3 }],
+      delete: [],
+    });
+  });
+
+  it('links an existing item by key and sends edits made to it', () => {
+    const linked = { id: 'existing_1', collection: 'text', item: { id: 77, title: 'Shared' } };
+    const linkBaselines = new Map([['existing_1', { id: 77, title: 'Shared' }]]);
+    expect(buildM2AChanges([linked], baselineOf(), ctx(), linkBaselines).create).toEqual([{ collection: 'text', item: 77 }]);
+    linked.item.title = 'Shared v2';
+    expect(buildM2AChanges([linked], baselineOf(), ctx(), linkBaselines).create)
+      .toEqual([{ collection: 'text', item: { id: 77, title: 'Shared v2' } }]);
+  });
+
+  it('drops display-only keys and undefined values from new items', () => {
+    const current = [{ id: 'new_1', collection: 'text', item: { title: 'x', $meta: 1, body: undefined } }];
+    expect(buildM2AChanges(current, baselineOf(), ctx()).create).toEqual([{ collection: 'text', item: { title: 'x' } }]);
+  });
+});
+
+describe('applyM2AValue', () => {
+  it('shows the baseline for null and for the key array Directus loads', () => {
+    for (const value of [null, undefined, [1, 2]]) {
+      const applied = applyM2AValue(baselineOf(A, B), value, ctx());
+      expect(applied.rows.map((r) => r.id)).toEqual([1, 2]);
+      expect(isEmptyChanges(applied.passthrough)).toBe(true);
+    }
+  });
+
+  it('applies a staged change set from a version or draft (H5)', () => {
+    const value = {
+      create: [{ collection: 'text', item: { title: 'Draft block' }, sort: 0 }],
+      update: [{ id: 2, collection: 'headline', item: { id: 12, title: 'B (draft)' } }],
+      delete: [1],
+    };
+    const applied = applyM2AValue(baselineOf(A, B), value, ctx());
+    expect(applied.rows.map((r) => [r.collection, (r.item as Record<string, unknown>).title])).toEqual([
+      ['text', 'Draft block'], ['headline', 'B (draft)'],
+    ]);
+    // Re-emitting the untouched state reproduces the staged value exactly
+    expect(mergeChanges(buildM2AChanges(applied.rows, baselineOf(A, B), ctx(), applied.linkBaselines), applied.passthrough))
+      .toEqual({ create: [{ collection: 'text', item: { title: 'Draft block' }, sort: 1 }], update: value.update, delete: [1] });
+  });
+
+  it('keeps entries for rows it cannot display instead of dropping them', () => {
+    const value = { create: [], update: [{ id: 99, sort: 5 }], delete: [98] };
+    const applied = applyM2AValue(baselineOf(A), value, ctx());
+    expect(applied.passthrough).toEqual({ create: [], update: [{ id: 99, sort: 5 }], delete: [98] });
+  });
+
+  it('collects created links that need display data', () => {
+    const applied = applyM2AValue(baselineOf(), { create: [{ collection: 'text', item: 77 }], update: [], delete: [] }, ctx());
+    expect(applied.pendingLinks).toEqual([{ rowId: applied.rows[0].id, collection: 'text', key: 77 }]);
+  });
+});
+
+describe('legacyArrayToChanges', () => {
+  it('converts a legacy full array with the semantics the API applied to it', () => {
+    const legacy = [2, { id: 1, collection: 'headline', item: { id: 11, title: 'A edited', translations: [28, 29] }, sort: 1 },
+      { collection: 'text', item: { title: 'new' }, sort: 2 }];
+    expect(legacyArrayToChanges(legacy, baselineOf(A, B), ctx())).toEqual({
+      create: [{ collection: 'text', item: { title: 'new' }, sort: 2 }],
+      update: [{ id: 1, sort: 1, collection: 'headline', item: { id: 11, title: 'A edited' } }],
+      delete: [],
+    });
+  });
+
+  it('deletes baseline rows the legacy array no longer lists', () => {
+    expect(legacyArrayToChanges([{ id: 2, item: 12 }], baselineOf(A, B), ctx()).delete).toEqual([1]);
+  });
+});
+
+describe('diffItemFields / mergeChanges', () => {
+  it('compares deeply and keeps nested change sets', () => {
+    const delta = { create: [{ languages_code: 'de' }], update: [], delete: [] };
+    expect(diffItemFields({ id: 1, tags: ['a'], translations: [1] }, { id: 1, tags: ['a'], translations: delta }))
+      .toEqual({ translations: delta });
+  });
+
+  it('merges passthrough entries without duplicating keys', () => {
+    const a = { create: [], update: [{ id: 1, sort: 1 }], delete: [3] };
+    const b = { create: [], update: [{ id: 1, sort: 9 }, { id: 7, sort: 2 }], delete: [3, 4] };
+    expect(mergeChanges(a, b, 'id')).toEqual({ create: [], update: [{ id: 1, sort: 1 }, { id: 7, sort: 2 }], delete: [3, 4] });
+    expect(mergeChanges(createEmptyChanges(), createEmptyChanges(), 'id')).toEqual(createEmptyChanges());
+  });
+});
