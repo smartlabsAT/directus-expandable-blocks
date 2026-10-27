@@ -1,245 +1,180 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { RelationChecker, isSameUsageLocation, partitionUsageLocations, toBlockUsageInfo } from '@/services/RelationChecker';
-import type { ItemUsageEntry } from '@/services/usage-service';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  RelationChecker,
+  createUncheckedUsageInfo,
+  isSameUsageLocation,
+  partitionUsageLocations,
+  toBlockUsageInfo
+} from '@/services/RelationChecker';
+import { USAGE_RETRY_DEFAULT_DELAY_MS, type ItemUsageEntry } from '@/services/usage-service';
+import {
+  createFakeUsageApi,
+  HTTP_NOT_FOUND,
+  type FakeUsageApiOptions,
+  type UsageLocationFixture
+} from '../../helpers/fake-usage-api';
 
-// Mock the API client
-const mockGetItemUsage = vi.fn();
-const mockIsFeatureAvailable = vi.fn();
-const mockLoadItemsWithRelations = vi.fn();
+vi.mock('@/utils/logger-wrapper', async () =>
+  (await import('../../mocks/logger-wrapper-mock')).createLoggerWrapperMock()
+);
 
-vi.mock('@/services/api-client', () => ({
-  createApiClient: vi.fn(() => ({
-    isFeatureAvailable: mockIsFeatureAvailable,
-    getItemUsage: mockGetItemUsage,
-    loadItemsWithRelations: mockLoadItemsWithRelations
-  }))
-}));
+const PAGE_ID = 5;
+const PAGE_COLLECTION = 'pages';
+const OTHER_PAGE_ID = 456;
+const POST_ID = 789;
 
-// Mock logger
-vi.mock('@/utils/logger-wrapper', () => ({
-  logDebug: vi.fn(),
-  logError: vi.fn(),
-  logWarn: vi.fn()
-}));
+const onPage: UsageLocationFixture = { id: PAGE_ID, collection: PAGE_COLLECTION, field: 'content' };
+const onOtherPage: UsageLocationFixture = { id: OTHER_PAGE_ID, collection: PAGE_COLLECTION, field: 'content' };
+const inExpandableWithSameId: UsageLocationFixture = { id: PAGE_ID, collection: 'expandable', field: 'main' };
+
+function checkerFor(
+  options: FakeUsageApiOptions = {},
+  pageId: string | number = PAGE_ID,
+  pageCollection: string | null = PAGE_COLLECTION
+) {
+  const fake = createFakeUsageApi(options);
+  return { fake, checker: new RelationChecker(fake.api, pageId, pageCollection) };
+}
 
 describe('RelationChecker', () => {
-  let mockApi: any;
-  let relationChecker: RelationChecker;
-
   beforeEach(() => {
-    vi.clearAllMocks();
-    
-    mockApi = {
-      post: vi.fn(),
-      get: vi.fn(),
-      delete: vi.fn()
-    };
-    
-    // Setup default behavior
-    mockIsFeatureAvailable.mockResolvedValue(true);
-    mockGetItemUsage.mockResolvedValue(null);
-    mockLoadItemsWithRelations.mockResolvedValue([]);
-    
-    relationChecker = new RelationChecker(mockApi, 'page-123');
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe('checkItemUsage', () => {
-    it('should return no usage when item is not used', async () => {
-      mockGetItemUsage.mockResolvedValue({
-        total_count: 0,
-        locations: []
-      });
-
-      const result = await relationChecker.checkItemUsage('content_text', 1);
-
-      expect(result.totalCount).toBe(0);
-      expect(result.currentPageUsage).toBe(false);
-      expect(result.locations).toEqual([]);
-      expect(result.canDelete).toBe(true);
-    });
-
-    it('should detect current page usage', async () => {
-      mockGetItemUsage.mockResolvedValue({
-        total_count: 1,
-        locations: [
-          { collection: 'pages', id: 'page-123', field: 'blocks' }
-        ]
-      });
-
-      const result = await relationChecker.checkItemUsage('content_text', 1);
-
-      // Check the basic structure
-      expect(result.totalCount).toBe(1);
-      expect(result.currentPageUsage).toBe(true);
-      expect(result.locations).toBeDefined();
-      expect(result.canDelete).toBe(true); // Can delete if only used on current page
-    });
-
-    it('should detect multiple usages', async () => {
-      mockGetItemUsage.mockResolvedValue({
-        total_count: 3,
-        locations: [
-          { collection: 'pages', id: 'page-123', field: 'blocks' },
-          { collection: 'pages', id: 'page-456', field: 'blocks' },
-          { collection: 'posts', id: 'post-789', field: 'content' }
-        ]
-      });
-
-      const result = await relationChecker.checkItemUsage('content_text', 1);
-
-      expect(result).toEqual({
-        totalCount: 3,
-        currentPageUsage: true,
-        locations: expect.any(Array),
-        canDelete: false
-      });
-      expect(result!.locations).toHaveLength(3);
-    });
-
-    it('should handle API errors gracefully', async () => {
-      mockGetItemUsage.mockRejectedValue(new Error('API Error'));
-
-      const result = await relationChecker.checkItemUsage('content_text', 1);
-
-      expect(result.totalCount).toBe(0);
-      expect(result.currentPageUsage).toBe(false);
-      expect(result.locations).toEqual([]);
-      expect(result.canDelete).toBe(true);
-      expect(result.hasUncheckedUsage).toBe(true);
-      expect(result.uncheckedReason).toBe('check-failed');
-    });
-
-    it('flags usage-api-unavailable only when the usage API is not installed', async () => {
-      mockIsFeatureAvailable.mockResolvedValue(false);
-      const checker = new RelationChecker(mockApi, 'page-123', 'pages');
+    it('returns no usage when the item is not used', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [] } });
 
       const result = await checker.checkItemUsage('content_text', 1);
 
-      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'usage-api-unavailable' });
-      expect(mockLoadItemsWithRelations).not.toHaveBeenCalled();
+      expect(result).toEqual({ totalCount: 0, currentPageUsage: false, locations: [], canDelete: true });
     });
 
-    it('flags no-permission when the item cannot be read', async () => {
-      mockGetItemUsage.mockResolvedValue(null);
-      mockLoadItemsWithRelations.mockResolvedValue([]);
+    it('allows deletion when the item is only used on the page being edited', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onPage] } });
 
-      const result = await relationChecker.checkItemUsage('content_text', 1);
+      const result = await checker.checkItemUsage('content_text', 1);
 
-      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'no-permission' });
+      expect(result).toMatchObject({ totalCount: 1, currentPageUsage: true, canDelete: true });
+      expect(result.hasUncheckedUsage).toBeUndefined();
     });
 
-    it('flags check-failed when the usage API returned no usage data', async () => {
-      mockGetItemUsage.mockResolvedValue(null);
-      mockLoadItemsWithRelations.mockResolvedValue([{ id: 1, title: 'native fallback without usage fields' }]);
+    it('requires acknowledgement when the item is used elsewhere', async () => {
+      const { checker } = checkerFor({
+        usageByKey: { 'content_text:1': [onPage, onOtherPage, { id: POST_ID, collection: 'posts', field: 'content' }] }
+      });
 
-      const result = await relationChecker.checkItemUsage('content_text', 1);
+      const result = await checker.checkItemUsage('content_text', 1);
 
-      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'check-failed' });
+      expect(result).toEqual({ totalCount: 3, currentPageUsage: true, locations: expect.any(Array), canDelete: false });
+      expect(result.locations).toHaveLength(3);
     });
 
-    it('should handle no permission response', async () => {
-      mockGetItemUsage.mockResolvedValue(null);
+    it('does not treat another collection with the same id as the current page', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [inExpandableWithSameId] } });
 
-      const result = await relationChecker.checkItemUsage('content_text', 1);
+      const result = await checker.checkItemUsage('content_text', 1);
 
-      expect(result.totalCount).toBe(0);
-      expect(result.currentPageUsage).toBe(false);
-      expect(result.locations).toEqual([]);
-      expect(result.canDelete).toBe(true);
-      // When API returns null but feature is available, hasUncheckedUsage is true
-      expect(result.hasUncheckedUsage).toBe(true);
+      expect(result).toMatchObject({ currentPageUsage: false, canDelete: false });
+    });
+
+    it('matches the current page by collection and id, tolerant to string/number ids', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onPage, inExpandableWithSameId] } }, String(PAGE_ID));
+
+      const result = await checker.checkItemUsage('content_text', 1);
+
+      expect(result).toMatchObject({ currentPageUsage: true, canDelete: false });
+    });
+
+    it('falls back to id-only matching without a page collection', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [inExpandableWithSameId] } }, PAGE_ID, null);
+
+      const result = await checker.checkItemUsage('content_text', 1);
+
+      expect(result).toMatchObject({ currentPageUsage: true, canDelete: true });
+    });
+
+    it('always asks the API: deletion must not rely on cached usage', async () => {
+      const { fake, checker } = checkerFor();
+
+      await checker.checkItemUsage('content_text', 1);
+      await checker.checkItemUsage('content_text', 1);
+
+      expect(fake.detailPosts()).toHaveLength(2);
+      expect(fake.healthGets()).toHaveLength(1);
+    });
+
+    it('flags check-failed - never "unused" - when the API stays rate-limited', async () => {
+      const { fake, checker } = checkerFor({ forced429Count: 2 });
+
+      const pending = checker.checkItemUsage('content_text', 1);
+      await vi.advanceTimersByTimeAsync(USAGE_RETRY_DEFAULT_DELAY_MS);
+
+      expect(await pending).toEqual(createUncheckedUsageInfo('check-failed'));
+      expect(fake.detailPosts()).toHaveLength(2);
+      expect(fake.nativeContentGets()).toHaveLength(0);
+    });
+
+    it('flags check-failed when the usage request fails', async () => {
+      const { fake, checker } = checkerFor();
+      fake.api.post.mockRejectedValueOnce(new Error('Network Error'));
+
+      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
+    });
+
+    it('flags check-failed when the API returned no usage data', async () => {
+      const { fake, checker } = checkerFor();
+      fake.api.post.mockResolvedValueOnce({ status: 200, statusText: '', data: { data: [{ id: 1 }] } });
+
+      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
+    });
+
+    it('flags no-permission when the API does not return the item', async () => {
+      const { fake, checker } = checkerFor();
+      fake.api.post.mockResolvedValueOnce({ status: 200, statusText: '', data: { data: [] } });
+
+      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('no-permission'));
+    });
+
+    it('flags usage-api-unavailable without a usage request when the API is not installed', async () => {
+      const { fake, checker } = checkerFor({ healthStatus: HTTP_NOT_FOUND });
+
+      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('usage-api-unavailable'));
+      expect(fake.detailPosts()).toHaveLength(0);
+    });
+
+    it('flags check-failed (not "not installed") when the health probe itself is rate-limited', async () => {
+      const { fake, checker } = checkerFor({ limiterLimit: 0 });
+
+      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
+      expect(fake.detailPosts()).toHaveLength(0);
     });
   });
 
   describe('checkMultipleItemsUsage', () => {
-    it('should check multiple items and return a map', async () => {
-      // Mock response for batch loading
-      mockLoadItemsWithRelations.mockResolvedValue([
-        {
-          id: 1,
-          usage_summary: { total_count: 1 },
-          usage_locations: [
-            { collection: 'pages', id: 'page-123', field: 'blocks' }
-          ]
-        },
-        {
-          id: 2,
-          usage_summary: { total_count: 2 },
-          usage_locations: [
-            { collection: 'pages', id: 'page-456', field: 'blocks' },
-            { collection: 'posts', id: 'post-789', field: 'content' }
-          ]
+    it('checks several items with one request per collection and the same matching rule', async () => {
+      const { fake, checker } = checkerFor({
+        usageByKey: {
+          'content_text:1': [inExpandableWithSameId],
+          'content_text:2': [{ ...onPage, id: String(PAGE_ID) }],
+          'content_image:3': []
         }
-      ]);
-
-      const items = [
-        { collection: 'content_text', id: 1 },
-        { collection: 'content_text', id: 2 }
-      ];
-
-      const result = await relationChecker.checkMultipleItemsUsage(items);
-
-      expect(result.size).toBe(2);
-      expect(result.get('content_text:1')).toMatchObject({
-        totalCount: 1,
-        currentPageUsage: true
       });
-      expect(result.get('content_text:2')).toMatchObject({
-        totalCount: 2,
-        currentPageUsage: false
-      });
-    });
-  });
-
-  // Usage locations of different parent collections can share an id
-  // (pages #5 vs expandable #5); only the item being edited is the "current page".
-  describe('current page matching across collections', () => {
-    const flushFeatureCheck = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-    it('does not treat another collection with the same id as the current page', async () => {
-      const checker = new RelationChecker(mockApi, 5, 'pages');
-      mockGetItemUsage.mockResolvedValue({
-        total_count: 1,
-        locations: [{ collection: 'expandable', id: 5, field: 'blocks' }]
-      });
-
-      const result = await checker.checkItemUsage('content_text', 1);
-
-      expect(result.currentPageUsage).toBe(false);
-      expect(result.canDelete).toBe(false);
-    });
-
-    it('matches the current page by collection and id, tolerant to string/number ids', async () => {
-      const checker = new RelationChecker(mockApi, '5', 'pages');
-      mockGetItemUsage.mockResolvedValue({
-        total_count: 2,
-        locations: [
-          { collection: 'pages', id: 5, field: 'blocks' },
-          { collection: 'expandable', id: 5, field: 'blocks' }
-        ]
-      });
-
-      const result = await checker.checkItemUsage('content_text', 1);
-
-      expect(result.currentPageUsage).toBe(true);
-      expect(result.canDelete).toBe(false);
-    });
-
-    it('applies the same rule in checkMultipleItemsUsage', async () => {
-      const checker = new RelationChecker(mockApi, 5, 'pages');
-      await flushFeatureCheck();
-      mockLoadItemsWithRelations.mockResolvedValue([
-        { id: 1, usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'expandable', id: 5, field: 'blocks' }] },
-        { id: 2, usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'pages', id: '5', field: 'blocks' }] }
-      ]);
 
       const result = await checker.checkMultipleItemsUsage([
         { collection: 'content_text', id: 1 },
-        { collection: 'content_text', id: 2 }
+        { collection: 'content_text', id: 2 },
+        { collection: 'content_image', id: 3 }
       ]);
 
+      expect(fake.detailPosts()).toHaveLength(2);
       expect(result.get('content_text:1')).toMatchObject({ currentPageUsage: false, canDelete: false });
       expect(result.get('content_text:2')).toMatchObject({ currentPageUsage: true, canDelete: true });
+      expect(result.get('content_image:3')).toMatchObject({ totalCount: 0, canDelete: true });
     });
   });
 

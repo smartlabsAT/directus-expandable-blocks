@@ -7,6 +7,7 @@ vi.mock('@/utils/logger-wrapper', () => ({
 }));
 
 import { createApiClient } from '@/services/api-client';
+import { USAGE_RETRY_DEFAULT_DELAY_MS } from '@/services/usage-service';
 import { logError } from '@/utils/logger-wrapper';
 
 const COLLECTION = 'content_block';
@@ -141,17 +142,25 @@ describe('DirectusApiClient', () => {
       expect(usage).toMatchObject({ total_count: 1, locations: usageLocations });
     });
 
-    // A failed /detail call silently falls back to the native endpoint, whose items carry
-    // no usage fields. That must be "unknown", never "used nowhere".
-    it('returns null instead of zero usage when the detail call fell back to the native API', async () => {
-      const api = createApi(baseRoutes(), {
-        [`/expandable-blocks-api/${COLLECTION}/detail`]: () => { throw httpError(429); }
-      });
-      const client = createApiClient(api as any);
+    // A rate-limited /detail call is retried once and then reported as "unknown" (null) -
+    // never as "used nowhere", and without a native fallback request.
+    it('returns null instead of zero usage when the detail endpoint stays rate-limited', async () => {
+      vi.useFakeTimers();
+      try {
+        const api = createApi(baseRoutes(), {
+          [`/expandable-blocks-api/${COLLECTION}/detail`]: () => { throw httpError(429); }
+        });
+        const client = createApiClient(api as any);
 
-      const usage = await client.getItemUsage(COLLECTION, 1);
+        const pending = client.getItemUsage(COLLECTION, 1);
+        await vi.advanceTimersByTimeAsync(USAGE_RETRY_DEFAULT_DELAY_MS);
 
-      expect(usage).toBeNull();
+        expect(await pending).toBeNull();
+        expect(api.post).toHaveBeenCalledTimes(2);
+        expect(api.get).not.toHaveBeenCalledWith(`/items/${COLLECTION}`, expect.anything());
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

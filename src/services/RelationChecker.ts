@@ -1,7 +1,12 @@
-import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
-import { createApiClient } from './api-client';
-import type { IDirectusApiClient } from './api-client.types';
-import type { ItemUsageEntry, UsageLocation } from './usage-service';
+import { logDebug, logError } from '../utils/logger-wrapper';
+import {
+  getUsageService,
+  usageKey,
+  type ItemUsageEntry,
+  type UsageFailureReason,
+  type UsageLocation
+} from './usage-service';
+import type { DirectusApiInstance } from './api-client.types';
 
 export interface ItemUsageLocation {
   collection: string;
@@ -130,11 +135,17 @@ interface DirectusAPI {
   delete: (url: string) => Promise<any>;
 }
 
+/** How a usage-service failure is explained to the user (see UsageUncheckedReason). */
+const UNCHECKED_REASON_BY_FAILURE: Record<UsageFailureReason, UsageUncheckedReason> = {
+  unavailable: 'usage-api-unavailable',
+  'rate-limited': 'check-failed',
+  error: 'check-failed',
+  missing: 'no-permission'
+};
+
 export class RelationChecker {
   private api: DirectusAPI;
-  private apiClient: IDirectusApiClient;
   private currentPage: UsageLocationRef | null;
-  private isRelationCheckingAvailable: boolean = false;
 
   /**
    * @param currentPageId - Primary key of the item being edited
@@ -143,256 +154,65 @@ export class RelationChecker {
    */
   constructor(api: DirectusAPI, currentPageId?: string | number | null, currentPageCollection?: string | null) {
     this.api = api;
-    this.apiClient = createApiClient(api as any);
     this.currentPage = currentPageId ? { id: currentPageId, collection: currentPageCollection ?? null } : null;
-    
-    // Check if relation checking is available on initialization
-    this.checkFeatureAvailability();
-  }
-  
-  /**
-   * Check if relation checking features are available
-   */
-  private async checkFeatureAvailability(): Promise<void> {
-    try {
-      this.isRelationCheckingAvailable = await this.apiClient.isFeatureAvailable('relationChecking');
-      if (!this.isRelationCheckingAvailable) {
-        logWarn('Relation checking not available - running in degraded mode');
-      }
-    } catch (error) {
-      logError('Failed to check feature availability', error);
-      this.isRelationCheckingAvailable = false;
-    }
   }
 
   /**
-   * Check where an item is being used across the system
+   * Check where an item is being used across the system.
+   * Always asks the API (no cache): a deletion must not rely on stale usage.
    */
   async checkItemUsage(collection: string, itemId: string | number): Promise<ItemUsageInfo> {
-    try {
-      // First try to use the custom API if available
-      const hasCustomApi = await this.apiClient.isFeatureAvailable('usageTracking');
-      
-      if (hasCustomApi) {
-        logDebug('Using custom API for usage checking', { collection, itemId });
-        
-        // Try to get usage info from custom API
-        const usageInfo = await this.apiClient.getItemUsage(collection, itemId);
-        logDebug('Raw usage info from API', usageInfo || undefined);
-        
-        if (usageInfo !== null) {
-          // Process the usage info from custom API
-          const locations: ItemUsageLocation[] = [];
-          let currentPageUsage = false;
-          
-          // Process locations from the custom API response
-          // Keep ALL locations, just mark which ones are on current page
-          if (usageInfo.locations && Array.isArray(usageInfo.locations)) {
-            for (const location of usageInfo.locations) {
-              // Check if this is the current page (same collection and id)
-              if (isSameUsageLocation(location, this.currentPage)) {
-                currentPageUsage = true;
-              }
-              
-              // Add ALL locations to the list (including current page)
-              locations.push({
-                collection: location.collection,
-                id: location.id,
-                field: location.field || 'unknown',
-                title: location.title || `${location.collection} #${location.id}`,
-                status: location.status,
-                junction_id: location.junction_id  // Include junction_id for uniqueness
-              });
-            }
-          }
-          
-          // Get total count from API or calculate from locations
-          const totalCount = usageInfo.total_count || locations.length;
-          
-          // Count external locations (not on current page)
-          const externalCount = partitionUsageLocations(locations, this.currentPage).external.length;
-          
-          return {
-            totalCount,
-            currentPageUsage,
-            locations,
-            canDelete: externalCount === 0 // Can delete if no external usage
-          };
-        }
-      }
-      
-      // Fallback: If custom API is not available or failed, try native approach
-      logDebug('Custom API not available, using native API fallback', { collection, itemId });
-      
-      // Without the usage API there is nothing that could verify the usage. Use the awaited
-      // availability result - the constructor's own check may not have finished yet.
-      if (!hasCustomApi) {
-        logDebug('Relation checking not available, returning with warning flag', { collection, itemId });
-        return createUncheckedUsageInfo('usage-api-unavailable');
-      }
-
-      // Try to use native API, but it won't have usage_locations or usage_summary
-      // These are custom fields only available through the expandable-blocks-api
-      const items = await this.apiClient.loadItemsWithRelations(
-        collection,
-        [itemId],
-        ['*.*'] // Load with one level of relations to check usage
-      );
-
-      const itemData = items?.[0];
-      
-      if (!itemData || itemData._no_permission) {
-        logWarn('No data or permission for item', { collection, itemId });
-        return createUncheckedUsageInfo('no-permission');
-      }
-
-      const locations: ItemUsageLocation[] = [];
-      let currentPageUsage = false;
-
-      // Process usage locations if available (only with custom API)
-      if (itemData.usage_locations && Array.isArray(itemData.usage_locations)) {
-        // Use a Set to track unique locations
-        const uniqueLocationKeys = new Set<string>();
-        
-        for (const location of itemData.usage_locations) {
-          // Create unique key for this location
-          const locationKey = `${location.collection}:${location.id}:${location.field || 'unknown'}`;
-          
-          // Skip if we've already processed this location
-          if (uniqueLocationKeys.has(locationKey)) {
-            continue;
-          }
-          uniqueLocationKeys.add(locationKey);
-          
-          // Check if this is the current page (same collection and id)
-          if (isSameUsageLocation(location, this.currentPage)) {
-            currentPageUsage = true;
-          }
-          
-          // Add ALL locations (including current page)
-          const locationInfo: ItemUsageLocation = {
-            collection: location.collection,
-            id: location.id,
-            field: location.field || 'unknown',
-            title: location.title || `${location.collection} #${location.id}`,
-            status: location.status,
-            junction_id: location.junction_id  // Include junction_id if available
-          };
-
-          locations.push(locationInfo);
-        }
-      }
-
-      // Check if we have usage data (only available with custom API)
-      const hasUsageData = itemData.usage_summary || itemData.usage_locations;
-      
-      if (!hasUsageData) {
-        // Native API doesn't provide usage data, return with warning
-        logDebug('No usage data available (native API), returning with warning flag', { collection, itemId });
-        logDebug('Item data received:', { 
-          hasUsageSummary: !!itemData.usage_summary,
-          hasUsageLocations: !!itemData.usage_locations,
-          keys: Object.keys(itemData)
-        });
-        return createUncheckedUsageInfo('check-failed');
-      }
-
-      const totalCount = itemData.usage_summary?.total_count || 0;
-
-      return {
-        totalCount,
-        currentPageUsage,
-        locations,
-        canDelete: totalCount === 0 || (totalCount === 1 && currentPageUsage)
-      };
-
-    } catch (error) {
-      logError('Failed to check item usage', error, { collection, itemId });
-      
-      // In case of error, be permissive to not block users but flag as unchecked
-      return createUncheckedUsageInfo('check-failed');
-    }
+    const results = await this.checkMultipleItemsUsage([{ collection, id: itemId }]);
+    return results.get(usageKey({ collection, id: itemId })) || createUncheckedUsageInfo('check-failed');
   }
 
   /**
-   * Check multiple items at once
+   * Check multiple items at once - one request per collection through the shared usage
+   * service (fresh, de-duplicated, HTTP 429 retried once, never a native fallback).
    */
   async checkMultipleItemsUsage(items: Array<{ collection: string; id: string | number }>): Promise<Map<string, ItemUsageInfo>> {
     const results = new Map<string, ItemUsageInfo>();
 
-    // If relation checking is not available, return with warning flag for all items
-    if (!this.isRelationCheckingAvailable) {
-      logDebug('Relation checking not available, returning with warning flag for all items');
-      for (const item of items) {
-        const key = `${item.collection}:${item.id}`;
-        results.set(key, createUncheckedUsageInfo('usage-api-unavailable'));
-      }
-      return results;
-    }
-
     try {
-      // Group items by collection for efficiency
-      const itemsByCollection = new Map<string, (string | number)[]>();
-      
-      for (const item of items) {
-        if (!itemsByCollection.has(item.collection)) {
-          itemsByCollection.set(item.collection, []);
-        }
-        itemsByCollection.get(item.collection)!.push(item.id);
-      }
-
-      // Check each collection
-      for (const [collection, ids] of itemsByCollection) {
-        try {
-          // Use native API client to get items data with relations
-          const itemsData = await this.apiClient.loadItemsWithRelations(
-            collection,
-            ids,
-            ['*.*']
-          ) || [];
-          
-          for (const itemData of itemsData) {
-            if (!itemData || itemData._no_permission) continue;
-
-            const locations: ItemUsageLocation[] = [];
-            let currentPageUsage = false;
-
-            if (itemData.usage_locations && Array.isArray(itemData.usage_locations)) {
-              for (const location of itemData.usage_locations) {
-                if (isSameUsageLocation(location, this.currentPage)) {
-                  currentPageUsage = true;
-                }
-                
-                locations.push({
-                  collection: location.collection,
-                  id: location.id,
-                  field: location.field || 'unknown',
-                  title: location.title || `${location.collection} #${location.id}`,
-                  status: location.status
-                });
-              }
-            }
-
-            const totalCount = itemData.usage_summary?.total_count || 0;
-            const key = `${collection}:${itemData.id}`;
-
-            results.set(key, {
-              totalCount,
-              currentPageUsage,
-              locations,
-              canDelete: totalCount === 0 || (totalCount === 1 && currentPageUsage)
-            });
-          }
-        } catch (error) {
-          logError(`Failed to check usage for collection ${collection}`, error);
-        }
-      }
-
+      const entries = await getUsageService(this.api as unknown as DirectusApiInstance)
+        .fetchUsage(items, { force: true });
+      entries.forEach((entry, key) => results.set(key, this.toUsageInfo(entry)));
     } catch (error) {
-      logError('Failed to check multiple items usage', error);
+      logError('Failed to check item usage', error, { itemCount: items.length });
     }
 
+    for (const item of items) {
+      const key = usageKey(item);
+      if (!results.has(key)) {
+        results.set(key, createUncheckedUsageInfo('check-failed'));
+      }
+    }
     return results;
+  }
+
+  private toUsageInfo(entry: ItemUsageEntry): ItemUsageInfo {
+    if (entry.status !== 'verified') {
+      logDebug('Item usage could not be verified', { reason: entry.reason });
+      return createUncheckedUsageInfo(UNCHECKED_REASON_BY_FAILURE[entry.reason]);
+    }
+
+    // Keep ALL locations (including the current page); junction_id keeps them unique
+    const locations: ItemUsageLocation[] = entry.locations.map((location) => ({
+      collection: location.collection,
+      id: location.id,
+      field: location.field || 'unknown',
+      title: location.title || `${location.collection} #${location.id}`,
+      status: location.status,
+      junction_id: location.junction_id
+    }));
+    const { current, external } = partitionUsageLocations(locations, this.currentPage);
+
+    return {
+      totalCount: entry.summary.total_count || locations.length,
+      currentPageUsage: current.length > 0,
+      locations,
+      canDelete: external.length === 0 // Can delete if no external usage
+    };
   }
 
   /**

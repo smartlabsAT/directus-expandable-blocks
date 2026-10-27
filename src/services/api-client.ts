@@ -7,6 +7,7 @@
 
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { createApiAvailabilityChecker } from './api-availability-checker';
+import { getUsageService, usageKey } from './usage-service';
 import type { ApiAvailabilityChecker, FeatureSet } from './api-availability-checker';
 import type {
   IDirectusApiClient,
@@ -375,44 +376,31 @@ export class DirectusApiClient implements IDirectusApiClient {
   }
 
   /**
-   * Get usage information for an item (requires external API)
+   * Get usage information for an item (requires external API).
+   * Returns null when usage cannot be verified (API missing, rate-limited or
+   * failing) - never a fake "not used" result.
    */
   async getItemUsage(
     collection: string,
     id: string | number
   ): Promise<ItemUsageResult | null> {
-    try {
-      // This feature requires the external API
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
-      
-      if (!hasCustomApi) {
-        return null;
-      }
-      
-      // Usage data now comes from the /detail endpoint via loadItemsWithRelations
-      const items = await this.loadItemsWithRelations(collection, [id]);
-      const item = items?.[0];
-      
-      // The /detail endpoint always adds usage_locations and usage_summary. Items without
-      // both come from the silent native fallback (detail request failed) and carry no usage
-      // information - report "unknown" (null) instead of "used nowhere".
-      if (item && (item.usage_locations !== undefined || item.usage_summary !== undefined)) {
-        return {
-          locations: item.usage_locations || [],
-          total_count: item.usage_summary?.total_count || 0,
-          can_delete: item.usage_summary?.can_delete !== false, // Default to true if not explicitly false
-          usage_locations: item.usage_locations || [],
-          usage_summary: item.usage_summary || {}
-        };
-      }
-      
-      return null;
-      
-    } catch {
-      // This is expected when the API is not available
-      logDebug('Item usage check failed (API may not be available)', { collection, id });
+    const entries = await getUsageService(this.api).fetchUsage([{ collection, id }], { force: true });
+    const entry = entries.get(usageKey({ collection, id }));
+
+    if (!entry || entry.status !== 'verified') {
+      logDebug('Item usage could not be verified', { collection, id, reason: entry?.status === 'unverified' ? entry.reason : undefined });
       return null;
     }
+
+    // Copies: the entry is shared with the session cache
+    const locations = entry.locations.map((location) => ({ ...location }));
+    return {
+      locations,
+      total_count: entry.summary.total_count || 0,
+      can_delete: entry.summary.can_delete !== false, // Default to true if not explicitly false
+      usage_locations: locations.map((location) => ({ ...location })),
+      usage_summary: { ...entry.summary }
+    };
   }
 
   /**
