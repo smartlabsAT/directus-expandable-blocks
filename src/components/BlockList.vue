@@ -17,7 +17,7 @@
           :fields="getFieldsForItem(item)"
           :disabled="disabled"
           :compact-mode="compactMode"
-          :can-read="canReadItem(item)"
+          :can-read="hasAccess(item)"
           :can-update="canUpdateItem(item)"
           :is-deleted="isDeletedItem(item)"
           :usage-data="getBlockUsageData(item)"
@@ -30,7 +30,7 @@
               :disabled="disabled"
               :collection-icon="getCollectionIcon(item)"
               :is-new="isNewItem(item)"
-              :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
+              :is-dirty="(hasAccess(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
               :is-deleted="isDeletedItem(item)"
               :title="getItemTitle(item)"
               :collection-name="getCollectionName(item)"
@@ -41,29 +41,31 @@
               :usage-count="getBlockUsageData(item)?.usageCount || 0"
               :usage-data="getBlockUsageData(item)"
               :has-any-usage-indicator="hasAnyUsageIndicator"
-              :can-read="canReadItem(item)"
+              :can-read="hasAccess(item)"
               @toggle-expand="$emit('toggle-expand', getItemId(item))"
             >
               <template #status>
                 <block-status
-                  v-if="hasStatusField(item) || canReadItem(item) === false"
-                  :has-status="hasStatusField(item) && canReadItem(item) !== false"
+                  v-if="hasStatusField(item) || !hasAccess(item)"
+                  :has-status="hasStatusField(item) && hasAccess(item)"
                   :compact-mode="compactMode"
-                  :current-status="canReadItem(item) === false ? 'unknown' : getItemStatus(item)"
-                  :status-label="canReadItem(item) === false ? '—' : getStatusLabel(getItemStatus(item))"
+                  :current-status="hasAccess(item) ? getItemStatus(item) : 'unknown'"
+                  :status-label="hasAccess(item) ? getStatusLabel(getItemStatus(item)) : '—'"
                   :statuses="availableStatuses"
-                  :allow-change="allowStatusChange && canUpdateItem(item)"
+                  :allow-change="allowStatusChange && !disabled && hasAccess(item) && canUpdateItem(item)"
                   @update-status="$emit('update-status', item, index, $event)"
                 />
               </template>
 
               <template #actions>
                 <block-actions
-                  :allow-duplicate="allowDuplicate && canUpdateItem(item)"
-                  :allow-delete="allowDelete && canDeleteItem(item)"
-                  :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
+                  :allow-duplicate="allowDuplicate && hasAccess(item) && canUpdateItem(item)"
+                  :allow-delete="allowDelete && hasAccess(item) && canDeleteItem(item)"
+                  :is-dirty="(hasAccess(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
                   :is-deleted="isDeletedItem(item)"
                   :is-new="isNewItem(item)"
+                  :restricted="!hasAccess(item)"
+                  :disabled="disabled"
                   @duplicate="$emit('duplicate', item, index)"
                   @discard-changes="$emit('discard-changes', item, index)"
                   @unlink="$emit('unlink', item, index)"
@@ -161,6 +163,13 @@ const canReadItem = (item: JunctionRecord) => props.expandableBlocks.canReadItem
 const canUpdateItem = (item: JunctionRecord) => props.expandableBlocks.canUpdateItem(item);
 const canDeleteItem = (item: JunctionRecord) => props.expandableBlocks.canDeleteItem(item);
 const isDeletedItem = (item: JunctionRecord) => props.expandableBlocks.isDeletedItem(item);
+const isRestrictedItem = (item: JunctionRecord) => props.expandableBlocks.isRestrictedItem(item);
+
+/**
+ * Whether the user may see the block's item: blocks of unreadable collections and blocks whose
+ * item is hidden by a filtered read permission (or an inactive collection) render as "No access"
+ */
+const hasAccess = (item: JunctionRecord) => canReadItem(item) !== false && !isRestrictedItem(item);
 
 // Check if any block has usage indicators
 const hasAnyUsageIndicator = computed(() => {

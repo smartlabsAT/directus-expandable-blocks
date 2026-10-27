@@ -31,12 +31,12 @@ const mockComponents = {
   },
   'block-status': {
     template: '<div class="block-status"></div>',
-    props: ['hasStatus', 'compactMode', 'currentStatus', 'statusLabel', 'statuses', 'allowStatusChange'],
+    props: ['hasStatus', 'compactMode', 'currentStatus', 'statusLabel', 'statuses', 'allowChange'],
     emits: ['update-status']
   },
   'block-actions': {
     template: '<div class="block-actions"></div>',
-    props: ['allowDuplicate', 'allowDelete', 'isDirty', 'canUnlink', 'canUpdate'],
+    props: ['allowDuplicate', 'allowDelete', 'isDirty', 'isDeleted', 'isNew', 'restricted', 'disabled'],
     emits: ['duplicate', 'discard-changes', 'delete', 'unlink']
   },
   'nested-blocks': {
@@ -56,6 +56,7 @@ const mockExpandableBlocks = {
   isNewItem: vi.fn((item) => !item.item?.id),
   isBlockDirty: vi.fn(() => false),
   isDeletedItem: vi.fn((item) => item && item.item === null),
+  isRestrictedItem: vi.fn(() => false),
   getItemTitle: vi.fn((item) => item.item?.title || 'Untitled'),
   getCollectionName: vi.fn((item) => {
     const groups = [
@@ -285,6 +286,41 @@ describe('BlockList.vue', () => {
       await blockItem.vm.$emit('update-item', updateData);
       expect(wrapper.emitted('update-item')).toBeTruthy();
       expect(wrapper.emitted('update-item')[0]).toEqual([0, updateData]);
+    });
+  });
+
+  describe('Restricted rows and disabled state', () => {
+    const hiddenRow = { id: '17', collection: 'headline', item: null };
+
+    it('renders a row hidden by read permissions like a row without read access', () => {
+      const wrapper = createWrapper({
+        modelValue: [hiddenRow],
+        expandableBlocks: {
+          ...mockExpandableBlocks,
+          hasStatusField: vi.fn(() => true),
+          isDeletedItem: vi.fn(() => false),
+          isRestrictedItem: vi.fn(() => true)
+        }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-item' }).props('canRead')).toBe(false);
+      expect(wrapper.findComponent({ name: 'block-header' }).props('canRead')).toBe(false);
+      expect(wrapper.findComponent({ name: 'block-status' }).props('allowChange')).toBe(false);
+      const actions = wrapper.findComponent({ name: 'block-actions' });
+      expect(actions.props('restricted')).toBe(true);
+      expect(actions.props('allowDuplicate')).toBe(false);
+      expect(actions.props('allowDelete')).toBe(false);
+    });
+
+    it('disables the block actions and status changes while the list is disabled', () => {
+      const wrapper = createWrapper({
+        modelValue: [{ id: '1', collection: 'content_text', item: { id: 1, title: 'Block 1' } }],
+        disabled: true,
+        expandableBlocks: { ...mockExpandableBlocks, hasStatusField: vi.fn(() => true) }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-actions' }).props('disabled')).toBe(true);
+      expect(wrapper.findComponent({ name: 'block-status' }).props('allowChange')).toBe(false);
     });
   });
 

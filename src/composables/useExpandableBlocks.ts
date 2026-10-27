@@ -5,6 +5,7 @@ import type { M2ARelationConfig } from '../utils/m2a-relation';
 import { deepEqual, getLinkedItemRef } from '../utils/helpers';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
+import { createRowAccess } from '../utils/collection-access';
 import { getUsageService, usageKey, type ItemRef } from '../services/usage-service';
 import { toBlockUsageInfo, type BlockUsageInfo } from '../services/RelationChecker';
 import { useBlockState, type M2AFieldValue } from './useBlockState';
@@ -21,7 +22,8 @@ import type {
   DirectusFieldsStore,
   DirectusRelationsStore,
   DirectusCollectionsStore,
-  DirectusNotificationsStore
+  DirectusNotificationsStore,
+  DirectusUserStore
 } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
@@ -42,12 +44,16 @@ export function useExpandableBlocks(
   // API and stores
   const api = useApi();
   const stores = useStores();
-  const { useFieldsStore, useRelationsStore, useCollectionsStore, useNotificationsStore, usePermissionsStore } = stores;
+  const { useFieldsStore, useRelationsStore, useCollectionsStore, useNotificationsStore, usePermissionsStore, useUserStore } = stores;
   const fieldsStore = useFieldsStore() as DirectusFieldsStore;
   const relationsStore = useRelationsStore() as DirectusRelationsStore;
   const collectionsStore = useCollectionsStore() as DirectusCollectionsStore;
   const notificationsStore = useNotificationsStore() as DirectusNotificationsStore;
   const permissionsStore = usePermissionsStore ? usePermissionsStore() : null;
+  const userStore = useUserStore ? (useUserStore() as DirectusUserStore) : null;
+
+  // Deleted vs. hidden related items (filtered read, no read, inactive collection)
+  const rowAccess = createRowAccess({ permissionsStore, userStore, collectionsStore });
 
   // Initialize M2A Helper and the shared (session-wide) usage service
   const m2aHelper = new M2AHelper(api, stores);
@@ -131,7 +137,6 @@ export function useExpandableBlocks(
     loading,
     isReloading,
     baseline,
-    deletedItemsCount,
     isBlockDirty,
     discardBlock,
     getBaselineRow,
@@ -169,8 +174,7 @@ export function useExpandableBlocks(
       expandedItems,
       loading,
       isReloading,
-      baseline,
-      deletedItemsCount
+      baseline
     },
     stateFns: {
       getItemId,
@@ -221,7 +225,8 @@ export function useExpandableBlocks(
       canReadItem,
       canDeleteItem,
       canReadCollection,
-      canUpdateCollection
+      canUpdateCollection,
+      ...rowAccess
     }
   };
 
@@ -239,6 +244,9 @@ export function useExpandableBlocks(
     }
   });
   const uiHelpers = useUIHelpers(ctx);
+
+  /** References to items that no longer exist (rows the user merely cannot see are not counted) */
+  const deletedItemsCount = computed(() => items.value.filter((item) => rowAccess.isDeletedItem(item)).length);
   const permissions = usePermissionChecks(computed(() => mergedOptions.value));
   
   // Computed collections filtered by permissions

@@ -1,4 +1,4 @@
-import { ref, shallowRef, computed, type Ref } from 'vue';
+import { ref, shallowRef, type Ref } from 'vue';
 import { logger } from '../utils/logger-wrapper';
 import { deepClone, deepEqual } from '../utils/helpers';
 import { isTemporaryId } from '../utils/validation';
@@ -47,10 +47,6 @@ export function useBlockState(options: BlockStateOptions) {
   const linkBaselines = shallowRef<Map<string, ItemRecord>>(new Map());
   const passthrough = shallowRef<M2AChanges>(createEmptyChanges());
   const lastSeenValue = shallowRef<unknown>(undefined);
-
-  // Rows whose related item is null (missing or not readable)
-  const deletedItems = computed(() => items.value.filter((item) => item && item.item === null));
-  const deletedItemsCount = computed(() => deletedItems.value.length);
 
   function getItemId(item: JunctionRecord): string {
     return String(item.id);
@@ -185,8 +181,6 @@ export function useBlockState(options: BlockStateOptions) {
     baseline,
     linkBaselines,
     passthrough,
-    deletedItems,
-    deletedItemsCount,
 
     // Functions
     getItemId,

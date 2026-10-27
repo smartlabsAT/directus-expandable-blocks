@@ -15,12 +15,13 @@
     >
       <div class="deleted-items-content">
         <span>
-          {{ deletedItemsCount }} {{ deletedItemsCount === 1 ? 'reference' : 'references' }} to deleted items found.
-          These items no longer exist but are still linked to this record.
+          {{ deletedItemsCount }} {{ deletedItemsCount === 1 ? 'reference' : 'references' }} to deleted items.
+          Remove them from this list (applied when you save).
         </span>
         <v-button
           small
           kind="danger"
+          :disabled="disabled || isReloading"
           @click="removeAllDeletedItems"
         >
           Remove All Deleted References

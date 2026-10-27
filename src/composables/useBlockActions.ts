@@ -218,48 +218,26 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   }
 
   /**
-   * Remove all deleted items (items with null data)
+   * Remove the references to deleted items from the list. Staged like every other change: Directus
+   * removes the junction rows (or clears their parent key, per the relation) when the item is saved.
+   * Rows whose item the user merely cannot see are kept - other users still see those blocks.
    */
-  async function removeAllDeletedItems(): Promise<void> {
-    const deletedItems = items.value.filter(item => item && item.item === null);
-    
-    if (deletedItems.length === 0) return;
-    
-    logAction('Removing all deleted items', { count: deletedItems.length });
-    
-    try {
-      const junctionCollection = getJunctionCollection();
-      
-      // Delete all junction records for deleted items
-      const deletePromises = deletedItems.map(async (item) => {
-        if (item.id && !isNewItem(item)) {
-          try {
-            await apiClient.deleteItem(junctionCollection, item.id);
-            logDebug(`Removed deleted item junction: ${item.id}`);
-          } catch (error) {
-            logWarn(`Failed to remove deleted item junction: ${item.id}`, { error });
-          }
-        }
-      });
-      
-      await Promise.all(deletePromises);
-      
-      // Remove from state
-      const deletedIds = deletedItems.map(item => getItemId(item));
-      expandedItems.value = expandedItems.value.filter(id => !deletedIds.includes(id));
-      
-      items.value = items.value.filter(item => !(item && item.item === null));
-      
-      // Emit changes
-      emitCurrentState('removeAllDeletedItems');
-      
-      logAction('Successfully removed all deleted items');
-      
-      // Show success notification
-      notifySuccess('Deleted References Removed', `${deletedItems.length} deleted ${deletedItems.length === 1 ? 'reference' : 'references'} removed successfully.`);
-    } catch (error) {
-      logError('Failed to remove deleted items', error);
-    }
+  function removeAllDeletedItems(): void {
+    if (props.disabled) return;
+
+    const isDeleted = (item: JunctionRecord) => ctx.permissions?.isDeletedItem(item) ?? item?.item === null;
+    const removedIds = items.value.filter(isDeleted).map(getItemId);
+    if (removedIds.length === 0) return;
+
+    expandedItems.value = expandedItems.value.filter((id) => !removedIds.includes(id));
+    items.value = items.value.filter((item) => !isDeleted(item));
+    emitCurrentState('removeDeletedReferences');
+
+    logAction('Staged removal of deleted references', { count: removedIds.length });
+    notifyInfo(
+      'References removed',
+      `${removedIds.length} deleted ${removedIds.length === 1 ? 'reference' : 'references'} will be removed when you save.`
+    );
   }
 
   /**

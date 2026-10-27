@@ -1,0 +1,70 @@
+/**
+ * What the current user can see of the block collections. Mirrors the Directus app: the
+ * permissions store holds the user's access per collection and action ('none' | 'partial' |
+ * 'full'), admins bypass it, and a collection whose status is not 'active' (Directus 12
+ * licensing) cannot be queried at all.
+ */
+import type { JunctionRecord } from '../types';
+
+/** Collection status Directus treats as usable; any other status is inactive (Directus 12 licensing) */
+const ACTIVE_COLLECTION_STATUS = 'active';
+
+/** Read access that covers every item of a collection (no item filter) */
+const FULL_ACCESS = 'full';
+
+export interface CollectionStatusLike {
+  meta?: { status?: string | null } | null;
+}
+
+/**
+ * Mirrors Directus' isCollectionInactive: a collection without a status, or with 'active', can be
+ * queried; naming an inactive collection in a query makes the API reject the whole request.
+ */
+export function isCollectionActive(collectionInfo: CollectionStatusLike | null | undefined): boolean {
+  const status = collectionInfo?.meta?.status;
+  return status === undefined || status === null || status === ACTIVE_COLLECTION_STATUS;
+}
+
+export interface RowAccessStores {
+  permissionsStore: {
+    getPermission?: (collection: string, action: 'read') => { access?: string | null } | null | undefined;
+  } | null;
+  userStore: { isAdmin?: boolean } | null;
+  collectionsStore: { getCollection: (collection: string) => CollectionStatusLike | null | undefined };
+}
+
+export interface RowAccess {
+  /** The user reads every item of the collection (admin, or read access without an item filter) */
+  hasUnrestrictedRead: (collection: string) => boolean;
+  /** The row references an item that no longer exists */
+  isDeletedItem: (row: JunctionRecord) => boolean;
+  /** The row references an item this user cannot see (it may well exist) */
+  isRestrictedItem: (row: JunctionRecord) => boolean;
+}
+
+/**
+ * The API returns a related item as null both when it was deleted and when the user may not see
+ * it: a filtered (partial) read permission, no read permission, or an inactive collection that is
+ * therefore never expanded. Only with unrestricted read on an active collection does null mean
+ * "deleted" - everything else must be left alone, since other users still see those blocks.
+ */
+export function createRowAccess(stores: RowAccessStores): RowAccess {
+  function hasUnrestrictedRead(collection: string): boolean {
+    if (stores.userStore?.isAdmin === true) return true;
+    // Without a permissions store (tests, embedded use) access is unrestricted, like every other
+    // permission check of this extension
+    if (!stores.permissionsStore) return true;
+    return stores.permissionsStore.getPermission?.(collection, 'read')?.access === FULL_ACCESS;
+  }
+
+  function isDeletedItem(row: JunctionRecord): boolean {
+    if (!row || row.item !== null) return false;
+    return hasUnrestrictedRead(row.collection) && isCollectionActive(stores.collectionsStore.getCollection(row.collection));
+  }
+
+  function isRestrictedItem(row: JunctionRecord): boolean {
+    return !!row && row.item === null && !isDeletedItem(row);
+  }
+
+  return { hasUnrestrictedRead, isDeletedItem, isRestrictedItem };
+}

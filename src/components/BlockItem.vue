@@ -34,7 +34,7 @@
             icon="block"
             class="no-permission-notice"
           >
-            No permission: You don't have access to view this collection
+            No access: You don't have permission to view this item
           </v-notice>
 
           <template v-else>

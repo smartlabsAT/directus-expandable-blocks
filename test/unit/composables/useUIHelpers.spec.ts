@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ref } from 'vue';
 import { useUIHelpers } from '@/composables/useUIHelpers';
+import { createRowAccess } from '@/utils/collection-access';
 import type { ExpandableBlocksContext } from '@/types/composable-context';
 
 // Mock logger
@@ -430,6 +431,66 @@ describe('useUIHelpers', () => {
       expect(helpers.formatFieldName('another_field_name')).toBe('Another Field Name');
       expect(helpers.formatFieldName('simple')).toBe('Simple');
       expect(helpers.formatFieldName('UPPERCASE')).toBe('UPPERCASE');
+    });
+  });
+
+  describe('Deleted vs. restricted rows', () => {
+    /** UI helpers for a user with the given read access per collection (Directus permissions store shape) */
+    function createUIHelpers({ readAccess, isAdmin, inactive = [] }: {
+      readAccess: Record<string, 'none' | 'partial' | 'full'>;
+      isAdmin: boolean;
+      inactive?: string[];
+    }) {
+      const collectionsStore = {
+        getCollection: (collection: string) => ({ collection, meta: { status: inactive.includes(collection) ? 'inactive' : 'active' } })
+      };
+      const access = createRowAccess({
+        permissionsStore: { getPermission: (collection: string) => ({ access: readAccess[collection] ?? 'none' }) },
+        userStore: { isAdmin },
+        collectionsStore
+      });
+      return useUIHelpers({
+        ...ctx,
+        deps: { ...ctx.deps, stores: { ...ctx.deps.stores, collectionsStore } },
+        permissions: { ...ctx.permissions, ...access }
+      } as unknown as ExpandableBlocksContext);
+    }
+
+    it('treats a null item as restricted when the user has filtered read access', () => {
+      const helpers = createUIHelpers({ readAccess: { headline: 'partial' }, isAdmin: false });
+      const row = { id: 17, collection: 'headline', item: null };
+      expect(helpers.isDeletedItem(row)).toBe(false);
+      expect(helpers.isRestrictedItem(row)).toBe(true);
+    });
+
+    it('treats a null item as deleted for full read access', () => {
+      const helpers = createUIHelpers({ readAccess: { headline: 'full' }, isAdmin: false });
+      expect(helpers.isDeletedItem({ id: 17, collection: 'headline', item: null })).toBe(true);
+    });
+
+    it('treats a null item as deleted for admins, who have no permission rows', () => {
+      const helpers = createUIHelpers({ readAccess: {}, isAdmin: true });
+      expect(helpers.isDeletedItem({ id: 17, collection: 'headline', item: null })).toBe(true);
+    });
+
+    it('treats a null item as restricted without read permission', () => {
+      const helpers = createUIHelpers({ readAccess: {}, isAdmin: false });
+      const row = { id: 17, collection: 'headline', item: null };
+      expect(helpers.isDeletedItem(row)).toBe(false);
+      expect(helpers.isRestrictedItem(row)).toBe(true);
+    });
+
+    it('never treats rows of an inactive collection as deleted, even for admins (12.x license)', () => {
+      const helpers = createUIHelpers({ readAccess: {}, isAdmin: true, inactive: ['headline'] });
+      expect(helpers.isDeletedItem({ id: 17, collection: 'headline', item: null })).toBe(false);
+      expect(helpers.isRestrictedItem({ id: 17, collection: 'headline', item: null })).toBe(true);
+    });
+
+    it('never flags rows whose item was loaded', () => {
+      const helpers = createUIHelpers({ readAccess: { headline: 'partial' }, isAdmin: false });
+      const row = { id: 18, collection: 'headline', item: { id: 5, title: 'Visible' } };
+      expect(helpers.isDeletedItem(row)).toBe(false);
+      expect(helpers.isRestrictedItem(row)).toBe(false);
     });
   });
 });

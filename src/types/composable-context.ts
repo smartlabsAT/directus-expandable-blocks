@@ -24,7 +24,6 @@ export interface BlockStateContext {
   isReloading: Ref<boolean>;
   /** Junction rows as last loaded from the API (never mutated) */
   baseline: Ref<Map<string, BaselineRow>>;
-  deletedItemsCount: ComputedRef<number>;
 }
 
 /**
@@ -101,6 +100,12 @@ export interface PermissionFunctions {
   canDeleteItem: (item: JunctionRecord) => boolean;
   canReadCollection: (collection: string) => boolean;
   canUpdateCollection: (collection: string) => boolean;
+  /** The user reads every item of the collection (admin, or read access without an item filter) */
+  hasUnrestrictedRead: (collection: string) => boolean;
+  /** The row references an item that no longer exists */
+  isDeletedItem: (item: JunctionRecord) => boolean;
+  /** The row references an item this user cannot see (it may well exist) */
+  isRestrictedItem: (item: JunctionRecord) => boolean;
 }
 
 /**

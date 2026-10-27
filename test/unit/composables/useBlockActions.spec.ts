@@ -302,6 +302,49 @@ describe('useBlockActions', () => {
     });
   });
 
+  describe('removeAllDeletedItems', () => {
+    it('removeAllDeletedItems stages the removal instead of calling the API', async () => {
+      ctx.state.items.value = [
+        { id: 1, collection: 'headline', item: null },
+        { id: 2, collection: 'headline', item: { id: 12 } }
+      ];
+      ctx.state.expandedItems.value = [1, 2];
+      ctx.permissions = { isDeletedItem: vi.fn((row) => ['1'].includes(String(row.id))) };
+      const actions = useBlockActions(ctx);
+
+      await actions.removeAllDeletedItems();
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual([2]);
+      expect(ctx.state.expandedItems.value).toEqual([2]);
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('removeDeletedReferences');
+    });
+
+    it('keeps rows whose item is only hidden by read permissions', async () => {
+      ctx.state.items.value = [
+        { id: 17, collection: 'headline', item: null },
+        { id: 18, collection: 'headline', item: null }
+      ];
+      ctx.permissions = { isDeletedItem: vi.fn((row) => row.id === 18) };
+      const actions = useBlockActions(ctx);
+
+      await actions.removeAllDeletedItems();
+
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual([17]);
+    });
+
+    it('emits nothing when no reference is deleted', async () => {
+      ctx.state.items.value = [{ id: 17, collection: 'headline', item: null }];
+      ctx.permissions = { isDeletedItem: vi.fn(() => false) };
+      const actions = useBlockActions(ctx);
+
+      await actions.removeAllDeletedItems();
+
+      expect(ctx.state.items.value).toHaveLength(1);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+  });
+
   describe('showDeleteDialog', () => {
     it('shows delete dialog for existing blocks', () => {
       const actions = useBlockActions(ctx);

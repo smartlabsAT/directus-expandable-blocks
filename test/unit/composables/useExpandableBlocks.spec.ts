@@ -8,14 +8,13 @@ const { blockStateMock } = vi.hoisted(() => ({
     vue: { ref: typeof import('vue').ref; computed: typeof import('vue').computed },
     overrides: Record<string, unknown> = {}
   ) => {
-    const { ref, computed } = vue;
+    const { ref } = vue;
     return {
       items: ref([]),
       expandedItems: ref([]),
       loading: ref(false),
       isReloading: ref(false),
       baseline: ref(new Map()),
-      deletedItemsCount: computed(() => 0),
       getItemId: vi.fn((item: { id: unknown }) => item.id),
       isNewItem: vi.fn((item: { id: unknown }) => typeof item.id === 'string' && item.id.startsWith('new_')),
       isBlockDirty: vi.fn(() => false),
@@ -422,6 +421,36 @@ describe('useExpandableBlocks', () => {
       
       // The implementation sets expandedItems synchronously after m2aData.initialize()
       expect(mockExpandedItems.value).toEqual([1, 2]);
+    });
+  });
+
+  describe('Deleted references', () => {
+    it('counts only rows whose item was deleted, not rows hidden by read permissions', async () => {
+      const vue = await import('vue');
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({ getFieldsForCollection: () => [] }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({ getCollection: () => ({ meta: { status: 'active' } }) }),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+        usePermissionsStore: () => ({
+          hasPermission: () => true,
+          getPermission: (collection: string) => ({ access: collection === 'headline' ? 'partial' : 'full' })
+        }),
+        useUserStore: () => ({ isAdmin: false })
+      });
+      useBlockState.mockReturnValueOnce(blockStateMock(vue, {
+        items: vue.ref([
+          { id: 1, collection: 'headline', item: null },
+          { id: 2, collection: 'text', item: null },
+          { id: 3, collection: 'text', item: { id: 3 } }
+        ])
+      }));
+
+      const composable = useExpandableBlocks(props, emit);
+
+      expect(composable.deletedItemsCount.value).toBe(1);
     });
   });
 

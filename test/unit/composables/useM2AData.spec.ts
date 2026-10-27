@@ -77,8 +77,7 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
       expandedItems: state.expandedItems,
       loading: state.loading,
       isReloading: state.isReloading,
-      baseline: state.baseline,
-      deletedItemsCount: state.deletedItemsCount
+      baseline: state.baseline
     },
     stateFns: {
       getItemId: state.getItemId,

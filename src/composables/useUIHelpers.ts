@@ -126,9 +126,14 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     return m2aFields;
   }
 
-  // Check if item is deleted
+  /** The row references an item that no longer exists (see utils/collection-access) */
   function isDeletedItem(item: JunctionRecord): boolean {
-    return item && item.item === null;
+    return ctx.permissions ? ctx.permissions.isDeletedItem(item) : !!item && item.item === null;
+  }
+
+  /** The row references an item this user cannot see; it is shown like a block without read access */
+  function isRestrictedItem(item: JunctionRecord): boolean {
+    return ctx.permissions ? ctx.permissions.isRestrictedItem(item) : false;
   }
 
   // Formatting helpers
@@ -159,6 +164,7 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     
     // Item state helpers
     isDeletedItem,
+    isRestrictedItem,
     
     // Formatting
     formatFieldName

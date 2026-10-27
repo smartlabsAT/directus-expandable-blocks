@@ -39,7 +39,7 @@
     <div class="block-main">
       <span class="block-title" :class="{ 'deleted-title': isDeleted }">
         <template v-if="canRead === false">
-          <v-icon name="block" x-small /> No permission
+          <v-icon name="block" x-small /> No access
         </template>
         <template v-else-if="isDeleted">
           Deleted Item

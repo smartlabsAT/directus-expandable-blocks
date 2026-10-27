@@ -10,6 +10,7 @@
         x-small
         icon
         secondary
+        :disabled="disabled"
         @click.stop="toggle"
       >
         <v-icon name="more_vert" />
@@ -18,7 +19,7 @@
 
     <v-list class="eb-block-actions-menu">
       <v-list-item
-        v-if="allowDuplicate && !isDeleted"
+        v-if="allowDuplicate && !isDeleted && !restricted"
         clickable
         @click="$emit('duplicate')"
       >
@@ -32,7 +33,7 @@
       </v-list-item>
 
       <v-list-item
-        v-if="!isDeleted"
+        v-if="!isDeleted && !restricted"
         clickable
         :disabled="!isDirty"
         @click="$emit('discard-changes')"
@@ -59,10 +60,10 @@
         </v-list-item-content>
       </v-list-item>
 
-      <v-divider v-if="allowDelete && !isDeleted && !isNew" />
+      <v-divider v-if="allowDelete && !isDeleted && !isNew && !restricted" />
 
       <v-list-item
-        v-if="allowDelete && !isDeleted && !isNew"
+        v-if="allowDelete && !isDeleted && !isNew && !restricted"
         clickable
         class="danger"
         @click="$emit('delete')"
@@ -86,6 +87,10 @@ interface Props {
   isDirty: boolean;
   isDeleted?: boolean;
   isNew?: boolean;
+  /** The user cannot see the block's item: only unassigning it is offered */
+  restricted?: boolean;
+  /** The list is disabled (read-only field or reloading) */
+  disabled?: boolean;
 }
 
 defineProps<Props>();

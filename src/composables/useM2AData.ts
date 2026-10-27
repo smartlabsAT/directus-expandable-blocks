@@ -6,21 +6,10 @@ import { createApiClient } from '../services/api-client';
 import { createNotificationHelpers } from '../utils/notifications';
 import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, DEFAULT_PRIMARY_KEY_FIELD, type M2ARelationConfig } from '../utils/m2a-relation';
 import { applyM2AValue, type AppliedValue, type PendingLink } from '../utils/m2a-changes';
+import { isCollectionActive } from '../utils/collection-access';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { BaselineRow, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
-
-/** Collection status Directus treats as usable; any other status is inactive (Directus 12 licensing) */
-const ACTIVE_COLLECTION_STATUS = 'active';
-
-/**
- * Mirrors Directus' isCollectionInactive: a collection without a status, or with 'active', can be
- * queried; naming an inactive collection in a query makes the API reject the whole request.
- */
-function isCollectionActive(collectionInfo: { meta?: { status?: string | null } | null } | null | undefined): boolean {
-  const status = collectionInfo?.meta?.status;
-  return status === undefined || status === null || status === ACTIVE_COLLECTION_STATUS;
-}
 
 /**
  * Composable for data loading and M2A handling in the expandable blocks extension

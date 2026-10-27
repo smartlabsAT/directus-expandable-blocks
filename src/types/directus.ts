@@ -65,8 +65,20 @@ export interface DirectusNotificationsStore {
   add: (notification: DirectusNotification) => void;
 }
 
+/** Access of the current user to one collection and action ('partial' = filtered by item rules) */
+export interface DirectusPermission {
+  access: 'none' | 'partial' | 'full';
+}
+
 export interface DirectusPermissionsStore {
   hasPermission: (collection: string, action: 'create' | 'read' | 'update' | 'delete' | 'share') => boolean;
+  /** Present in the Directus 11/12 app store; null when the user has no permission row */
+  getPermission?: (collection: string, action: 'create' | 'read' | 'update' | 'delete' | 'share') => DirectusPermission | null;
+}
+
+export interface DirectusUserStore {
+  /** Admin access of the current user (Directus 11/12 getter) */
+  isAdmin?: boolean;
 }
 
 export interface DirectusStores {
@@ -75,4 +87,5 @@ export interface DirectusStores {
   useCollectionsStore: () => DirectusCollectionsStore;
   useNotificationsStore: () => DirectusNotificationsStore;
   usePermissionsStore?: () => DirectusPermissionsStore;
+  useUserStore?: () => DirectusUserStore;
 }

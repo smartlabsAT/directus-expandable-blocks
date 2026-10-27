@@ -67,6 +67,24 @@ describe('BlockActions.vue', () => {
     });
   };
 
+  describe('Restricted rows and disabled state', () => {
+    it('offers only Unassign for a row the user cannot see', async () => {
+      const wrapper = createWrapper({ allowDuplicate: true, allowDelete: true, restricted: true });
+
+      await wrapper.find('button').trigger('click');
+
+      const labels = wrapper.findAll('li').map((item) => item.text());
+      expect(labels).toHaveLength(1);
+      expect(labels[0]).toContain('Unassign');
+    });
+
+    it('disables the menu button while disabled', () => {
+      const wrapper = createWrapper({ disabled: true });
+
+      expect(wrapper.find('button').attributes('disabled')).toBeDefined();
+    });
+  });
+
   describe('Rendering', () => {
     it('renders v-menu component', () => {
       const wrapper = createWrapper();
