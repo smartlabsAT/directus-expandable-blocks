@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import ItemSelectorDrawer from '@/components/ItemSelectorDrawer.vue';
+import { resetUserPresetsCache } from '@/composables/useUserPresets';
 
 // Mock child components
 const mockComponents = {
@@ -76,7 +77,7 @@ vi.mock('@/utils/logger-wrapper', () => ({
 }))
 
 describe('ItemSelectorDrawer.vue', () => {
-  const createWrapper = (props = {}) => {
+  const createWrapper = (props = {}, mountOptions: Record<string, unknown> = {}) => {
     // Mock useItemSelector composable so we can access internal state
     const wrapper = mount(ItemSelectorDrawer, {
       props: {
@@ -110,7 +111,8 @@ describe('ItemSelectorDrawer.vue', () => {
       },
       attrs: {
         'model-value': props.open !== undefined ? props.open : true
-      }
+      },
+      ...mountOptions
     });
     
     return wrapper;
@@ -118,6 +120,7 @@ describe('ItemSelectorDrawer.vue', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetUserPresetsCache();
   });
 
   describe('Basic Rendering', () => {
@@ -155,6 +158,26 @@ describe('ItemSelectorDrawer.vue', () => {
       await drawer.vm.$emit('cancel');
       
       expect(wrapper.emitted('close')).toBeTruthy();
+    });
+  });
+
+  describe('Drawer width', () => {
+    it('applies the width to its own drawer, not to the first .v-drawer in the document', async () => {
+      // e.g. the Directus item drawer the interface itself is rendered in
+      const outerDrawer = document.createElement('div');
+      outerDrawer.className = 'v-drawer';
+      document.body.appendChild(outerDrawer);
+
+      const wrapper = createWrapper({}, { attachTo: document.body });
+      await flushPromises();
+
+      const ownDrawer = wrapper.find('.v-drawer').element as HTMLElement;
+      expect(ownDrawer).not.toBe(outerDrawer);
+      expect(ownDrawer.style.maxWidth).toBe('856px');
+      expect(outerDrawer.style.maxWidth).toBe('');
+
+      wrapper.unmount();
+      outerDrawer.remove();
     });
   });
 });

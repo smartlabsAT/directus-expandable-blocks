@@ -15,7 +15,7 @@
     </template>
 
     <!-- Main Content -->
-    <div class="drawer-collection-body eb-item-selector-drawer" :style="stickyOffsetStyle">
+    <div ref="drawerBodyRef" class="drawer-collection-body eb-item-selector-drawer" :style="stickyOffsetStyle">
       <!-- Search Panel -->
       <ItemSearchPanel
           v-model:search-query="searchQuery"
@@ -270,7 +270,7 @@
 </template>
 
 <script setup lang="ts">
-import {ref, computed, watch, onMounted, nextTick} from 'vue';
+import {ref, computed, watch, onMounted} from 'vue';
 import {extractItemTitle} from '../utils/helpers';
 import ItemSearchPanel from './ItemSearchPanel.vue';
 import FieldDisplay from './FieldDisplay.vue';
@@ -284,6 +284,9 @@ import { useElementBlockSize } from '../composables/useElementBlockSize';
 
 // Create scoped logger for this component
 const logger = createScopedLogger('ItemSelectorDrawer');
+
+/** Root element rendered by Directus' <v-drawer> (same class in Directus 11 and 12). */
+const DRAWER_ELEMENT_SELECTOR = '.v-drawer';
 
 // Initialize user presets
 const userPresets = useUserPresets();
@@ -356,6 +359,7 @@ const drawerWidth = ref(856);
 const showSearchHelp = ref(false);
 const preferencesInitialized = ref(false);
 const tableRef = ref<InstanceType<typeof ItemSelectorTable> | null>(null);
+const drawerBodyRef = ref<HTMLElement | null>(null);
 const searchInfoBarEl = ref<HTMLElement | null>(null);
 
 // Sticky stacking: the table header sticks below the (sticky) search info bar. The bar
@@ -1040,20 +1044,19 @@ watch(searchQuery, async (newQuery) => {
   }
 });
 
-// Watch drawer width and apply it to the actual drawer element
-watch([() => props.open, drawerWidth], ([isOpen, width]) => {
-  if (isOpen) {
-    // Wait for next tick to ensure drawer is rendered
-    nextTick(() => {
-      // Find the drawer element in the DOM
-      const drawer = document.querySelector('.v-drawer');
-      if (drawer) {
-        (drawer as HTMLElement).style.maxWidth = `${width}px`;
-        logger.debug('Applied drawer width directly to element', { width });
-      }
-    });
+// Apply the drawer width to *this* drawer. <v-drawer> does not expose its root element,
+// so it is resolved from our own slot content (template ref) instead of querying the
+// document, which returned whichever drawer came first (e.g. the surrounding item drawer).
+// The ref is only set while the drawer content is rendered, so it also covers opening.
+watch([() => props.open, drawerWidth, drawerBodyRef], ([isOpen, width, drawerBody]) => {
+  if (!isOpen || !drawerBody) return;
+
+  const drawerElement = drawerBody.closest<HTMLElement>(DRAWER_ELEMENT_SELECTOR);
+  if (drawerElement) {
+    drawerElement.style.maxWidth = `${width}px`;
+    logger.debug('Applied drawer width to own drawer element', { width });
   }
-}, { immediate: true });
+}, { flush: 'post' });
 
 // Initialize presets on mount
 onMounted(async () => {
