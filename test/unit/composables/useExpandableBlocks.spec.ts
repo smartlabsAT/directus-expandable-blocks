@@ -512,6 +512,40 @@ describe('useExpandableBlocks', () => {
       expect(composable.getFieldPermissions('headline', true)).toEqual({ readable: ['id', 'title', 'body'], writable: null });
     });
 
+    it('lets the header change the status only where the status field is writable', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      const statusMeta: Record<string, unknown> = {};
+      const permissions: Record<string, { access: string; fields?: string[] }> = {
+        read: { access: 'full', fields: ['*'] },
+        create: { access: 'full', fields: ['*'] },
+        update: { access: 'full', fields: ['title'] }
+      };
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({
+          getFieldsForCollection: () => [],
+          getField: (_c: string, field: string) => (field === 'status' ? { field: 'status', meta: statusMeta } : null)
+        }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({ getCollection: () => null }),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+        usePermissionsStore: () => ({ hasPermission: () => true, getPermission: (_c: string, action: string) => permissions[action] ?? null }),
+        useUserStore: () => ({ isAdmin: false })
+      });
+      const vue = await import('vue');
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      useBlockState.mockReturnValueOnce(blockStateMock(vue, {
+        isNewItem: vi.fn((item: { id: unknown }) => /^(new_|dup_|existing_)/.test(String(item.id)))
+      }));
+
+      const composable = useExpandableBlocks(props, emit);
+
+      // update may write only "title"; create may write everything
+      expect(composable.canEditStatus({ id: 3, collection: 'headline', item: { id: 13 } })).toBe(false);
+      expect(composable.canEditStatus({ id: 'new_1', collection: 'headline', item: {} })).toBe(true);
+      statusMeta.readonly = true;
+      expect(composable.canEditStatus({ id: 'new_1', collection: 'headline', item: {} })).toBe(false);
+    });
+
     it('does not restrict fields for admins', async () => {
       const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
       useStores.mockReturnValueOnce({

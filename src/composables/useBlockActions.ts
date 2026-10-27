@@ -26,7 +26,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
   const { items, expandedItems, loading, isReloading } = ctx.state;
   const { getItemId, emitCurrentState, discardBlock, rememberLinkBaseline } = ctx.stateFns;
-  const { api, props, stores: { notificationsStore, fieldsStore, relationsStore, collectionsStore }, helpers: { m2aHelper }, getItemPrimaryKeyField } = ctx.deps;
+  const { api, props, stores: { notificationsStore, fieldsStore, relationsStore, collectionsStore }, getItemPrimaryKeyField } = ctx.deps;
   const { mergedOptions, canAddMoreBlocks } = ctx.ui;
   
   // Create API client instance
@@ -138,15 +138,13 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       return;
     }
     
-    // Get default data for the collection
-    const defaultData = m2aHelper.getDefaultDataForCollection(collection);
-    
-    // Create new item structure WITHOUT ID (important!)
-    // The ID will be assigned by the API when saving
+    // A new block starts without values, like the native item drawer: its form shows the field
+    // defaults and the database applies them. Sending them could include fields outside the
+    // user's create permission, which fails the whole save.
     const newItem: JunctionRecord = {
       id: 'new_' + Date.now(), // Temporary ID for new items
       collection: collection,
-      item: defaultData // Just the default data, no ID
+      item: {} as ItemRecord
     };
     
     // Add to items array

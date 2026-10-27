@@ -266,6 +266,26 @@ describe('useUIHelpers', () => {
     });
   });
 
+  describe('Status of new blocks', () => {
+    it('shows the default of the status field until a status is set', () => {
+      const helpers = useUIHelpers({
+        ...ctx,
+        deps: {
+          ...ctx.deps,
+          stores: {
+            ...ctx.deps.stores,
+            fieldsStore: {
+              ...ctx.deps.stores.fieldsStore,
+              getField: vi.fn((_c: string, field: string) => (field === 'status' ? { field: 'status', schema: { default_value: 'published' } } : null))
+            }
+          }
+        }
+      } as unknown as ExpandableBlocksContext);
+
+      expect(helpers.getItemStatus({ id: 'new_1', collection: 'content_text', item: {} })).toBe('published');
+    });
+  });
+
   describe('Field permissions', () => {
     it('hides unreadable fields and shows fields the user may not write read-only (native rules)', () => {
       const getFieldPermissions = vi.fn(() => ({ readable: ['title', 'content'], writable: ['title'] }));

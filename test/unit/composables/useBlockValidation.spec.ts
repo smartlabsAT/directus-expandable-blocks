@@ -90,6 +90,27 @@ describe('useBlockValidation', () => {
     expect(updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', []);
   });
 
+  it('treats the defaults of a new block as filled in, also for field conditions', () => {
+    const requiredWhenPublished = {
+      ...headline,
+      meta: { required: false, conditions: [{ rule: { status: { _eq: 'published' } }, required: true }] }
+    };
+    const withDefaults = setup([{ id: 'new_1', collection: 'headline', item: {} }], {
+      getFieldsForItem: () => [requiredWhenPublished],
+      getDefaultValues: () => ({ status: 'published' })
+    });
+    expect(withDefaults.updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', [
+      expect.objectContaining({ field: 'blocks.block-1.headline', type: 'required' })
+    ]);
+
+    const subtitle = { field: 'subtitle', name: 'Subtitle', type: 'string', schema: { default_value: null }, meta: { required: true } };
+    const filledByDefault = setup([{ id: 'new_1', collection: 'headline', item: {} }], {
+      getFieldsForItem: () => [subtitle],
+      getDefaultValues: () => ({ subtitle: 'From the default' })
+    });
+    expect(filledByDefault.updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', []);
+  });
+
   it('updates the errors when a block is edited', async () => {
     const { items, updateNestedValidationErrors } = setup([{ id: 'new_1', collection: 'headline', item: {} }]);
 

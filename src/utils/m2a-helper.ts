@@ -187,7 +187,8 @@ export class M2AHelper {
   }
 
   /**
-   * Values a new block item starts with: the collection's schema defaults (like the native item drawer)
+   * Schema defaults of a block collection - what the form of a new block shows and what the
+   * database applies; validation counts them as filled in (new blocks themselves start empty)
    */
   getDefaultDataForCollection(collection: string): any {
     const defaultData: any = {};
@@ -207,8 +208,8 @@ export class M2AHelper {
           return;
         }
         
-        // Only schema defaults, like the native item drawer: an invented '' or 0 would count as a
-        // submitted value and let a required field pass validation empty (#89)
+        // Only schema defaults: an invented '' or 0 would count as a submitted value and let a
+        // required field pass validation empty (#89)
         if (isNotNullish(field.schema?.default_value)) {
           defaultData[field.field] = field.schema.default_value;
         }

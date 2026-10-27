@@ -263,6 +263,15 @@ describe('useBlockActions', () => {
       
       expect(ctx.stateFns.emitCurrentState).toHaveBeenCalled();
     });
+
+    it('starts a new block without values: the form shows the defaults, the database applies them', () => {
+      const actions = useBlockActions(ctx);
+
+      actions.addNewItem('content_text');
+
+      // Sending defaults could include fields outside the create permission (403 on save)
+      expect(ctx.state.items.value[2].item).toEqual({});
+    });
   });
 
   describe('duplicateItem', () => {

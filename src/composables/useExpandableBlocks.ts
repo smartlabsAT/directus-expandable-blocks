@@ -41,6 +41,8 @@ export interface UseExpandableBlocksProps extends BaseProps {
 const VERSION_QUERY_PARAM = 'version';
 /** Field list of a permission that covers every field */
 const ALL_FIELDS = '*';
+/** Field the block header shows and changes as the block's status */
+const STATUS_FIELD = 'status';
 
 export function useExpandableBlocks(
   props: UseExpandableBlocksProps,
@@ -303,7 +305,8 @@ export function useExpandableBlocks(
     getFieldsForItem: (row) => uiHelpers.getFieldsForItem(row),
     getItemTitle: (row) => uiHelpers.getItemTitle(row),
     isEnabled: () => !props.disabled,
-    canEditRow: canEditItem
+    canEditRow: canEditItem,
+    getDefaultValues: (row) => m2aHelper.getDefaultDataForCollection(row.collection)
   });
   const permissions = usePermissionChecks(computed(() => mergedOptions.value));
   
@@ -433,6 +436,19 @@ export function useExpandableBlocks(
       readable: readFields && !readFields.includes(ALL_FIELDS) ? readFields : null,
       writable: writeFields?.includes(ALL_FIELDS) ? null : (writeFields ?? []),
     };
+  }
+
+  /**
+   * Whether the block header may change the block's status. The status field is not part of the
+   * inline form, so its own settings (read-only, hidden) and the field permissions are checked here.
+   */
+  function canEditStatus(item: JunctionRecord): boolean {
+    if (!item.collection || !canEditItem(item)) return false;
+    const statusField = fieldsStore.getField(item.collection, STATUS_FIELD);
+    if (!statusField || statusField.meta?.readonly || statusField.meta?.hidden) return false;
+    const willBeCreated = isNewItem(item) && !isExistingLink(item.id);
+    const writable = getFieldPermissions(item.collection, willBeCreated).writable;
+    return writable === null || writable.includes(STATUS_FIELD);
   }
 
   // Check if user can delete a specific collection
@@ -627,6 +643,7 @@ export function useExpandableBlocks(
     canUpdateItem,
     canDeleteItem,
     canEditItem,
+    canEditStatus,
     getFieldPermissions,
     
     // Actions from blockActions

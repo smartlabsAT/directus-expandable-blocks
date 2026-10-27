@@ -54,7 +54,7 @@
                   :current-status="hasAccess(item) ? getItemStatus(item) : 'unknown'"
                   :status-label="hasAccess(item) ? getStatusLabel(getItemStatus(item)) : '—'"
                   :statuses="availableStatuses"
-                  :allow-change="allowStatusChange && !disabled && hasAccess(item) && canEditItem(item)"
+                  :allow-change="allowStatusChange && !disabled && hasAccess(item) && canEditStatus(item)"
                   @update-status="$emit('update-status', item, index, $event)"
                 />
               </template>
@@ -165,6 +165,8 @@ const canReadItem = (item: JunctionRecord) => props.expandableBlocks.canReadItem
 const canUpdateItem = (item: JunctionRecord) => props.expandableBlocks.canUpdateItem(item);
 /** New blocks follow the create permission, existing ones the update permission */
 const canEditItem = (item: JunctionRecord) => props.expandableBlocks.canEditItem(item);
+/** The status field must be writable and not read-only or hidden */
+const canEditStatus = (item: JunctionRecord) => props.expandableBlocks.canEditStatus(item);
 const canDeleteItem = (item: JunctionRecord) => props.expandableBlocks.canDeleteItem(item);
 const isDeletedItem = (item: JunctionRecord) => props.expandableBlocks.isDeletedItem(item);
 const isRestrictedItem = (item: JunctionRecord) => props.expandableBlocks.isRestrictedItem(item);

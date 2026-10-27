@@ -81,6 +81,7 @@ const mockExpandableBlocks = {
   canReadItem: vi.fn(() => true),
   canUpdateItem: vi.fn(() => true),
   canEditItem: vi.fn(() => true),
+  canEditStatus: vi.fn(() => true),
   canDeleteItem: vi.fn(() => true),
   getBlockUsageData: vi.fn(() => null),
   hasAnyUsageIndicator: false
@@ -334,6 +335,17 @@ describe('BlockList.vue', () => {
       });
 
       expect(wrapper.findComponent({ name: 'block-item' }).props('canUpdate')).toBe(true);
+    });
+  });
+
+  describe('Status permission', () => {
+    it('offers the status change only where the status field is writable', () => {
+      const wrapper = createWrapper({
+        modelValue: [{ id: '1', collection: 'content_text', item: { id: 1, title: 'Block 1' } }],
+        expandableBlocks: { ...mockExpandableBlocks, hasStatusField: vi.fn(() => true), canEditStatus: vi.fn(() => false) }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-status' }).props('allowChange')).toBe(false);
     });
   });
 

@@ -44,6 +44,8 @@ export interface BlockValidationDeps {
   isEnabled?: () => boolean;
   /** Whether the user may fill in the block's fields (create/update permission); others are not validated */
   canEditRow?: (row: JunctionRecord) => boolean;
+  /** Field defaults of a block collection: a new block starts empty, its defaults count as filled in */
+  getDefaultValues?: (row: JunctionRecord) => Record<string, unknown>;
   /** Defaults to the nested validation Directus' item form provides */
   nestedValidation?: NestedValidation;
 }
@@ -85,7 +87,9 @@ export function useBlockValidation(deps: BlockValidationDeps) {
 
       // Read-only fields (no write permission) cannot be filled in here
       const fields = deps.getFieldsForItem(row).filter((field) => field.meta?.readonly !== true);
-      const errors = validateBlockItem(item, fields, isNew);
+      // Like the app's form: a new item's defaults count as values, also for field conditions
+      const values = isNew ? { ...(deps.getDefaultValues?.(row) ?? {}), ...item } : item;
+      const errors = validateBlockItem(values, fields, isNew);
       if (errors.length > 0) errorsByRow.set(deps.getItemId(row), { errors, fields });
     }
 

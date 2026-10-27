@@ -104,7 +104,12 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     if (typeof actualItem === 'string' || typeof actualItem === 'number') {
       return 'draft';  // Default status for items without data
     }
-    return (actualItem as ItemRecord).status || 'draft';
+    const status = (actualItem as ItemRecord).status;
+    if (status) return status;
+    // A new block starts without values: show the status the database will apply
+    const collection = getItemCollection(item);
+    const fieldDefault = collection ? fieldsStore.getField?.(collection, 'status')?.schema?.default_value : undefined;
+    return typeof fieldDefault === 'string' && fieldDefault ? fieldDefault : 'draft';
   }
 
   function getStatusLabel(status: string): string {
