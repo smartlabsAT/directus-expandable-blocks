@@ -1,8 +1,8 @@
 /**
  * Logger utility for development debugging
  * 
- * Logging is automatically enabled in development mode.
- * In production, you can manually enable it by:
+ * Logging is automatically enabled in development mode. Errors are always logged.
+ * In production, you can manually enable the other levels by:
  * - Setting window.EXPANDABLE_BLOCKS_DEBUG = true in the browser console
  * - Or setting localStorage.setItem('EXPANDABLE_BLOCKS_DEBUG', 'true')
  */
@@ -27,10 +27,9 @@ export const logger = {
   },
   
   error: (...args: any[]) => {
-    // Always log errors in development, optional in production
-    if (DEBUG || isDevelopment) {
-      console.error('[ExpandableBlocks]', ...args);
-    }
+    // Errors are never gated by the debug flag: production builds (and the shared
+    // ItemSelector consumers such as layout-blocks) must still surface failures.
+    console.error('[ExpandableBlocks]', ...args);
   },
   
   debug: (...args: any[]) => {
