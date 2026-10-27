@@ -44,6 +44,12 @@ export interface AppliedValue {
 const SORT_OFFSET = 1;
 /** Prefix of temporary row ids for rows created from a staged value */
 const STAGED_ROW_PREFIX = 'new_staged_';
+/**
+ * Display-row key for the parts of a staged entry the interface does not show or edit: junction
+ * fields other than collection, item and sort, and item edits of a block the user cannot read. They
+ * are emitted again with the row - and disappear with it when the block is removed.
+ */
+const JUNCTION_EXTRAS = '$junction';
 const STAGED_LINK_PREFIX = 'existing_staged_';
 
 export function createEmptyChanges(): M2AChanges {
@@ -150,7 +156,7 @@ export function buildM2AChanges(
     const sortValue = sortValues[index];
 
     if (isTemporaryId(row.id)) {
-      const create: Record<string, unknown> = { [relation.collectionField]: row.collection };
+      const create: Record<string, unknown> = { ...(row[JUNCTION_EXTRAS] ?? {}), [relation.collectionField]: row.collection };
 
       if (isExistingLink(row.id)) {
         const key = linkedKey(row, ctx);
@@ -189,7 +195,8 @@ export function buildM2AChanges(
       }
     }
 
-    if (Object.keys(update).length > 0) changes.update.push({ [relation.junctionPrimaryKeyField]: base.id, ...update });
+    const entry = { ...(row[JUNCTION_EXTRAS] ?? {}), ...update };
+    if (Object.keys(entry).length > 0) changes.update.push({ [relation.junctionPrimaryKeyField]: base.id, ...entry });
   });
 
   for (const [key, base] of baseline) {
@@ -305,7 +312,21 @@ export function applyM2AValue(baseline: ReadonlyMap<string, BaselineRow>, stampe
     }
     if (relation.sortField && typeof entry[relation.sortField] === 'number') sortOf.set(target, entry[relation.sortField] as number);
     const related = entry[relation.junctionField];
-    if (isItemObject(related) && isItemObject(target.item)) target.item = { ...(target.item as ItemRecord), ...deepClone(related) };
+    const itemShown = isItemObject(related) && isItemObject(target.item);
+    if (itemShown) target.item = { ...(target.item as ItemRecord), ...deepClone(related) };
+
+    const {
+      [relation.junctionPrimaryKeyField]: _key,
+      [relation.collectionField]: collection,
+      [relation.junctionField]: _related,
+      ...rest
+    } = entry;
+    if (relation.sortField) delete rest[relation.sortField];
+    // Item edits of a block the user cannot read are kept as they are (never applied, never dropped)
+    const extras: Record<string, unknown> = isItemObject(related) && !itemShown
+      ? { ...rest, [relation.collectionField]: collection, [relation.junctionField]: deepClone(related) }
+      : rest;
+    if (Object.keys(extras).length > 0) target[JUNCTION_EXTRAS] = deepClone(extras);
   }
 
   const deleted = new Set<string>();
@@ -328,6 +349,9 @@ export function applyM2AValue(baseline: ReadonlyMap<string, BaselineRow>, stampe
       collection,
       item: isItemObject(related) ? deepClone(related as ItemRecord) : ({ [pkField]: key } as ItemRecord),
     };
+    const { [relation.collectionField]: _collection, [relation.junctionField]: _item, ...extras } = entry;
+    if (relation.sortField) delete extras[relation.sortField];
+    if (Object.keys(extras).length > 0) displayRow[JUNCTION_EXTRAS] = deepClone(extras);
 
     if (isLink) {
       result.pendingLinks.push({ rowId: id, collection, key });

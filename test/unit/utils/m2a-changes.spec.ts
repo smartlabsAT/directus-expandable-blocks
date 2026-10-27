@@ -137,6 +137,36 @@ describe('applyM2AValue', () => {
   });
 });
 
+describe('re-emitting a version (M2)', () => {
+  /** Change set the interface emits for the displayed state, unchanged by the editor */
+  const reEmit = (baseline: Map<string, BaselineRow>, value: unknown) => {
+    const applied = applyM2AValue(baseline, value, ctx());
+    return mergeChanges(buildM2AChanges(applied.rows, baseline, ctx(), applied.linkBaselines), applied.passthrough, 'id');
+  };
+
+  it('keeps version edits of a block the user cannot read', () => {
+    const value = { create: [], update: [{ id: 3, collection: 'headline', item: { id: 5003, title: 'Edited by someone who can read it' } }], delete: [] };
+    expect(reEmit(baselineOf(A, HIDDEN, B), value)).toEqual(value);
+  });
+
+  it('keeps junction fields the interface does not edit', () => {
+    const value = {
+      create: [{ collection: 'text', item: { title: 'Staged' }, hidden_on_mobile: true }],
+      update: [{ id: 2, hidden_on_mobile: true }],
+      delete: [],
+    };
+    expect(reEmit(baselineOf(A, B), value)).toEqual(value);
+  });
+
+  it('drops what it kept for a block once the block is removed', () => {
+    const value = { create: [], update: [{ id: 3, collection: 'headline', item: { id: 5003, title: 'Edited' } }], delete: [] };
+    const applied = applyM2AValue(baselineOf(A, HIDDEN, B), value, ctx());
+    const remaining = applied.rows.filter((displayRow) => displayRow.id !== 3);
+    expect(mergeChanges(buildM2AChanges(remaining, baselineOf(A, HIDDEN, B), ctx()), applied.passthrough, 'id'))
+      .toEqual({ create: [], update: [], delete: [3] });
+  });
+});
+
 describe('legacyArrayToChanges', () => {
   it('converts a legacy full array with the semantics the API applied to it', () => {
     const legacy = [2, { id: 1, collection: 'headline', item: { id: 11, title: 'A edited', translations: [28, 29] }, sort: 1 },
