@@ -83,6 +83,7 @@ import { createScopedLogger } from '../utils/logger-wrapper';
 import { notifyError, notifySuccess } from '../utils/notifications';
 import { createApiClient } from '../services/api-client';
 import { validateBlockItem } from '../utils/block-validation';
+import { canReadField, resolveFieldPermissions, withWriteAccess } from '../utils/field-permissions';
 import type { IDirectusApiClient } from '../services/api-client.types';
 
 const logger = createScopedLogger('ItemEditDrawer');
@@ -102,9 +103,10 @@ const emit = defineEmits<{
 
 // Stores
 const api = useApi();
-const { useFieldsStore, useCollectionsStore } = useStores();
+const { useFieldsStore, useCollectionsStore, usePermissionsStore, useUserStore } = useStores();
 const fieldsStore = useFieldsStore();
 const collectionsStore = useCollectionsStore();
+const permissionStores = { permissionsStore: usePermissionsStore?.(), userStore: useUserStore?.() };
 
 // Create API client instance
 const apiClient: IDirectusApiClient = createApiClient(api);
@@ -155,17 +157,21 @@ const fields = computed(() => {
   if (!props.collection) return [];
   
   const allFields = fieldsStore.getFieldsForCollection(props.collection);
+  // Saving updates the item, so the update permission decides which fields are writable
+  const permissions = resolveFieldPermissions(permissionStores, props.collection, 'update');
   
   // Filter fields based on visibility
-  return allFields.filter((field: any) => {
-    // Skip system fields
-    if (field.meta?.system) return false;
-    
-    // Skip hidden fields
-    if (field.meta?.hidden) return false;
-    
-    return true;
-  });
+  return allFields
+    .filter((field: any) => {
+      // Skip system fields
+      if (field.meta?.system) return false;
+
+      // Skip hidden fields and fields the user may not read
+      if (field.meta?.hidden || !canReadField(permissions, field.field)) return false;
+
+      return true;
+    })
+    .map((field: any) => withWriteAccess(field, permissions));
 });
 
 // Methods

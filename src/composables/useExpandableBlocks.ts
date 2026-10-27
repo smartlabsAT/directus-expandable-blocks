@@ -8,6 +8,7 @@ import { isExistingLink } from '../utils/validation';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 import { createRowAccess } from '../utils/collection-access';
+import { resolveFieldPermissions } from '../utils/field-permissions';
 import { collectAutoFields } from '../utils/m2a-changes';
 import { getUsageService, usageKey, type ItemRef } from '../services/usage-service';
 import { toBlockUsageInfo, type BlockUsageInfo } from '../services/RelationChecker';
@@ -40,8 +41,6 @@ export interface UseExpandableBlocksProps extends BaseProps {
 
 /** Query parameter Directus uses for the content version being edited */
 const VERSION_QUERY_PARAM = 'version';
-/** Field list of a permission that covers every field */
-const ALL_FIELDS = '*';
 /** Field the block header shows and changes as the block's status */
 const STATUS_FIELD = 'status';
 
@@ -425,20 +424,9 @@ export function useExpandableBlocks(
     return willBeCreated ? canCreateCollection(item.collection) : canUpdateCollection(item.collection);
   }
 
-  /**
-   * Fields the user may read and write in a block form - the app's form rules: unreadable fields are
-   * hidden, fields outside the create (new item) or update permission are read-only; admins and '*'
-   * are unrestricted (null)
-   */
+  /** Fields the user may read and write in a block form (see utils/field-permissions) */
   function getFieldPermissions(collection: string, willBeCreated: boolean): FieldPermissions {
-    if (!permissionsStore?.getPermission || userStore?.isAdmin === true) return { readable: null, writable: null };
-
-    const readFields = permissionsStore.getPermission(collection, 'read')?.fields;
-    const writeFields = permissionsStore.getPermission(collection, willBeCreated ? 'create' : 'update')?.fields;
-    return {
-      readable: readFields && !readFields.includes(ALL_FIELDS) ? readFields : null,
-      writable: writeFields?.includes(ALL_FIELDS) ? null : (writeFields ?? []),
-    };
+    return resolveFieldPermissions({ permissionsStore, userStore }, collection, willBeCreated ? 'create' : 'update');
   }
 
   /**

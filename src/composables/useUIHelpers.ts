@@ -1,6 +1,7 @@
 import { logger } from '../utils/logger-wrapper';
 import { extractItemTitle, getActualItemId, getActualItem, getItemCollection, METADATA_FIELDS } from '../utils/helpers';
 import { isExistingLink, isTemporaryId, isValidCollection } from '../utils/validation';
+import { canReadField, withWriteAccess } from '../utils/field-permissions';
 import type { JunctionRecord, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
@@ -68,7 +69,7 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
         if (METADATA_FIELDS.includes(field.field)) return false;
         if (field.field === 'status') return false; // Status is shown in block header
         if (!field.meta?.interface) return false;
-        if (permissions?.readable && !permissions.readable.includes(field.field)) return false;
+        if (!canReadField(permissions, field.field)) return false;
         
         if (mergedOptions.value?.showFieldsFilter && mergedOptions.value?.showFieldsFilter.length > 0) {
           return mergedOptions.value?.showFieldsFilter.includes(field.field);
@@ -91,11 +92,7 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
 
     return shown
       .filter((field: any) => isRendered(field))
-      .map((field: any) =>
-        permissions?.writable && !permissions.writable.includes(field.field)
-          ? { ...field, meta: { ...field.meta, readonly: true } }
-          : field
-      );
+      .map((field: any) => withWriteAccess(field, permissions));
   }
 
   // Status helpers

@@ -93,3 +93,26 @@ describe('ItemEditDrawer', () => {
     expect(wrapper.find('.v-button[data-tooltip]').attributes('data-tooltip')).toBe('Save item now');
   });
 });
+
+describe('ItemEditDrawer field permissions', () => {
+  it('hides fields the user may not read and shows fields outside the update permission read-only', async () => {
+    const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+    useStores.mockReturnValueOnce({
+      useFieldsStore: () => ({
+        getFieldsForCollection: () => [{ field: 'title', meta: {} }, { field: 'body', meta: {} }, { field: 'secret', meta: {} }]
+      }),
+      useCollectionsStore: () => ({ getCollection: () => ({ collection: 'headline', name: 'Headline', meta: {} }) }),
+      usePermissionsStore: () => ({
+        hasPermission: () => true,
+        getPermission: (_collection: string, action: string) =>
+          action === 'read' ? { access: 'full', fields: ['id', 'title', 'body'] } : { access: 'full', fields: ['title'] }
+      }),
+      useUserStore: () => ({ isAdmin: false })
+    } as never);
+
+    const wrapper = await mountDrawer();
+    const fields = wrapper.findComponent(stubs['v-form']).props('fields') as Array<{ field: string; meta?: { readonly?: boolean } }>;
+
+    expect(fields.map((field) => [field.field, !!field.meta?.readonly])).toEqual([['title', false], ['body', true]]);
+  });
+});
