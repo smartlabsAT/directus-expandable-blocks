@@ -5,6 +5,8 @@ import { createNotificationHelpers } from '../utils/notifications';
 import { setLoadingState, clearLoadingState } from '../utils/state-helpers';
 import { RelationChecker, createUncheckedUsageInfo } from '../services/RelationChecker';
 import { createApiClient } from '../services/api-client';
+import { buildItemCopy, type ItemCopyDeps } from '../services/item-copy';
+import { diffItemFields } from '../utils/m2a-changes';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { ItemUsageInfo } from '../services/RelationChecker';
 import type { JunctionRecord, ItemRecord } from '../types';
@@ -23,7 +25,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
   const { items, expandedItems, loading } = ctx.state;
   const { getItemId, isNewItem, emitCurrentState, discardBlock, rememberLinkBaseline } = ctx.stateFns;
-  const { api, props, stores: { notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
+  const { api, props, stores: { notificationsStore, fieldsStore, relationsStore, collectionsStore }, helpers: { m2aHelper }, getItemPrimaryKeyField } = ctx.deps;
   const { deleteDialog, itemToDelete, mergedOptions, canAddMoreBlocks } = ctx.ui;
   const { relation } = ctx.data;
   
@@ -52,6 +54,25 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         item[field] += ' (Copy)';
         break;
       }
+    }
+  }
+
+  /** Stores and permissions the copy service needs (Directus "Save as Copy" semantics) */
+  function copyDeps(): ItemCopyDeps {
+    return {
+      api,
+      getFields: (collection) => fieldsStore.getFieldsForCollection(collection),
+      getRelationsForCollection: (collection) => relationsStore.getRelationsForCollection?.(collection) ?? [],
+      getPrimaryKeyField: getItemPrimaryKeyField,
+      getDuplicationFields: (collection) => collectionsStore.getCollection(collection)?.meta?.item_duplication_fields ?? null,
+      canRead: (collection) => ctx.permissions?.canReadCollection(collection) ?? true
+    };
+  }
+
+  /** Tell the user which relations could not be copied */
+  function notifySkippedRelations(skipped: string[]): void {
+    if (skipped.length > 0) {
+      notifyWarning('Copied without some relations', `No access to: ${skipped.join(', ')}`);
     }
   }
 
@@ -294,53 +315,69 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   /**
    * Duplicate an existing block
    */
-  function duplicateItem(item: JunctionRecord, index: number): void {
+  async function duplicateItem(item: JunctionRecord, index: number): Promise<void> {
     if (props.disabled) return;
-    
+
     // Check if we can add more blocks
     if (!canAddMoreBlocks.value) {
       notifyWarning('Maximum Reached', `Maximum number of blocks (${mergedOptions.value?.maxBlocks}) reached`);
       return;
     }
-    
+
     const dupKey = `dup_${Date.now()}`;
     const actualItem = getActualItem(item);
     const collection = getItemCollection(item);
-    
+
     if (!isValidCollection(collection)) {
       logEvent('Cannot duplicate: no collection found', {});
       return;
     }
-    
+
     setLoadingState(loading, dupKey);
-    
+
     try {
-      // Create copy and clean metadata
-      const itemCopy = cleanItemMetadata(actualItem as ItemRecord);
-      addCopySuffix(itemCopy);
-      
+      let itemCopy: ItemRecord;
+      const baseline = isNewItem(item) ? undefined : ctx.stateFns.getBaselineRow(getItemId(item));
+      const sourceKey = baseline?.item ? baseline.item[getItemPrimaryKeyField(collection)] ?? baseline.itemKey : null;
+
+      if (baseline && sourceKey !== null && sourceKey !== undefined) {
+        // Saved block: copy the stored item incl. its relations as new rows, plus the unsaved edits
+        const { item: copied, skipped } = await buildItemCopy(
+          copyDeps(),
+          collection,
+          sourceKey,
+          diffItemFields(baseline.item, actualItem as ItemRecord)
+        );
+        itemCopy = copied as ItemRecord;
+        notifySkippedRelations(skipped);
+      } else {
+        // Unsaved block: its data holds no keys of existing rows yet
+        itemCopy = cleanItemMetadata(actualItem as ItemRecord) as ItemRecord;
+        addCopySuffix(itemCopy);
+      }
+
       // Create new junction record with temporary ID (no API calls)
       const newItem: JunctionRecord = {
-        id: dupKey, // Temporary ID for tracking
+        id: dupKey,
         collection: collection,
-        item: itemCopy // Copied data without ID
+        item: itemCopy
       };
-      
+
       // Insert at position
       const updatedItems = [...items.value];
       updatedItems.splice(index + 1, 0, newItem);
       items.value = updatedItems;
-      
+
       // Auto-expand the duplicated item
       expandedItems.value.push(dupKey);
-      
+
       // Emit changes
       emitCurrentState('duplicateItem');
-      
+
       notifySuccess('Duplicated', 'Block duplicated. Save to persist changes.');
-      
+
     } catch (error) {
-      logEvent('Error duplicating block', { error });
+      logError('Error duplicating block', error);
       notifyError('Error', 'Failed to duplicate block');
     } finally {
       clearLoadingState(loading, dupKey);
@@ -549,34 +586,46 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * @param collection - The collection name
    * @param selectedItems - Array of full item objects to copy
    */
-  function addAsNewItems(collection: string, selectedItems: ItemRecord[]): void {
+  async function addAsNewItems(collection: string, selectedItems: ItemRecord[]): Promise<void> {
     if (props.disabled) return;
-    
+
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
       return;
     }
-    
+
     if (!selectedItems || selectedItems.length === 0) {
       return;
     }
-    
+
+    const pkField = getItemPrimaryKeyField(collection);
     logAction('addAsNewItems', {
       collection,
       itemCount: selectedItems.length,
-      itemIds: selectedItems.map(item => item.id)
+      itemIds: selectedItems.map(item => item[pkField])
     });
-    
-    // Create junction entries using helper with copy processing
-    const newJunctionEntries = createJunctionEntries(collection, selectedItems, {
-      idPrefix: 'new_',
-      processItem: (item) => {
-        const itemCopy = cleanItemMetadata(item);
-        addCopySuffix(itemCopy);
-        return itemCopy;
+
+    // Copy each selected item with its relations as new rows (one request per item)
+    const copies: ItemRecord[] = [];
+    const skipped = new Set<string>();
+    try {
+      for (const selected of selectedItems) {
+        const { item: copied, skipped: notCopied } = await buildItemCopy(copyDeps(), collection, selected[pkField], {});
+        copies.push(copied as ItemRecord);
+        notCopied.forEach((field) => skipped.add(field));
       }
+    } catch (error) {
+      logError('Error copying items', error);
+      notifyError('Error', 'Failed to copy the selected items');
+      return;
+    }
+    notifySkippedRelations([...skipped]);
+
+    // Create junction entries for the prepared copies
+    const newJunctionEntries = createJunctionEntries(collection, copies, {
+      idPrefix: 'new_'
     });
-    
+
     // Add items to list and emit changes
     addItemsToList(newJunctionEntries, 'ADD AS NEW - addAsNewItems', {
       function: 'addAsNewItems',

@@ -58,11 +58,15 @@ vi.mock('@/utils/notifications', () => ({
   }))
 }));
 
-vi.mock('@/utils/state-helpers', () => ({
+vi.mock('@/utils/state-helpers', async (importOriginal) => ({
+  // deepClone/deepEqual stay real: the change-set helpers rely on them
+  ...(await importOriginal<typeof import('@/utils/state-helpers')>()),
   setLoadingState: vi.fn(),
-  clearLoadingState: vi.fn(),
-  cleanupItemState: vi.fn()
+  clearLoadingState: vi.fn()
 }));
+
+const { mockBuildItemCopy } = vi.hoisted(() => ({ mockBuildItemCopy: vi.fn() }));
+vi.mock('@/services/item-copy', () => ({ buildItemCopy: mockBuildItemCopy }));
 
 vi.mock('@/utils/validation', () => ({
   isValidPrimaryKey: vi.fn(() => true),
@@ -116,6 +120,7 @@ describe('useBlockActions', () => {
       },
       deps: {
         emit: vi.fn(),
+        getItemPrimaryKeyField: vi.fn(() => 'id'),
         api: {
           post: vi.fn().mockResolvedValue({}),
           delete: vi.fn().mockResolvedValue({})
@@ -249,24 +254,51 @@ describe('useBlockActions', () => {
   });
 
   describe('duplicateItem', () => {
-    it('duplicates an existing block', () => {
+    it('copies a saved block with its relations as new rows instead of moving them (B1)', async () => {
+      const copied = { title: 'Block 1 (Copy)', translations: [{ languages_code: 'de', title: 'Block 1 DE' }] };
+      mockBuildItemCopy.mockResolvedValueOnce({ item: copied, skipped: [] });
       const actions = useBlockActions(ctx);
-      
-      actions.duplicateItem(ctx.state.items.value[0], 0);
-      
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      // The copy is built from the saved item (key 1) plus the block's unsaved edits (none here)
+      expect(mockBuildItemCopy).toHaveBeenCalledWith(expect.any(Object), 'content_text', 1, {});
       expect(ctx.state.items.value).toHaveLength(3);
-      const duplicated = ctx.state.items.value[1]; // Should be inserted after original
-      expect(duplicated.collection).toBe('content_text');
-      expect(duplicated.item.title).toBe('Block 1 (Copy)');
+      const duplicated = ctx.state.items.value[1]; // inserted after the original
       expect(duplicated.id).toMatch(/^dup_/);
+      expect(duplicated.item).toEqual(copied);
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('duplicateItem');
     });
 
-    it('handles block not found', () => {
+    it('passes unsaved edits of the block to the copy', async () => {
+      mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'Edited (Copy)' }, skipped: [] });
+      ctx.state.items.value[0].item = { id: 1, title: 'Edited' };
       const actions = useBlockActions(ctx);
-      
-      // Should not throw with invalid item - but it will still add an item
-      actions.duplicateItem({ id: '999', collection: 'fake', item: {} }, 999);
-      expect(ctx.state.items.value).toHaveLength(3); // It actually adds the duplicate
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      expect(mockBuildItemCopy).toHaveBeenCalledWith(expect.any(Object), 'content_text', 1, { title: 'Edited' });
+    });
+
+    it('copies an unsaved block from its local data', async () => {
+      const unsaved = { id: 'new_1', collection: 'content_text', item: { title: 'Draft block' } };
+      ctx.state.items.value.push(unsaved);
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(unsaved, 2);
+
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.state.items.value[3].item.title).toBe('Draft block (Copy)');
+    });
+
+    it('keeps the list unchanged when copying fails', async () => {
+      mockBuildItemCopy.mockRejectedValueOnce(new Error('Forbidden'));
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
     });
   });
 
