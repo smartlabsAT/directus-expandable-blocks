@@ -3,6 +3,11 @@
  * 
  * Detects which APIs are available and determines feature availability
  * for graceful degradation when custom API is not available.
+ *
+ * Availability is probed once per Directus API instance - i.e. once per app
+ * session - and shared by every checker created for that instance. Concurrent
+ * callers share one in-flight probe (single-flight), so N blocks or N api
+ * clients never cause N health requests.
  */
 
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
@@ -31,117 +36,112 @@ export interface FeatureSet {
   hasNativeApi: boolean;        // Native Directus API available
 }
 
+/** Health endpoint of the optional expandable-blocks-api extension. */
+export const CUSTOM_API_HEALTH_ENDPOINT = '/expandable-blocks-api/health';
+/** Lightweight native endpoint used to confirm the Directus API responds. */
+export const NATIVE_API_HEALTH_ENDPOINT = '/server/info';
+/** Timeout for a single availability probe. */
+export const AVAILABILITY_CHECK_TIMEOUT_MS = 3000;
 /**
- * API endpoints to check
+ * How long an inconclusive probe (network error, timeout, HTTP 429/5xx) is
+ * reused before the next caller probes again. Conclusive answers (200/404)
+ * are kept for the whole session.
  */
-interface ApiEndpoints {
-  custom: string;
-  native: string;
+export const AVAILABILITY_RETRY_AFTER_MS = 30_000;
+
+const HTTP_OK = 200;
+const HTTP_NOT_FOUND = 404;
+
+/**
+ * Result of an availability probe:
+ * - available: the endpoint answered 200
+ * - missing: the endpoint answered 404 (extension not installed)
+ * - unknown: network error, timeout, 429 or 5xx - says nothing about installation
+ */
+export type ApiAvailabilityStatus = 'available' | 'missing' | 'unknown';
+
+/** Features that are only available when the custom API extension is installed. */
+const CUSTOM_API_FEATURES: ReadonlyArray<keyof FeatureSet> = [
+  'relationChecking',
+  'usageTracking',
+  'deleteProtection',
+  'cascadeDelete',
+  'usageSummary',
+  'hasCustomApi'
+];
+
+interface ProbeState {
+  promise: Promise<ApiAvailabilityStatus> | null;
+  /** Epoch ms until which `promise` may be reused. */
+  validUntil: number;
 }
 
+interface SharedAvailability {
+  custom: ProbeState;
+  native: ProbeState;
+}
+
+/** Session-wide probe state, keyed by the Directus API instance. */
+const sharedAvailability = new WeakMap<object, SharedAvailability>();
+
+function getSharedAvailability(api: DirectusApiInstance): SharedAvailability {
+  let state = sharedAvailability.get(api);
+  if (!state) {
+    state = {
+      custom: { promise: null, validUntil: 0 },
+      native: { promise: null, validUntil: 0 }
+    };
+    sharedAvailability.set(api, state);
+  }
+  return state;
+}
+
+/**
+ * Run `probe` at most once per validity window. Callers arriving while a probe
+ * is in flight share its promise; only an `unknown` result expires.
+ */
+function singleFlight(state: ProbeState, probe: () => Promise<ApiAvailabilityStatus>): Promise<ApiAvailabilityStatus> {
+  if (state.promise && Date.now() < state.validUntil) {
+    return state.promise;
+  }
+  // Keep the in-flight promise valid until it settles
+  state.validUntil = Number.POSITIVE_INFINITY;
+  state.promise = probe().then((status) => {
+    state.validUntil = status === 'unknown'
+      ? Date.now() + AVAILABILITY_RETRY_AFTER_MS
+      : Number.POSITIVE_INFINITY;
+    return status;
+  });
+  return state.promise;
+}
 
 export class ApiAvailabilityChecker {
   private api: DirectusApiInstance;
-  private endpoints: ApiEndpoints;
-  private customApiAvailable: boolean | null = null;
-  private nativeApiAvailable: boolean | null = null;
-  private hasChecked: boolean = false;
   
   constructor(api: DirectusApiInstance) {
     this.api = api;
-    this.endpoints = {
-      custom: '/expandable-blocks-api/health',
-      native: '/server/info'
-    };
   }
   
   /**
-   * Check if custom API is available
+   * Check if custom API is available (one probe per session, shared)
    */
   async checkCustomApiAvailable(): Promise<boolean> {
-    // Use stored result if we've already checked
-    if (this.hasChecked && this.customApiAvailable !== null) {
-      return this.customApiAvailable;
-    }
-    
-    try {
-      // Only log on first check
-      if (!this.hasChecked) {
-        logDebug('Checking custom API availability');
-      }
-      
-      // Try to access the custom API health endpoint
-      // We use a lightweight endpoint that should respond quickly
-      const response = await this.api.get(this.endpoints.custom, {
-        timeout: 3000, // 3 second timeout
-        validateStatus: (status: number) => status === 200 || status === 404
-      });
-      
-      const available = response.status === 200;
-      
-      // Store the result
-      this.customApiAvailable = available;
-      
-      // Log only on first check
-      if (!this.hasChecked) {
-        if (available) {
-          logDebug('Custom expandable-blocks-api is available');
-        } else {
-          logDebug('Custom expandable-blocks-api is not available - using native API only');
-        }
-      }
-      
-      this.hasChecked = true;
-      
-      return available;
-    } catch (error: any) {
-      // Only log on first check to avoid console spam
-      if (!this.hasChecked) {
-        logDebug('Custom API not found, using native API', { message: error.message });
-      }
-      
-      // Store the negative result
-      this.customApiAvailable = false;
-      this.hasChecked = true;
-      
-      return false;
-    }
+    return (await this.getCustomApiStatus()) === 'available';
+  }
+
+  /**
+   * Availability of the custom API incl. "unknown" (one probe per session, shared)
+   */
+  getCustomApiStatus(): Promise<ApiAvailabilityStatus> {
+    return singleFlight(getSharedAvailability(this.api).custom, () => this.probeCustomApi());
   }
   
   /**
-   * Check if native Directus API is available
+   * Check if native Directus API is available (one probe per session, shared)
    */
   async checkNativeApiAvailable(): Promise<boolean> {
-    // Use stored result if we've already checked
-    if (this.nativeApiAvailable !== null) {
-      return this.nativeApiAvailable;
-    }
-    
-    try {
-      // Native API should always be available in Directus context
-      // We do a simple check just to be sure
-      const response = await this.api.get(this.endpoints.native, {
-        timeout: 3000,
-        validateStatus: (status: number) => status === 200
-      });
-      
-      const available = response.status === 200;
-      
-      // Store the result
-      this.nativeApiAvailable = available;
-      
-      if (!available) {
-        logWarn('Native Directus API is not responding properly');
-      }
-      
-      return available;
-    } catch (error: any) {
-      // Native API should always be available
-      // If it's not, something is seriously wrong
-      logError('Critical: Native Directus API is not available', error);
-      this.nativeApiAvailable = false;
-      return false;
-    }
+    const status = await singleFlight(getSharedAvailability(this.api).native, () => this.probeNativeApi());
+    return status === 'available';
   }
   
   /**
@@ -192,11 +192,53 @@ export class ApiAvailabilityChecker {
   }
   
   /**
-   * Check if a specific feature is available
+   * Check if a specific feature is available.
+   * Only the API the feature depends on is probed.
    */
   async isFeatureAvailable(feature: keyof FeatureSet): Promise<boolean> {
-    const features = await this.getAvailableFeatures();
-    return features[feature] === true;
+    if (CUSTOM_API_FEATURES.includes(feature)) {
+      return this.checkCustomApiAvailable();
+    }
+    return this.checkNativeApiAvailable();
+  }
+
+  private async probeCustomApi(): Promise<ApiAvailabilityStatus> {
+    logDebug('Checking custom API availability');
+    try {
+      const response = await this.api.get(CUSTOM_API_HEALTH_ENDPOINT, {
+        timeout: AVAILABILITY_CHECK_TIMEOUT_MS,
+        validateStatus: (status: number) => status === HTTP_OK || status === HTTP_NOT_FOUND
+      });
+      const available = response.status === HTTP_OK;
+      logDebug(available
+        ? 'Custom expandable-blocks-api is available'
+        : 'Custom expandable-blocks-api is not available - using native API only');
+      return available ? 'available' : 'missing';
+    } catch (error: any) {
+      // Network error, timeout, 429 or 5xx: the extension may well exist - re-probe later
+      logDebug('Custom API availability check inconclusive, using native API for now', {
+        message: error?.message,
+        status: error?.response?.status
+      });
+      return 'unknown';
+    }
+  }
+
+  private async probeNativeApi(): Promise<ApiAvailabilityStatus> {
+    try {
+      const response = await this.api.get(NATIVE_API_HEALTH_ENDPOINT, {
+        timeout: AVAILABILITY_CHECK_TIMEOUT_MS,
+        validateStatus: (status: number) => status === HTTP_OK
+      });
+      const available = response.status === HTTP_OK;
+      if (!available) {
+        logWarn('Native Directus API is not responding properly');
+      }
+      return available ? 'available' : 'missing';
+    } catch (error: any) {
+      logError('Native Directus API is not available', error);
+      return 'unknown';
+    }
   }
 }
 
