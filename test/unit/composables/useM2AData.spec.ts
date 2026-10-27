@@ -315,6 +315,16 @@ describe('useM2AData', () => {
       expect(params.fields).not.toContain('item:content_hero');
     });
 
+    it('does not request linked items of inactive collections (the whole load would fail)', async () => {
+      const { m2aData, api, state } = createM2AFixture({ baselineRows: [ROW_A], collectionStatus: { content_hero: 'inactive' } });
+
+      await m2aData.reload({ create: [{ collection: 'content_hero', item: 7 }], update: [], delete: [] });
+
+      expect(api.get).not.toHaveBeenCalledWith(expect.stringContaining('/items/content_hero'), expect.anything());
+      expect(state.loadFailed.value).toBe(false);
+      expect(state.items.value).toHaveLength(2);
+    });
+
     it('requests nothing for an unsaved parent', async () => {
       const { m2aData, api, state } = createM2AFixture({ primaryKey: '+' });
 

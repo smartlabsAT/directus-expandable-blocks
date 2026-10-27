@@ -184,7 +184,7 @@ export function useExpandableBlocks(
     const seen = new Set<string>();
     const refs: ItemRef[] = [];
     for (const item of items.value) {
-      const ref = getLinkedItemRef(item);
+      const ref = getLinkedItemRef(item, getItemPrimaryKeyField(item.collection));
       if (!ref) continue;
       const key = usageKey(ref);
       if (seen.has(key)) continue;
@@ -405,6 +405,11 @@ export function useExpandableBlocks(
     return permissionsStore.hasPermission(collection, 'create');
   }
 
+  /** Whether the user may create items in the block's collection (e.g. a copy of the block) */
+  function canCreateItem(item: JunctionRecord): boolean {
+    return !item.collection || canCreateCollection(item.collection);
+  }
+
   /**
    * Whether the user may fill in a block's fields: a block whose item will be created needs the
    * create permission, an existing item - also one linked from the selector - the update permission
@@ -580,7 +585,7 @@ export function useExpandableBlocks(
    * Get usage data for a specific block
    */
   function getBlockUsageData(item: JunctionRecord): BlockUsageInfo | null {
-    const ref = item && typeof item === 'object' ? getLinkedItemRef(item) : null;
+    const ref = item && typeof item === 'object' ? getLinkedItemRef(item, getItemPrimaryKeyField(item.collection)) : null;
     if (!ref) {
       return null;
     }
@@ -636,6 +641,7 @@ export function useExpandableBlocks(
     canUpdateItem,
     canDeleteItem,
     canEditItem,
+    canCreateItem,
     canEditStatus,
     getFieldPermissions,
     

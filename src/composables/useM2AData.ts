@@ -230,7 +230,8 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     }
 
     for (const [collection, links] of byCollection) {
-      if (!canReadCollection(collection)) continue;
+      // Requests naming an inactive collection fail (Directus 12 license)
+      if (!canReadCollection(collection) || !isCollectionActive(collectionsStore.getCollection(collection))) continue;
       const pkField = getItemPrimaryKeyField(collection);
       const response = await apiClient.searchItems(collection, {
         fields: ['*'],

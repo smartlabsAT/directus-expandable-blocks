@@ -61,7 +61,7 @@
 
               <template #actions>
                 <block-actions
-                  :allow-duplicate="allowDuplicate && hasAccess(item) && canUpdateItem(item)"
+                  :allow-duplicate="allowDuplicate && hasAccess(item) && canCreateItem(item)"
                   :allow-delete="allowDelete && hasAccess(item) && canDeleteItem(item)"
                   :is-dirty="(hasAccess(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
                   :is-deleted="isDeletedItem(item)"
@@ -162,7 +162,8 @@ const getM2AFields = (item: JunctionRecord) => props.expandableBlocks.getM2AFiel
 const formatFieldName = (fieldName: string) => props.expandableBlocks.formatFieldName(fieldName);
 const getBlockUsageData = (item: JunctionRecord) => props.expandableBlocks.getBlockUsageData(item);
 const canReadItem = (item: JunctionRecord) => props.expandableBlocks.canReadItem(item);
-const canUpdateItem = (item: JunctionRecord) => props.expandableBlocks.canUpdateItem(item);
+/** Duplicating creates a new item in the block's collection */
+const canCreateItem = (item: JunctionRecord) => props.expandableBlocks.canCreateItem(item);
 /** New blocks follow the create permission, existing ones the update permission */
 const canEditItem = (item: JunctionRecord) => props.expandableBlocks.canEditItem(item);
 /** The status field must be writable and not read-only or hidden */

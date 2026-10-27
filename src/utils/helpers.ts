@@ -115,14 +115,18 @@ export function isNewItem(item: JunctionRecord): boolean {
  * Collection and primary key of the persisted content item a junction record links to.
  * Returns null for unsaved junction rows, deleted items (`item === null`) and rows
  * without a collection - unlike getActualItemId(), it never falls back to the junction id.
+ * @param primaryKeyField - Primary key field of the linked item's collection
  */
-export function getLinkedItemRef(item: JunctionRecord): { collection: string; id: string | number } | null {
+export function getLinkedItemRef(
+  item: JunctionRecord,
+  primaryKeyField = 'id'
+): { collection: string; id: string | number } | null {
   if (!item || !item.collection || isNewItem(item)) {
     return null;
   }
   const linked = item.item;
   if (linked !== null && typeof linked === 'object') {
-    const id = linked.id;
+    const id = linked[primaryKeyField];
     return id === undefined || id === null || id === '' ? null : { collection: item.collection, id };
   }
   if ((typeof linked === 'string' && linked !== '') || typeof linked === 'number') {

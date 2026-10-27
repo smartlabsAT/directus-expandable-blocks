@@ -82,6 +82,7 @@ const mockExpandableBlocks = {
   canUpdateItem: vi.fn(() => true),
   canEditItem: vi.fn(() => true),
   canEditStatus: vi.fn(() => true),
+  canCreateItem: vi.fn(() => true),
   canDeleteItem: vi.fn(() => true),
   getBlockUsageData: vi.fn(() => null),
   hasAnyUsageIndicator: false
@@ -335,6 +336,17 @@ describe('BlockList.vue', () => {
       });
 
       expect(wrapper.findComponent({ name: 'block-item' }).props('canUpdate')).toBe(true);
+    });
+  });
+
+  describe('Duplicate permission', () => {
+    it('offers duplicating only to roles that may create items of the collection', () => {
+      const wrapper = createWrapper({
+        modelValue: [{ id: '1', collection: 'content_text', item: { id: 1, title: 'Block 1' } }],
+        expandableBlocks: { ...mockExpandableBlocks, canUpdateItem: vi.fn(() => true), canCreateItem: vi.fn(() => false) }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-actions' }).props('allowDuplicate')).toBe(false);
     });
   });
 

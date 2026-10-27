@@ -353,6 +353,11 @@ describe('helpers', () => {
       expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: null as any })).toBeNull();
     });
 
+    it('reads the key of collections whose primary key is not called id', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: { uuid: 'a1', id: 'other' } as any }, 'uuid'))
+        .toEqual({ collection: 'content_text', id: 'a1' });
+    });
+
     it('ignores unsaved junction rows and rows without collection', () => {
       expect(getLinkedItemRef({ id: 'new_1', collection: 'content_text', item: { id: 42 } })).toBeNull();
       expect(getLinkedItemRef({ id: 10, collection: '', item: { id: 42 } })).toBeNull();

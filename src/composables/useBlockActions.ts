@@ -420,19 +420,20 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     }
 
     // Filter out items already linked in this record for the same collection
+    const pkField = getItemPrimaryKeyField(collection);
     const alreadyLinkedIds = new Set(
       items.value
         .filter(i => i.collection === collection && i.item)
         .map(i => {
           const itemData = i.item;
           return typeof itemData === 'object' && itemData !== null
-            ? String((itemData as ItemRecord).id)
+            ? String((itemData as ItemRecord)[pkField])
             : String(itemData);
         })
         .filter(Boolean)
     );
 
-    const uniqueItems = selectedItems.filter(item => !alreadyLinkedIds.has(String(item.id)));
+    const uniqueItems = selectedItems.filter(item => !alreadyLinkedIds.has(String(item[pkField])));
     const skipped = selectedItems.length - uniqueItems.length;
 
     if (skipped > 0) {
@@ -616,6 +617,12 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
     const rowId = getItemId(item);
     if (options.deleteContent && !(await deleteRelatedItem(item, rowId))) return;
+    if (options.deleteContent && isLocked()) {
+      // Reloaded (or read-only) meanwhile: the row may be gone or replaced, so nothing is staged
+      logAction('Item deleted permanently', { collection: item.collection, rowId, stagedRemoval: false });
+      notifyWarning('Item deleted', 'The blocks were reloaded meanwhile. Unassign its block or use "Remove All Deleted References", then save.');
+      return;
+    }
 
     removeRow(rowId);
     emitCurrentState(options.deleteContent ? 'deletePermanently' : 'unassign');

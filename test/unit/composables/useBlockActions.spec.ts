@@ -458,6 +458,18 @@ describe('useBlockActions', () => {
     });
   });
 
+  describe('primary keys not called id', () => {
+    it('recognises already linked items by the primary key of their collection', () => {
+      ctx.deps.getItemPrimaryKeyField = vi.fn(() => 'uuid');
+      ctx.state.items.value = [{ id: '1', collection: 'content_text', item: { uuid: 'a', title: 'Linked' } }];
+      const actions = useBlockActions(ctx);
+
+      actions.addExistingItems('content_text', [{ uuid: 'a', title: 'Linked' }, { uuid: 'b', title: 'New link' }]);
+
+      expect(ctx.state.items.value.map((row) => row.item.title)).toEqual(['Linked', 'New link']);
+    });
+  });
+
   describe('removeAllDeletedItems', () => {
     it('removeAllDeletedItems stages the removal instead of calling the API', async () => {
       ctx.state.items.value = [
@@ -572,6 +584,20 @@ describe('useBlockActions', () => {
 
       expect(ctx.deps.api.delete).not.toHaveBeenCalled();
       expect(ctx.state.items.value).toHaveLength(2);
+    });
+
+    it('does not stage the removal when the blocks were reloaded while the item was deleted', async () => {
+      let finishDelete: (value: unknown) => void = () => {};
+      ctx.deps.api.delete.mockReturnValueOnce(new Promise((resolve) => { finishDelete = resolve; }));
+      const actions = useBlockActions(ctx);
+
+      const done = actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+      ctx.state.isReloading.value = true;
+      finishDelete({});
+      await done;
+
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Item deleted', expect.stringContaining('Remove All Deleted References'));
     });
 
     it('unassign never calls the API', async () => {
