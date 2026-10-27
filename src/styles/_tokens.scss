@@ -17,3 +17,10 @@ $transition-normal: 0.3s ease;
 // Block card borders
 $border-width: 2px;
 $expanded-border-width: 5px;
+
+// Project-color tints. The legacy --primary-25 / --primary-75 are static palette values
+// that ignore the project color; these mirror how the Directus theme derives
+// --theme--primary-background (10%) and --theme--primary-subdued (50%).
+// Inside custom property values use interpolation: --x: #{$primary-tint-25};
+$primary-tint-25: color-mix(in srgb, var(--theme--background), var(--theme--primary) 25%);
+$primary-tint-75: color-mix(in srgb, var(--theme--background), var(--theme--primary) 75%);

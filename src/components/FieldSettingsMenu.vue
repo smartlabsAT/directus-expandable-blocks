@@ -414,7 +414,7 @@ function capitalizeField(fieldName: string): string {
 }
 
 .translation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   opacity: 0.7;
 }
 

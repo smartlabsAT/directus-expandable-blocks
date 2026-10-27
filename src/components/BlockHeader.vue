@@ -198,10 +198,10 @@ const usageTooltip = computed(() => {
   right: -4px;
   width: 8px;
   height: 8px;
-  background: var(--primary);
+  background: var(--theme--primary);
   border-radius: 50%;
   border: 2px solid var(--theme--background);
-  box-shadow: 0 0 0 1px var(--primary);
+  box-shadow: 0 0 0 1px var(--theme--primary);
   animation: pulse 2s ease-in-out infinite;
 }
 

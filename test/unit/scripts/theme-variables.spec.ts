@@ -38,4 +38,14 @@ describe('theme variables', () => {
       expect(usagesOf(variable)).toEqual([]);
     },
   );
+
+  // These resolve, but render wrong: the legacy --primary palette is static (#6644ff) and
+  // ignores the project color; the sidebar toggle background equals the page background on
+  // 12.x, which made the expanded-block marker invisible.
+  it.each(['--primary', '--primary-10', '--primary-25', '--primary-75', '--theme--sidebar--section--toggle--background'])(
+    'does not use %s',
+    (variable) => {
+      expect(usagesOf(variable)).toEqual([]);
+    },
+  );
 });

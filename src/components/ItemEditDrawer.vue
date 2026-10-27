@@ -258,16 +258,18 @@ watch(
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
 .drawer-content {
   padding: var(--content-padding);
   padding-top: 0;
 }
 
 .header-icon {
-  --v-button-background-color: var(--primary-10);
-  --v-button-color: var(--primary);
-  --v-button-background-color-hover: var(--primary-25);
-  --v-button-color-hover: var(--primary);
+  --v-button-background-color: var(--theme--primary-background);
+  --v-button-color: var(--theme--primary);
+  --v-button-background-color-hover: #{$primary-tint-25};
+  --v-button-color-hover: var(--theme--primary);
 }
 
 .v-progress-circular {

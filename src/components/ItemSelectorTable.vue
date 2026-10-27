@@ -678,6 +678,8 @@ defineExpose({
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
 .item-selector-table-wrapper {
   flex: 1;
   display: flex;
@@ -811,11 +813,11 @@ defineExpose({
 
 /* Selected state */
 .item-row.is-selected > .table-cell {
-  background-color: var(--primary-10);
+  background-color: var(--theme--primary-background);
 }
 
 .item-row.is-selected:hover > .table-cell {
-  background-color: var(--primary-25);
+  background-color: $primary-tint-25;
 }
 
 /* Table Cells - Now direct grid items */
@@ -984,7 +986,7 @@ defineExpose({
 }
 
 .field-translation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   opacity: 0.7;
   flex-shrink: 0;
   display: inline-flex;
@@ -1037,7 +1039,7 @@ defineExpose({
 
 /* Sort Icon */
 .sort-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   position: relative;
   flex-shrink: 0;
   margin-right: 4px;
@@ -1135,7 +1137,7 @@ defineExpose({
   flex-shrink: 0;
   
   &.status-published {
-    background: var(--primary);
+    background: var(--theme--primary);
   }
   
   &.status-draft {
@@ -1188,7 +1190,7 @@ defineExpose({
 
 /* Column resizing feedback */
 .field-cell.is-resizing {
-  background-color: var(--primary-10) !important;
+  background-color: var(--theme--primary-background) !important;
   position: relative;
 }
 
@@ -1207,7 +1209,7 @@ defineExpose({
 
 /* Header cell resizing state */
 .header-row > .field-cell.is-resizing {
-  background-color: var(--primary-25) !important;
+  background-color: $primary-tint-25 !important;
 }
 
 /* Scrollbar styling for body container */

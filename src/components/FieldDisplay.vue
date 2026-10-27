@@ -863,6 +863,8 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
 .field-display {
   display: flex;
   align-items: center;
@@ -1005,8 +1007,8 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 }
 
 .image-preview:hover {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--primary-25);
+  border-color: var(--theme--primary);
+  box-shadow: 0 0 0 2px $primary-tint-25;
 }
 
 .image-preview img {
@@ -1193,7 +1195,7 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 
 .slider-fill {
   height: 100%;
-  background-color: var(--primary);
+  background-color: var(--theme--primary);
   border-radius: 2px;
   transition: width 0.2s ease;
 }
@@ -1240,7 +1242,7 @@ function getRelationDisplay(item: Record<string, unknown>): string {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: var(--primary);
+  color: var(--theme--primary);
   cursor: pointer;
   transition: opacity 0.2s;
 }
@@ -1250,7 +1252,7 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 }
 
 .relation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   flex-shrink: 0;
 }
 

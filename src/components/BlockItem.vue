@@ -162,17 +162,17 @@ defineEmits<{
 
 /* Expanded state */
 .block-item.expanded {
-  border-color: var(--primary);
+  border-color: var(--theme--primary);
   box-shadow: 0 4px 12px -4px color-mix(in srgb, transparent, var(--theme--primary) 20%);
 }
 
 .block-item.expanded .block-header {
-  background: var(--theme--sidebar--section--toggle--background) !important;
+  background: var(--theme--background-accent) !important;
   border-bottom-color: var(--theme--border-color);
 }
 
 .block-item.expanded .block-content {
-  border-left: $expanded-border-width solid var(--theme--sidebar--section--toggle--background);
+  border-left: $expanded-border-width solid var(--theme--background-accent);
   margin-top: -5px;
   padding: 15px;
   position: relative;

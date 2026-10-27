@@ -417,13 +417,13 @@ function addLogicalOperator(op: 'AND' | 'OR') {
 }
 
 .translation-field-chip {
-  background-color: var(--primary-10) !important;
-  border-color: var(--primary-25) !important;
+  background-color: var(--theme--primary-background) !important;
+  border-color: $primary-tint-25 !important;
 }
 
 .translation-field-chip:hover {
-  background-color: var(--primary-25) !important;
-  border-color: var(--primary) !important;
+  background-color: $primary-tint-25 !important;
+  border-color: var(--theme--primary) !important;
 }
 
 /* Operators Grid */

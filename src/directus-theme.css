@@ -55,18 +55,12 @@
   --theme--form--field--input--border-color: ;
   --theme--form--field--input--border-color-hover: ;
 
-  /* Sidebar */
-  --theme--sidebar--section--toggle--background: ;
 
   /* ---------------------------------------------------------------------------
    * Legacy aliases that still resolve. They have no exact --theme--* counterpart,
    * so they are still in use - but do not introduce new ones.
    * ------------------------------------------------------------------------- */
 
-  --primary: ;
-  --primary-10: ;
-  --primary-25: ;
-  --primary-75: ;
   --danger: ;
   --danger-10: ;
   --danger-25: ;
@@ -111,4 +105,15 @@
  *   --primary-rgb           ->  color-mix(in srgb, transparent, var(--theme--primary) X%)
  *   --primary-5             ->  color-mix(in srgb, transparent, var(--theme--primary) 5%)
  *   --warning-15            ->  color-mix(in srgb, transparent, var(--theme--warning) 15%)
+ */
+
+/*
+ * DO NOT USE - these resolve, but render wrong. Use the replacement on the right.
+ *
+ *   --primary, --primary-10 ->  --theme--primary, --theme--primary-background
+ *   --primary-25, -75       ->  $primary-tint-25, $primary-tint-75 (src/styles/_tokens.scss)
+ *                               (the legacy palette is static and ignores the project color)
+ *   --theme--sidebar--section--toggle--background
+ *                           ->  --theme--background-accent (on 12.x the toggle background
+ *                               resolves to the plain background, so it is not an accent)
  */

@@ -1090,6 +1090,8 @@ onMounted(async () => {
 
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
 /*
  * Drawer body styles (moved from the former global interface.scss). They live next to
  * the markup so the drawer is styled identically when another extension renders it
@@ -1138,7 +1140,7 @@ onMounted(async () => {
 }
 
 .selection-info-inline a.deselect-link {
-  color: var(--primary);
+  color: var(--theme--primary);
   cursor: pointer;
   text-decoration: none;
   transition: color var(--fast);
@@ -1146,7 +1148,7 @@ onMounted(async () => {
 }
 
 .selection-info-inline a.deselect-link:hover {
-  color: var(--primary-75);
+  color: $primary-tint-75;
   text-decoration: underline;
 }
 
@@ -1157,7 +1159,7 @@ onMounted(async () => {
   font-weight: 800;
 }
 .field-translation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   opacity: 0.7;
   margin-left: 4px;
   vertical-align: middle;

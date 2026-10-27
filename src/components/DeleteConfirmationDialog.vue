@@ -563,7 +563,7 @@ function handleConfirm() {
 }
 
 .status-dot.status-published {
-  background: var(--primary);
+  background: var(--theme--primary);
 }
 
 .status-dot.status-draft {
@@ -693,7 +693,7 @@ function handleConfirm() {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  color: var(--primary);
+  color: var(--theme--primary);
   text-decoration: none;
   transition: opacity 0.2s;
 }
@@ -732,13 +732,13 @@ function handleConfirm() {
 }
 
 .action-option:hover {
-  border-color: var(--primary);
+  border-color: var(--theme--primary);
   background: var(--theme--background-normal);
 }
 
 .action-option.selected {
-  border-color: var(--primary);
-  background: var(--primary-10);
+  border-color: var(--theme--primary);
+  background: var(--theme--primary-background);
 }
 
 .action-option input[type="radio"] {
