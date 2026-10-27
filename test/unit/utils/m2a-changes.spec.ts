@@ -111,6 +111,20 @@ describe('applyM2AValue', () => {
       .toEqual({ create: [{ collection: 'text', item: { title: 'Draft block' }, sort: 1 }], update: value.update, delete: [1] });
   });
 
+  it('ignores the _user/_date stamps Directus 12 adds to a saved draft delta', () => {
+    const stamp = { _user: 'u1', _date: '2026-10-27T10:20:12.738Z' };
+    const value = {
+      create: [{ collection: 'text', item: { title: 'Draft block', ...stamp }, ...stamp }],
+      update: [{ id: 2, collection: 'headline', item: { id: 12, title: 'B (draft)', ...stamp }, ...stamp }, { id: 99, sort: 5, ...stamp }],
+      delete: [1],
+      ...stamp,
+    };
+    const applied = applyM2AValue(baselineOf(A, B), value, ctx());
+    // A create without sort is appended
+    expect(applied.rows.map((r) => r.item)).toEqual([{ id: 12, title: 'B (draft)' }, { title: 'Draft block' }]);
+    expect(applied.passthrough.update).toEqual([{ id: 99, sort: 5 }]);
+  });
+
   it('keeps entries for rows it cannot display instead of dropping them', () => {
     const value = { create: [], update: [{ id: 99, sort: 5 }], delete: [98] };
     const applied = applyM2AValue(baselineOf(A), value, ctx());

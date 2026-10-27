@@ -56,6 +56,20 @@ describe('useBlockState', () => {
     expect(state.isOwnValue([1, 2])).toBe(false);
   });
 
+  it('recognises its own value when Directus 12 echoes it with version stamps (draft autosave)', () => {
+    const { state } = setup(true);
+    state.items.value[0].item = { id: 11, title: 'A2' };
+    state.emitCurrentState('test');
+    const stamp = { _user: 'u1', _date: '2026-10-27T10:20:12.738Z' };
+    const echo = {
+      create: [],
+      delete: [],
+      update: [{ id: 1, collection: 'headline', item: { id: 11, title: 'A2', ...stamp }, ...stamp }],
+      ...stamp,
+    };
+    expect(state.isOwnValue(echo)).toBe(true);
+  });
+
   it('discardBlock restores the baseline item', () => {
     const { state } = setup();
     state.items.value[0].item = { id: 11, title: 'changed' };

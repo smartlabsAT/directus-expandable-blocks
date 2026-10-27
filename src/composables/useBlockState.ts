@@ -8,6 +8,7 @@ import {
   diffItemFields,
   isEmptyChanges,
   mergeChanges,
+  withoutVersionStamps,
   type AppliedValue,
   type M2AChanges,
 } from '../utils/m2a-changes';
@@ -83,7 +84,7 @@ export function useBlockState(options: BlockStateOptions) {
         collection: row.collection,
         item: (row.item ? deepClone(row.item) : null) as unknown as ItemRecord,
       }));
-    lastSeenValue.value = deepClone(value);
+    lastSeenValue.value = deepClone(withoutVersionStamps(value));
   }
 
   /** Remember the item data a newly linked existing item had, so later edits can be diffed */
@@ -127,13 +128,16 @@ export function useBlockState(options: BlockStateOptions) {
     options.emit('input', value);
   }
 
-  /** Whether a value equals the last value this instance emitted or applied */
+  /**
+   * Whether a value equals the last value this instance emitted or applied - also when Directus 12
+   * hands it back stamped after a draft autosave
+   */
   function isOwnValue(value: unknown): boolean {
-    return deepEqual(value ?? null, lastSeenValue.value ?? null);
+    return deepEqual(withoutVersionStamps(value) ?? null, lastSeenValue.value ?? null);
   }
 
   function rememberValue(value: unknown): void {
-    lastSeenValue.value = deepClone(value);
+    lastSeenValue.value = deepClone(withoutVersionStamps(value));
   }
 
   /**

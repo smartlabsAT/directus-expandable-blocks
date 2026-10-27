@@ -58,6 +58,29 @@ export function isChangesObject(value: unknown): value is M2AChanges {
   return isItemObject(value) && !Array.isArray(value) && ['create', 'update', 'delete'].some((key) => key in value);
 }
 
+/** Keys Directus 12 writes into every changed object of a saved version delta (who, when) */
+const VERSION_STAMP_KEYS: readonly string[] = ['_user', '_date'];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Object.prototype.toString.call(value) === '[object Object]';
+}
+
+/**
+ * The value without the stamps Directus 12 adds to saved version deltas. After every draft autosave
+ * the app hands the stamped delta back to the interface; the stamps are neither item data nor a
+ * change of the value.
+ */
+export function withoutVersionStamps<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((entry) => withoutVersionStamps(entry)) as T;
+  if (!isPlainObject(value)) return value;
+
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (!VERSION_STAMP_KEYS.includes(key)) result[key] = withoutVersionStamps(entry);
+  }
+  return result as T;
+}
+
 /** Changed fields of `current` compared to `baseline`; display-only `$` keys and undefined values are ignored */
 /** Field values of a block item as stored in the junction row (primary key name varies per collection) */
 export type ItemValues = Record<string, any>;
@@ -251,8 +274,9 @@ function rowFromBaseline(base: BaselineRow): JunctionRecord {
 }
 
 /** Display rows for the field value Directus hands to the interface (form edits, version or draft delta) */
-export function applyM2AValue(baseline: ReadonlyMap<string, BaselineRow>, value: unknown, ctx: ChangesContext): AppliedValue {
+export function applyM2AValue(baseline: ReadonlyMap<string, BaselineRow>, stampedValue: unknown, ctx: ChangesContext): AppliedValue {
   const { relation } = ctx;
+  const value = withoutVersionStamps(stampedValue);
   const result: AppliedValue = { rows: [], passthrough: createEmptyChanges(), pendingLinks: [], linkBaselines: new Map() };
 
   let changes: M2AChanges | null = null;

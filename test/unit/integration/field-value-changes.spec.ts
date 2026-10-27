@@ -24,7 +24,10 @@ const BLOCK_COLLECTIONS = ['content_text'];
 /**
  * @param holdBaseline - keep the junction request pending until the returned release() is called
  */
-function mountInterface(rows: FakeJunctionRow[], holdBaseline = false): { wrapper: VueWrapper; release: () => void } {
+function mountInterface(
+  rows: FakeJunctionRow[],
+  holdBaseline = false
+): { wrapper: VueWrapper; release: () => void; get: ReturnType<typeof vi.fn> } {
   const fake = createFakeUsageApi({ junctionRows: rows });
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
@@ -46,7 +49,7 @@ function mountInterface(rows: FakeJunctionRow[], holdBaseline = false): { wrappe
       options: {}
     }
   });
-  return { wrapper, release };
+  return { wrapper, release, get: fake.api.get as unknown as ReturnType<typeof vi.fn> };
 }
 
 describe('field value changes', () => {
@@ -77,6 +80,28 @@ describe('field value changes', () => {
 
     const shown = wrapper.findComponent(BlockList).props('modelValue') as FakeJunctionRow[];
     expect(shown.map((row) => row.id)).toEqual([rows[1].id, rows[2].id]);
+  });
+
+  it('does not reload when Directus 12 echoes a saved draft with version stamps', async () => {
+    const rows = buildJunctionRows(3, BLOCK_COLLECTIONS);
+    const mounted = mountInterface(rows);
+    wrapper = mounted.wrapper;
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+    // Unlink a block: the interface emits a change set
+    const list = wrapper.findComponent(BlockList);
+    list.vm.$emit('unlink', (list.props('modelValue') as FakeJunctionRow[])[2], 2);
+    await vi.advanceTimersByTimeAsync(10);
+    const emitted = wrapper.emitted('input')!.at(-1)![0] as Record<string, unknown>;
+    const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+    const before = baselineRequests();
+
+    // The draft autosave hands the saved delta back, stamped with _user/_date
+    const stamp = { _user: 'u1', _date: '2026-10-27T10:20:12.738Z' };
+    await wrapper.setProps({ value: { ...emitted, ...stamp } });
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+    expect(baselineRequests()).toBe(before);
   });
 
   it('applies a version delta that arrives after the blocks were loaded', async () => {
