@@ -562,6 +562,27 @@ describe('useBlockActions', () => {
       actions.updateItemStatus({ id: '999', collection: 'fake', item: {} }, 999, 'published');
       // Just check it doesn't throw
     });
+
+    it('stages the status of a new block, which has no key yet', () => {
+      const fresh = { id: 'new_1', collection: 'content_text', item: { title: 'New', status: 'draft' } };
+      ctx.state.items.value.push(fresh);
+      const actions = useBlockActions(ctx);
+
+      actions.updateItemStatus(fresh, 2, 'published');
+
+      expect(ctx.state.items.value[2].item.status).toBe('published');
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('updateItemStatus');
+    });
+
+    it('stages the status of a block whose collection uses another primary key name', () => {
+      const custom = { id: '3', collection: 'content_text', item: { uuid: 'a1', status: 'draft' } };
+      ctx.state.items.value.push(custom);
+      const actions = useBlockActions(ctx);
+
+      actions.updateItemStatus(custom, 2, 'archived');
+
+      expect(ctx.state.items.value[2].item.status).toBe('archived');
+    });
   });
 
   describe('updateItem', () => {

@@ -59,19 +59,10 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     // Use merged options which already contains field store options
     const fieldOptions = mergedOptions.value || {};
     
-    // First, always try to get the M2A configured collections
-    const relations = relationsStore.getRelationsForField(props.collection, props.field);
-    const junctionRelations = relations?.find((r: any) => r.meta?.junction_field === props.field);
-    const m2aRelatedCollection = junctionRelations?.related_collection;
-    
     logger.debug('Looking for allowed collections:', {
-      fieldOptions,
-      hasIncludeCollections: !!fieldOptions.includeCollections,
       includeCollections: fieldOptions.includeCollections,
-      hasAllowedCollections: !!fieldOptions.allowedCollections,
       allowedCollections: fieldOptions.allowedCollections,
-      m2aRelatedCollection,
-      junctionField: junctionRelations?.meta?.junction_field,
+      relationCollections: relation.value?.allowedCollections,
       currentField: props.field
     });
     
@@ -88,52 +79,10 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       collections = fieldOptions.allowedCollections;
       logger.debug('Using allowedCollections from options:', collections);
     }
-    // Priority 3: Extract from relation config if it's an M2A relationship
-    else if (m2aRelatedCollection) {
-      // Look for the relation's collection whitelist
-      const field = fieldsStore.getField(props.collection, props.field);
-      const meta = field?.meta;
-      
-      logger.debug('M2A Field meta:', {
-        field: props.field,
-        meta,
-        specialOptions: meta?.special,
-        optionsString: meta?.options
-      });
-      
-      // For M2A relations, get the collections from the one_allowed_collections field
-      const relatedRelations = relationsStore.getRelations();
-      const m2aConfig = relatedRelations.find((r: any) => 
-        r.collection === junctionRelations?.collection && 
-        r.field === 'collection' &&
-        r.schema?.table === junctionRelations?.collection
-      );
-      
-      if (m2aConfig?.meta?.one_allowed_collections) {
-        collections = m2aConfig.meta.one_allowed_collections;
-        logger.debug('Found collections from M2A config:', collections);
-      } else {
-        // Fallback: try to parse from the interface options
-        if (meta?.options && typeof meta.options === 'object') {
-          const interfaceOptions = meta.options as any;
-          if (interfaceOptions.allowedCollections) {
-            collections = interfaceOptions.allowedCollections;
-            logger.debug('Found collections from interface options:', collections);
-          }
-        }
-      }
-    }
-    
-    // Priority 4: If still no collections, check the field's special array
-    if (collections.length === 0) {
-      const field = fieldsStore.getField(props.collection, props.field);
-      if (field?.meta?.special && Array.isArray(field.meta.special)) {
-        // Look for m2a special type with collections
-        const m2aSpecial = field.meta.special.find((s: string) => s.startsWith('m2a'));
-        if (m2aSpecial) {
-          logger.debug('Found m2a special type:', m2aSpecial);
-        }
-      }
+    // Priority 3: the collections the M2A relation allows (resolved from the relations store)
+    else if (relation.value?.allowedCollections.length) {
+      collections = relation.value.allowedCollections;
+      logger.debug('Using the allowed collections of the M2A relation:', collections);
     }
     
     // Map collections to proper format using Directus stores instead of API

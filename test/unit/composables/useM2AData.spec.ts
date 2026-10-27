@@ -334,6 +334,14 @@ describe('useM2AData', () => {
       expect(ctx.data.allowedCollections.value.map((c) => c.collection)).toEqual(['content_text', 'content_image']);
     });
 
+    it('offers the collections the M2A relation allows when the field options name none', async () => {
+      const { m2aData, ctx } = createM2AFixture();
+
+      await m2aData.loadAllowedCollections();
+
+      expect(ctx.data.allowedCollections.value.map((c) => c.collection)).toEqual(['content_text', 'content_image', 'content_hero']);
+    });
+
     it('falls back to the allowed collections for existing items', async () => {
       const { m2aData, ctx } = createM2AFixture({ options: { includeCollections: ['content_text'] } });
 

@@ -285,12 +285,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     if (isLocked()) return;
     
     try {
-      const actualItem = getActualItem(item);
-      const itemId = (actualItem as ItemRecord).id;
-      const collection = getItemCollection(item);
-      
-      if (!itemId || !isValidCollection(collection)) {
-        logEvent('Cannot update status: missing item ID or collection', {});
+      // The status is staged like any field edit: new blocks (no key yet) and collections with
+      // another primary key name work the same way
+      if (!isItemObject(item.item) || !isValidCollection(getItemCollection(item))) {
+        logEvent('Cannot update status: block without item data or collection', {});
         return;
       }
       
