@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import DeleteConfirmationDialog from '@/components/DeleteConfirmationDialog.vue';
-import type { ItemUsageInfo } from '@/services/RelationChecker';
+import type { ItemUsageInfo, UsageUncheckedReason } from '@/services/RelationChecker';
 import type { JunctionRecord } from '@/types';
 
 // Mock Directus components
@@ -433,6 +433,53 @@ describe('DeleteConfirmationDialog', () => {
       const buttons = wrapper.findAll('.v-button');
       expect(buttons).toHaveLength(2);
       expect(buttons[1].text()).toBe('Force Delete');
+    });
+  });
+
+  // #72: the "Cannot verify item usage" notice used to tell every user to install
+  // expandable-blocks-api, even when the API was installed and the check failed.
+  describe('Unverified usage notice (#72)', () => {
+    const uncheckedUsage = (reason?: UsageUncheckedReason): ItemUsageInfo => ({
+      totalCount: 0,
+      currentPageUsage: false,
+      locations: [],
+      canDelete: true,
+      hasUncheckedUsage: true,
+      ...(reason ? { uncheckedReason: reason } : {})
+    });
+
+    it.each([
+      ['no-permission', 'permission'],
+      ['check-failed', 'usage check failed'],
+      ['missing-reference', 'does not reference a stored item'],
+      [undefined, 'could not be checked']
+    ] as const)('explains reason %s without blaming a missing extension', (reason, expectedText) => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: uncheckedUsage(reason) });
+
+      const notice = wrapper.find('.unchecked-usage-notice');
+      expect(notice.text()).toContain('Cannot verify item usage');
+      expect(notice.text()).toContain(expectedText);
+      expect(notice.text()).not.toContain('expandable-blocks-api');
+    });
+
+    it('points to expandable-blocks-api only when it is not available', () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: uncheckedUsage('usage-api-unavailable') });
+
+      expect(wrapper.find('.unchecked-usage-notice').text()).toContain('expandable-blocks-api');
+    });
+
+    it('keeps requiring the risk acknowledgement before deleting permanently', async () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: uncheckedUsage('check-failed') });
+
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      expect(wrapper.findAll('.v-button')).toHaveLength(1); // only Cancel
+
+      await wrapper.find('.risk-checkbox input').setValue(true);
+      const confirmButton = wrapper.findAll('.v-button')[1];
+      expect(confirmButton.text()).toBe('Delete at Own Risk');
+
+      await confirmButton.trigger('click');
+      expect(wrapper.emitted('confirm')?.[0]).toEqual([{ deleteContent: true, selectedLocations: [] }]);
     });
   });
 });

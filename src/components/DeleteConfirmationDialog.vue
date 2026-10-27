@@ -76,15 +76,16 @@
             <p>{{ collectionName || 'Unknown' }}</p>
           </div>
 
-          <!-- Cannot verify usage warning -->
+          <!-- Cannot verify usage warning (reason-specific, see UNCHECKED_USAGE_MESSAGES) -->
           <v-notice
             v-if="usageInfo.hasUncheckedUsage"
             type="warning"
             icon="warning"
+            class="unchecked-usage-notice"
           >
             <div>
               <strong style="display: block; margin-bottom: 8px;">Cannot verify item usage</strong>
-              <p style="margin: 0;">For safe deletion with usage checking, please install the <code>expandable-blocks-api</code> extension.</p>
+              <p style="margin: 0;">{{ uncheckedUsageMessage }}</p>
             </div>
           </v-notice>
 
@@ -250,8 +251,27 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { isSameUsageLocation } from '../services/RelationChecker';
-import type { ItemUsageInfo, ItemUsageLocation } from '../services/RelationChecker';
+import type { ItemUsageInfo, ItemUsageLocation, UsageUncheckedReason } from '../services/RelationChecker';
 import type { JunctionRecord } from '../types';
+
+/** Consequence shown with every "cannot verify usage" explanation. */
+const UNCHECKED_USAGE_CONSEQUENCE =
+  'Unassigning is safe; deleting it permanently may break other places that still use it.';
+
+/** Why usage could not be verified (#72) - only the API reason mentions the extension. */
+const UNCHECKED_USAGE_MESSAGES: Record<UsageUncheckedReason, string> = {
+  'usage-api-unavailable':
+    'Usage tracking needs the expandable-blocks-api extension, which is not installed or not reachable.',
+  'no-permission':
+    'You do not have permission to read this item, so its usage could not be checked.',
+  'check-failed':
+    'The usage check failed (for example a network or server error). Try again later to verify it.',
+  'missing-reference':
+    'This block does not reference a stored item whose usage could be checked.'
+};
+
+/** Fallback for results without a reason. */
+const UNCHECKED_USAGE_DEFAULT_MESSAGE = 'The usage of this item could not be checked.';
 
 interface Props {
   modelValue: boolean;
@@ -351,6 +371,12 @@ const canProceed = computed(() => {
   if (!deleteContent.value) return true;
   
   return false;
+});
+
+const uncheckedUsageMessage = computed(() => {
+  const reason = props.usageInfo?.uncheckedReason;
+  const explanation = reason ? UNCHECKED_USAGE_MESSAGES[reason] : UNCHECKED_USAGE_DEFAULT_MESSAGE;
+  return `${explanation} ${UNCHECKED_USAGE_CONSEQUENCE}`;
 });
 
 const confirmButtonText = computed(() => {
