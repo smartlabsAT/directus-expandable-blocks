@@ -68,6 +68,8 @@ export interface DirectusNotificationsStore {
 /** Access of the current user to one collection and action ('partial' = filtered by item rules) */
 export interface DirectusPermission {
   access: 'none' | 'partial' | 'full';
+  /** Fields the permission covers ('*' = all) */
+  fields?: string[];
 }
 
 export interface DirectusPermissionsStore {

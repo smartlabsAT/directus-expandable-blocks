@@ -490,6 +490,42 @@ describe('useExpandableBlocks', () => {
       expect(composable.canEditItem({ id: 'existing_1', collection: 'headline', item: { id: 14 } })).toBe(false);
     });
 
+    it('derives readable and writable fields like the app', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      const permissions: Record<string, { access: string; fields?: string[] }> = {
+        read: { access: 'full', fields: ['id', 'title', 'body'] },
+        create: { access: 'full', fields: ['*'] },
+        update: { access: 'partial', fields: ['title'] }
+      };
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({ getFieldsForCollection: () => [] }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({ getCollection: () => null }),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+        usePermissionsStore: () => ({ hasPermission: () => true, getPermission: (_c: string, action: string) => permissions[action] ?? null }),
+        useUserStore: () => ({ isAdmin: false })
+      });
+
+      const composable = useExpandableBlocks(props, emit);
+
+      expect(composable.getFieldPermissions('headline', false)).toEqual({ readable: ['id', 'title', 'body'], writable: ['title'] });
+      expect(composable.getFieldPermissions('headline', true)).toEqual({ readable: ['id', 'title', 'body'], writable: null });
+    });
+
+    it('does not restrict fields for admins', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({ getFieldsForCollection: () => [] }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({ getCollection: () => null }),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+        usePermissionsStore: () => ({ hasPermission: () => true, getPermission: () => null }),
+        useUserStore: () => ({ isAdmin: true })
+      });
+
+      expect(useExpandableBlocks(props, emit).getFieldPermissions('headline', false)).toEqual({ readable: null, writable: null });
+    });
+
     it('validates only blocks the user can edit', async () => {
       const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
 

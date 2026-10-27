@@ -49,8 +49,9 @@ vi.mock('@/utils/helpers', () => ({
   METADATA_FIELDS: ['user_created', 'date_created', 'user_updated', 'date_updated']
 }));
 
-// Mock validation
-vi.mock('@/utils/validation', () => ({
+// Mock validation (the id helpers stay real)
+vi.mock('@/utils/validation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/validation')>()),
   isValidCollection: vi.fn((collection) => !!collection && typeof collection === 'string')
 }));
 
@@ -262,6 +263,28 @@ describe('useUIHelpers', () => {
       const fields = helpers.getFieldsForItem(item);
       
       expect(fields).toEqual([]);
+    });
+  });
+
+  describe('Field permissions', () => {
+    it('hides unreadable fields and shows fields the user may not write read-only (native rules)', () => {
+      const getFieldPermissions = vi.fn(() => ({ readable: ['title', 'content'], writable: ['title'] }));
+      const helpers = useUIHelpers({ ...ctx, permissions: { getFieldPermissions } } as unknown as ExpandableBlocksContext);
+
+      const fields = helpers.getFieldsForItem({ id: 1, collection: 'content_text', item: { id: 101 } });
+
+      expect(fields.map((field) => [field.field, field.meta?.readonly === true])).toEqual([['title', false], ['content', true]]);
+      expect(getFieldPermissions).toHaveBeenCalledWith('content_text', false);
+    });
+
+    it('asks for the create permission for a block that will be created', () => {
+      const getFieldPermissions = vi.fn(() => ({ readable: null, writable: null }));
+      const helpers = useUIHelpers({ ...ctx, permissions: { getFieldPermissions } } as unknown as ExpandableBlocksContext);
+
+      helpers.getFieldsForItem({ id: 'new_1', collection: 'content_text', item: {} });
+      helpers.getFieldsForItem({ id: 'existing_1', collection: 'content_text', item: { id: 7 } });
+
+      expect(getFieldPermissions.mock.calls).toEqual([['content_text', true], ['content_text', false]]);
     });
   });
 

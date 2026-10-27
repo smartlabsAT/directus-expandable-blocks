@@ -28,7 +28,7 @@ import type {
   DirectusNotificationsStore,
   DirectusUserStore
 } from '../types';
-import type { ExpandableBlocksContext } from '../types/composable-context';
+import type { ExpandableBlocksContext, FieldPermissions } from '../types/composable-context';
 
 // Use the UseExpandableBlocksProps from types/index.ts instead
 import type { UseExpandableBlocksProps as BaseProps } from '../types';
@@ -39,6 +39,8 @@ export interface UseExpandableBlocksProps extends BaseProps {
 
 /** Query parameter Directus uses for the content version being edited */
 const VERSION_QUERY_PARAM = 'version';
+/** Field list of a permission that covers every field */
+const ALL_FIELDS = '*';
 
 export function useExpandableBlocks(
   props: UseExpandableBlocksProps,
@@ -262,6 +264,7 @@ export function useExpandableBlocks(
       canDeleteItem,
       canReadCollection,
       canUpdateCollection,
+      getFieldPermissions,
       ...rowAccess
     }
   };
@@ -414,6 +417,22 @@ export function useExpandableBlocks(
     if (!item.collection) return true;
     const willBeCreated = isNewItem(item) && !isExistingLink(item.id);
     return willBeCreated ? canCreateCollection(item.collection) : canUpdateCollection(item.collection);
+  }
+
+  /**
+   * Fields the user may read and write in a block form - the app's form rules: unreadable fields are
+   * hidden, fields outside the create (new item) or update permission are read-only; admins and '*'
+   * are unrestricted (null)
+   */
+  function getFieldPermissions(collection: string, willBeCreated: boolean): FieldPermissions {
+    if (!permissionsStore?.getPermission || userStore?.isAdmin === true) return { readable: null, writable: null };
+
+    const readFields = permissionsStore.getPermission(collection, 'read')?.fields;
+    const writeFields = permissionsStore.getPermission(collection, willBeCreated ? 'create' : 'update')?.fields;
+    return {
+      readable: readFields && !readFields.includes(ALL_FIELDS) ? readFields : null,
+      writable: writeFields?.includes(ALL_FIELDS) ? null : (writeFields ?? []),
+    };
   }
 
   // Check if user can delete a specific collection
@@ -608,6 +627,7 @@ export function useExpandableBlocks(
     canUpdateItem,
     canDeleteItem,
     canEditItem,
+    getFieldPermissions,
     
     // Actions from blockActions
     toggleExpand: blockActions.toggleExpand,

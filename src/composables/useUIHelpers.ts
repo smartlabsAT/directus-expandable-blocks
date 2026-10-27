@@ -1,6 +1,6 @@
 import { logger } from '../utils/logger-wrapper';
 import { extractItemTitle, getActualItemId, getActualItem, getItemCollection, METADATA_FIELDS } from '../utils/helpers';
-import { isValidCollection } from '../utils/validation';
+import { isExistingLink, isTemporaryId, isValidCollection } from '../utils/validation';
 import type { JunctionRecord, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
@@ -57,19 +57,30 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
       return [];
     }
     
+    // Field permissions as the app applies them to forms: a block whose item will be created
+    // follows the create permission, an existing (also a linked) item the update permission
+    const willBeCreated = isTemporaryId(item.id) && !isExistingLink(item.id);
+    const permissions = ctx.permissions?.getFieldPermissions?.(collection, willBeCreated);
+
     return fieldsStore.getFieldsForCollection(collection)
       .filter((field: any) => {
         if (field.meta?.hidden || field.meta?.readonly) return false;
         if (METADATA_FIELDS.includes(field.field)) return false;
         if (field.field === 'status') return false; // Status is shown in block header
         if (!field.meta?.interface) return false;
+        if (permissions?.readable && !permissions.readable.includes(field.field)) return false;
         
         if (mergedOptions.value?.showFieldsFilter && mergedOptions.value?.showFieldsFilter.length > 0) {
           return mergedOptions.value?.showFieldsFilter.includes(field.field);
         }
         
         return true;
-      });
+      })
+      .map((field: any) =>
+        permissions?.writable && !permissions.writable.includes(field.field)
+          ? { ...field, meta: { ...field.meta, readonly: true } }
+          : field
+      );
   }
 
   // Status helpers

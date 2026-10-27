@@ -81,6 +81,15 @@ describe('useBlockValidation', () => {
     expect(updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', []);
   });
 
+  it('does not validate fields the user may not write (shown read-only)', () => {
+    const readOnly = { ...headline, meta: { ...headline.meta, readonly: true } };
+    const { updateNestedValidationErrors } = setup([{ id: 'new_1', collection: 'headline', item: {} }], {
+      getFieldsForItem: () => [readOnly]
+    });
+
+    expect(updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', []);
+  });
+
   it('updates the errors when a block is edited', async () => {
     const { items, updateNestedValidationErrors } = setup([{ id: 'new_1', collection: 'headline', item: {} }]);
 

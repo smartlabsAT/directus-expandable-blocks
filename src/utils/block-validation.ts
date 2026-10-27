@@ -25,6 +25,7 @@ export interface ValidatableField {
     required?: boolean | null;
     conditions?: FieldConditionLike[] | null;
     hidden?: boolean | null;
+    readonly?: boolean | null;
     group?: string | null;
     special?: string[] | null;
   } | null;

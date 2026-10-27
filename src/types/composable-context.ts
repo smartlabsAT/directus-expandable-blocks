@@ -112,6 +112,16 @@ export interface PermissionFunctions {
   isDeletedItem: (item: JunctionRecord) => boolean;
   /** The row references an item this user cannot see (it may well exist) */
   isRestrictedItem: (item: JunctionRecord) => boolean;
+  /** Fields of a collection the user may read and write (null = no restriction) */
+  getFieldPermissions: (collection: string, willBeCreated: boolean) => FieldPermissions;
+}
+
+/** Field-level permissions of one collection and action, as the app applies them to forms */
+export interface FieldPermissions {
+  /** Fields the user may read; others are not shown */
+  readable: string[] | null;
+  /** Fields the user may write; others are shown read-only */
+  writable: string[] | null;
 }
 
 /**

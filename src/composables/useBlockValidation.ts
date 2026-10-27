@@ -83,7 +83,8 @@ export function useBlockValidation(deps: BlockValidationDeps) {
         if (!original || Object.keys(diffItemFields(original as ItemRecord, item as ItemRecord)).length === 0) continue;
       }
 
-      const fields = deps.getFieldsForItem(row);
+      // Read-only fields (no write permission) cannot be filled in here
+      const fields = deps.getFieldsForItem(row).filter((field) => field.meta?.readonly !== true);
       const errors = validateBlockItem(item, fields, isNew);
       if (errors.length > 0) errorsByRow.set(deps.getItemId(row), { errors, fields });
     }
