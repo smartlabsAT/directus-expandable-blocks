@@ -411,6 +411,53 @@ describe('useBlockActions', () => {
     });
   });
 
+  describe('addAsNewItems (Add Existing -> Copy)', () => {
+    it('copies every selected item with its relations through the copy service (B1)', async () => {
+      mockBuildItemCopy
+        .mockResolvedValueOnce({ item: { title: 'A (Copy)', translations: [{ languages_code: 'de' }] }, skipped: [] })
+        .mockResolvedValueOnce({ item: { title: 'B (Copy)' }, skipped: [] });
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A', translations: [28, 29] }, { id: 8, title: 'B' }]);
+
+      expect(mockBuildItemCopy).toHaveBeenNthCalledWith(1, expect.any(Object), 'content_text', 7, {});
+      expect(mockBuildItemCopy).toHaveBeenNthCalledWith(2, expect.any(Object), 'content_text', 8, {});
+      const added = ctx.state.items.value.slice(2);
+      expect(added.map((row) => row.id)).toEqual([expect.stringMatching(/^new_/), expect.stringMatching(/^new_/)]);
+      expect(added.map((row) => row.item)).toEqual([{ title: 'A (Copy)', translations: [{ languages_code: 'de' }] }, { title: 'B (Copy)' }]);
+    });
+
+    it('tells which relations could not be copied', async () => {
+      mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'A (Copy)' }, skipped: ['translations'] });
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'No access to: translations');
+    });
+
+    it('keeps the list unchanged when copying fails', async () => {
+      mockBuildItemCopy.mockRejectedValueOnce(new Error('Forbidden'));
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it('does nothing while the blocks reload', async () => {
+      ctx.state.isReloading.value = true;
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+    });
+  });
+
   describe('removeAllDeletedItems', () => {
     it('removeAllDeletedItems stages the removal instead of calling the API', async () => {
       ctx.state.items.value = [

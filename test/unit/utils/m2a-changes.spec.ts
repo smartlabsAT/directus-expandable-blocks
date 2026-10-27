@@ -107,7 +107,7 @@ describe('applyM2AValue', () => {
       ['text', 'Draft block'], ['headline', 'B (draft)'],
     ]);
     // Re-emitting the untouched state reproduces the staged value exactly
-    expect(mergeChanges(buildM2AChanges(applied.rows, baselineOf(A, B), ctx(), applied.linkBaselines), applied.passthrough))
+    expect(mergeChanges(buildM2AChanges(applied.rows, baselineOf(A, B), ctx(), applied.linkBaselines), applied.passthrough, 'id'))
       .toEqual({ create: [{ collection: 'text', item: { title: 'Draft block' }, sort: 1 }], update: value.update, delete: [1] });
   });
 
@@ -143,6 +143,20 @@ describe('re-emitting a version (M2)', () => {
     const applied = applyM2AValue(baseline, value, ctx());
     return mergeChanges(buildM2AChanges(applied.rows, baseline, ctx(), applied.linkBaselines), applied.passthrough, 'id');
   };
+
+  it('re-emits a legacy full array with the meaning it had (sort renumbering aside)', () => {
+    // A edited (object), B kept (bare key), 99 not loaded (bare key), a new block, HIDDEN missing
+    const legacy = [{ id: 1, collection: 'headline', item: { id: 11, title: 'A2' }, sort: 0 }, 2, 99, { collection: 'text', item: { title: 'New' } }];
+    const withoutSort = (changes: ReturnType<typeof createEmptyChanges>) => ({
+      create: changes.create.map(({ sort: _sort, ...rest }) => rest),
+      // a sort-only update disappears; a bare re-link ({ id }) stays
+      update: changes.update.flatMap(({ sort, ...rest }) => (Object.keys(rest).length > 1 || sort === undefined ? [rest] : [])),
+      delete: changes.delete,
+    });
+
+    expect(withoutSort(reEmit(baselineOf(A, B, HIDDEN), legacy)))
+      .toEqual(withoutSort(legacyArrayToChanges(legacy, baselineOf(A, B, HIDDEN), ctx())));
+  });
 
   it('keeps version edits of a block the user cannot read', () => {
     const value = { create: [], update: [{ id: 3, collection: 'headline', item: { id: 5003, title: 'Edited by someone who can read it' } }], delete: [] };

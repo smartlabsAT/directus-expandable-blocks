@@ -560,6 +560,21 @@ describe('useExpandableBlocks', () => {
       expect(useExpandableBlocks(props, emit).getFieldPermissions('headline', false)).toEqual({ readable: null, writable: null });
     });
 
+    it('validates exactly the fields the block form shows (hidden, read-only and filtered fields stay out)', async () => {
+      const { useUIHelpers } = vi.mocked(await import('@/composables/useUIHelpers'));
+      const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
+      const formFields = [{ field: 'headline', meta: { required: true } }];
+      const getFieldsForItem = vi.fn(() => formFields);
+      useUIHelpers.mockReturnValueOnce({ getFieldsForItem, getItemTitle: vi.fn(() => 'Title') } as never);
+
+      useExpandableBlocks(props, emit);
+      const deps = useBlockValidation.mock.calls.at(-1)![0];
+      const row = { id: 'new_1', collection: 'headline', item: {} };
+
+      expect(deps.getFieldsForItem(row)).toBe(formFields);
+      expect(getFieldsForItem).toHaveBeenCalledWith(row);
+    });
+
     it('validates only blocks the user can edit', async () => {
       const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
 
