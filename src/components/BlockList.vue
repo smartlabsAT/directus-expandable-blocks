@@ -18,7 +18,7 @@
           :disabled="disabled"
           :compact-mode="compactMode"
           :can-read="hasAccess(item)"
-          :can-update="canUpdateItem(item)"
+          :can-update="canEditItem(item)"
           :is-deleted="isDeletedItem(item)"
           :usage-data="getBlockUsageData(item)"
           :validation-errors="getBlockErrors(item)"
@@ -54,7 +54,7 @@
                   :current-status="hasAccess(item) ? getItemStatus(item) : 'unknown'"
                   :status-label="hasAccess(item) ? getStatusLabel(getItemStatus(item)) : '—'"
                   :statuses="availableStatuses"
-                  :allow-change="allowStatusChange && !disabled && hasAccess(item) && canUpdateItem(item)"
+                  :allow-change="allowStatusChange && !disabled && hasAccess(item) && canEditItem(item)"
                   @update-status="$emit('update-status', item, index, $event)"
                 />
               </template>
@@ -163,6 +163,8 @@ const formatFieldName = (fieldName: string) => props.expandableBlocks.formatFiel
 const getBlockUsageData = (item: JunctionRecord) => props.expandableBlocks.getBlockUsageData(item);
 const canReadItem = (item: JunctionRecord) => props.expandableBlocks.canReadItem(item);
 const canUpdateItem = (item: JunctionRecord) => props.expandableBlocks.canUpdateItem(item);
+/** New blocks follow the create permission, existing ones the update permission */
+const canEditItem = (item: JunctionRecord) => props.expandableBlocks.canEditItem(item);
 const canDeleteItem = (item: JunctionRecord) => props.expandableBlocks.canDeleteItem(item);
 const isDeletedItem = (item: JunctionRecord) => props.expandableBlocks.isDeletedItem(item);
 const isRestrictedItem = (item: JunctionRecord) => props.expandableBlocks.isRestrictedItem(item);

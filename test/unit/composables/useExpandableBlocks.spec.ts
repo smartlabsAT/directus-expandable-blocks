@@ -461,6 +461,43 @@ describe('useExpandableBlocks', () => {
     });
   });
 
+  describe('Edit permissions', () => {
+    it('lets a role that may create but not update fill in its new blocks', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({ getFieldsForCollection: () => [] }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({ getCollection: () => null }),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+        usePermissionsStore: () => ({ hasPermission: (_collection: string, action: string) => action === 'create' })
+      });
+      const vue = await import('vue');
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      useBlockState.mockReturnValueOnce(blockStateMock(vue, {
+        // Temporary row ids, as useBlockState marks them
+        isNewItem: vi.fn((item: { id: unknown }) => /^(new_|dup_|existing_)/.test(String(item.id)))
+      }));
+
+      const composable = useExpandableBlocks(props, emit);
+
+      expect(composable.canEditItem({ id: 'new_1', collection: 'headline', item: {} })).toBe(true);
+      expect(composable.canEditItem({ id: 'dup_1', collection: 'headline', item: {} })).toBe(true);
+      expect(composable.canEditItem({ id: 3, collection: 'headline', item: { id: 13 } })).toBe(false);
+      // A linked existing item is updated, not created
+      expect(composable.canEditItem({ id: 'existing_1', collection: 'headline', item: { id: 14 } })).toBe(false);
+    });
+
+    it('validates only blocks the user can edit', async () => {
+      const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
+
+      const composable = useExpandableBlocks(props, emit);
+      const deps = useBlockValidation.mock.calls.at(-1)![0];
+
+      expect(deps.canEditRow).toEqual(expect.any(Function));
+      expect(deps.canEditRow).toBe(composable.canEditItem);
+    });
+  });
+
   describe('Version detection', () => {
     it('follows a version switch on Directus 11, which passes no version to interfaces', async () => {
       const { createRouter, createMemoryHistory } = await import('vue-router');

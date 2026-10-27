@@ -275,7 +275,8 @@ export function useExpandableBlocks(
     getOriginalItem: (rowId) => getBaselineRow(rowId)?.item ?? linkBaselines.value.get(rowId) ?? null,
     getFieldsForItem: (row) => uiHelpers.getFieldsForItem(row),
     getItemTitle: (row) => uiHelpers.getItemTitle(row),
-    isEnabled: () => !props.disabled
+    isEnabled: () => !props.disabled,
+    canEditRow: canEditItem
   });
   const permissions = usePermissionChecks(computed(() => mergedOptions.value));
   
@@ -375,6 +376,22 @@ export function useExpandableBlocks(
     return canUpdateCollection(collection);
   }
   
+  // Check if user can create items in a collection
+  function canCreateCollection(collection: string): boolean {
+    if (!permissionsStore) return true; // If no permissions store, assume full access
+    return permissionsStore.hasPermission(collection, 'create');
+  }
+
+  /**
+   * Whether the user may fill in a block's fields: a block whose item will be created needs the
+   * create permission, an existing item - also one linked from the selector - the update permission
+   */
+  function canEditItem(item: JunctionRecord): boolean {
+    if (!item.collection) return true;
+    const willBeCreated = isNewItem(item) && !isExistingLink(item.id);
+    return willBeCreated ? canCreateCollection(item.collection) : canUpdateCollection(item.collection);
+  }
+
   // Check if user can delete a specific collection
   function canDeleteCollection(collection: string): boolean {
     if (!permissionsStore) return true; // If no permissions store, assume full access
@@ -570,6 +587,7 @@ export function useExpandableBlocks(
     canReadItem,
     canUpdateItem,
     canDeleteItem,
+    canEditItem,
     
     // Actions from blockActions
     toggleExpand: blockActions.toggleExpand,

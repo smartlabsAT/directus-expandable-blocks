@@ -42,6 +42,8 @@ export interface BlockValidationDeps {
    * comparison dialog) must not report: they share the field's error slot with the editing form.
    */
   isEnabled?: () => boolean;
+  /** Whether the user may fill in the block's fields (create/update permission); others are not validated */
+  canEditRow?: (row: JunctionRecord) => boolean;
   /** Defaults to the nested validation Directus' item form provides */
   nestedValidation?: NestedValidation;
 }
@@ -71,6 +73,8 @@ export function useBlockValidation(deps: BlockValidationDeps) {
 
     for (const row of deps.items.value) {
       if (!row || !isItemObject(row.item)) continue;
+      // Fields the user cannot fill in must not block a save they cannot fix
+      if (deps.canEditRow && !deps.canEditRow(row)) continue;
       const item = row.item as Record<string, unknown>;
       const isNew = deps.isNewItem(row);
 

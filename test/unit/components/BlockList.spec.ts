@@ -80,6 +80,7 @@ const mockExpandableBlocks = {
   formatFieldName: vi.fn((name) => name),
   canReadItem: vi.fn(() => true),
   canUpdateItem: vi.fn(() => true),
+  canEditItem: vi.fn(() => true),
   canDeleteItem: vi.fn(() => true),
   getBlockUsageData: vi.fn(() => null),
   hasAnyUsageIndicator: false
@@ -322,6 +323,17 @@ describe('BlockList.vue', () => {
 
       expect(wrapper.findComponent({ name: 'block-actions' }).props('disabled')).toBe(true);
       expect(wrapper.findComponent({ name: 'block-status' }).props('allowChange')).toBe(false);
+    });
+  });
+
+  describe('Edit permission', () => {
+    it('lets the form of a new block follow the create permission, not the update permission', () => {
+      const wrapper = createWrapper({
+        modelValue: [{ id: 'new_1', collection: 'headline', item: {} }],
+        expandableBlocks: { ...mockExpandableBlocks, canUpdateItem: vi.fn(() => false), canEditItem: vi.fn(() => true) }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-item' }).props('canUpdate')).toBe(true);
     });
   });
 

@@ -73,6 +73,14 @@ describe('useBlockValidation', () => {
     expect(updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', []);
   });
 
+  it('does not validate blocks the user cannot edit (their fields could never be filled in)', () => {
+    const { updateNestedValidationErrors } = setup([{ id: 'new_1', collection: 'headline', item: {} }], {
+      canEditRow: () => false
+    });
+
+    expect(updateNestedValidationErrors).toHaveBeenLastCalledWith('blocks', []);
+  });
+
   it('updates the errors when a block is edited', async () => {
     const { items, updateNestedValidationErrors } = setup([{ id: 'new_1', collection: 'headline', item: {} }]);
 
