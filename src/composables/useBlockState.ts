@@ -42,6 +42,8 @@ export function useBlockState(options: BlockStateOptions) {
   const expandedItems = ref<string[]>([]);
   const loading = ref<Record<string | number, boolean>>({});
   const isReloading = ref(false);
+  /** The last load failed: the list may be stale, so nothing is emitted until a load succeeds */
+  const loadFailed = ref(false);
 
   // Baseline and staged values
   const baseline = shallowRef<Map<string, BaselineRow>>(new Map());
@@ -110,7 +112,8 @@ export function useBlockState(options: BlockStateOptions) {
    * a key array - cannot deselect rows other editors added before the version is promoted.
    */
   function emitCurrentState(source: string): void {
-    if (!options.relation.value) return; // fail closed: never emit for an unresolved relation
+    // Fail closed: never emit for an unresolved relation or a list that could not be loaded
+    if (!options.relation.value || loadFailed.value) return;
 
     const changes = buildChanges();
     const value: M2AFieldValue = isEmptyChanges(changes)
@@ -199,6 +202,7 @@ export function useBlockState(options: BlockStateOptions) {
     expandedItems,
     loading,
     isReloading,
+    loadFailed,
     baseline,
     linkBaselines,
     passthrough,

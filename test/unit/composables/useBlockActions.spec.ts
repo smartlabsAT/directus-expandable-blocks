@@ -360,6 +360,47 @@ describe('useBlockActions', () => {
     });
   });
 
+  describe('while the blocks reload', () => {
+    it('ignores edits, so the reload cannot overwrite them silently', async () => {
+      ctx.state.isReloading.value = true;
+      ctx.ui.isVersion = ref(false);
+      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      const actions = useBlockActions(ctx);
+      const [first] = ctx.state.items.value;
+
+      actions.unlinkItem(first, 0);
+      await actions.deleteItemWithConfirmation(first, 0, { deleteContent: false });
+      actions.addExistingItems('content_text', [{ id: 9, title: 'Picked' }]);
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it('ignores edits after a failed load, so a stale list is never emitted', () => {
+      ctx.state.loadFailed = ref(true);
+      const actions = useBlockActions(ctx);
+
+      actions.unlinkItem(ctx.state.items.value[0], 0);
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it('does not insert a copy when the blocks were reloaded while it was built', async () => {
+      let resolveCopy: (value: unknown) => void = () => {};
+      mockBuildItemCopy.mockReturnValueOnce(new Promise((resolve) => { resolveCopy = resolve; }));
+      const actions = useBlockActions(ctx);
+
+      const done = actions.duplicateItem(ctx.state.items.value[0], 0);
+      ctx.state.isReloading.value = true;
+      resolveCopy({ item: { title: 'Block 1 (Copy)' }, skipped: [] });
+      await done;
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+  });
+
   describe('removeAllDeletedItems', () => {
     it('removeAllDeletedItems stages the removal instead of calling the API', async () => {
       ctx.state.items.value = [

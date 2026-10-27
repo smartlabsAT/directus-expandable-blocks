@@ -29,7 +29,7 @@ function isKeyList(value: unknown): value is PrimaryKey[] {
  */
 export function useM2AData(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
-  const { isReloading } = ctx.state;
+  const { isReloading, loadFailed } = ctx.state;
   const { setBaseline } = ctx.stateFns;
   const { api, props, stores: { relationsStore, fieldsStore, collectionsStore, notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { mergedOptions } = ctx.ui;
@@ -372,8 +372,11 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       if (token !== loadToken) return;
 
       setBaseline(rows, applied, value);
+      loadFailed.value = false;
     } catch (error) {
       logger.error('Failed to load blocks', error);
+      // The list would show a stale state: lock editing instead of emitting it over the field value
+      if (token === loadToken) loadFailed.value = true;
       notifyError('Blocks could not be loaded', 'Reload the page. Nothing was changed.');
     } finally {
       if (token === loadToken) isReloading.value = false;

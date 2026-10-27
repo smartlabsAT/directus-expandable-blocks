@@ -87,6 +87,7 @@ const mockExpandableBlocks = {
   deleteDialog: ref(false),
   itemToDelete: ref(null),
   deletedItemsCount: ref(0),
+  loadFailed: ref(false),
   mergedOptions: ref({
     compactMode: false,
     isAllowedDuplicate: true,
@@ -198,6 +199,7 @@ describe('interface.vue', () => {
     mockExpandableBlocks.loading.value = {};
     mockExpandableBlocks.deleteDialog.value = false;
     mockExpandableBlocks.canAddMoreBlocks.value = true;
+    mockExpandableBlocks.loadFailed.value = false;
   });
 
   describe('Rendering', () => {
@@ -246,6 +248,18 @@ describe('interface.vue', () => {
         { collection: 'content_text', name: 'Text Block' }
       ]);
       expect(addButton.props('canAdd')).toBe(false);
+    });
+  });
+
+  describe('Failed load', () => {
+    it('says the blocks could not be loaded and locks editing', () => {
+      mockExpandableBlocks.loadFailed.value = true;
+
+      const wrapper = createWrapper();
+
+      expect(wrapper.find('.load-failed-notice').text()).toContain('Blocks could not be loaded');
+      expect(wrapper.findComponent({ name: 'block-list' }).props('disabled')).toBe(true);
+      expect(wrapper.findComponent({ name: 'add-block-button' }).props('disabled')).toBe(true);
     });
   });
 

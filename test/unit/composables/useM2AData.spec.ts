@@ -84,6 +84,7 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
       expandedItems: state.expandedItems,
       loading: state.loading,
       isReloading: state.isReloading,
+      loadFailed: state.loadFailed,
       baseline: state.baseline
     },
     stateFns: {
@@ -261,6 +262,23 @@ describe('useM2AData', () => {
 
       expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
       expect(state.items.value.map((row) => row.id)).toEqual([1, 2]);
+    });
+
+    it('locks the list after a failed load so the stale state is never emitted', async () => {
+      const { m2aData, api, state, emit } = createM2AFixture({ baselineRows: [ROW_A, ROW_B] });
+      await m2aData.reload(undefined);
+      // Not retried by the API client (a network error would be)
+      api.get.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { response: { status: 403 } }));
+
+      // A version delta arrives, but the blocks cannot be reloaded to show it
+      await m2aData.reload({ create: [], update: [], delete: [1] });
+      state.emitCurrentState('test');
+
+      expect(state.loadFailed.value).toBe(true);
+      expect(emit).not.toHaveBeenCalled();
+
+      await m2aData.reload({ create: [], update: [], delete: [1] });
+      expect(state.loadFailed.value).toBe(false);
     });
 
     it('loads display data for existing items a staged value links', async () => {

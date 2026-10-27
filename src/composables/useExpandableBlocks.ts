@@ -166,6 +166,7 @@ export function useExpandableBlocks(
     expandedItems,
     loading,
     isReloading,
+    loadFailed,
     baseline,
     linkBaselines,
     isBlockDirty,
@@ -206,6 +207,7 @@ export function useExpandableBlocks(
       expandedItems,
       loading,
       isReloading,
+      loadFailed,
       baseline
     },
     stateFns: {
@@ -574,6 +576,7 @@ export function useExpandableBlocks(
       deleteDialog,
       itemToDelete,
       isReloading,
+      loadFailed,
       isVersion,
       mergedOptions,
       availableStatuses,

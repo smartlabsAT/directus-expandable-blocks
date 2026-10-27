@@ -6,6 +6,11 @@
     </v-notice>
 
     <template v-else>
+    <!-- The last load failed: the list may be stale, so editing stays locked -->
+    <v-notice v-if="loadFailed" type="danger" icon="error" class="load-failed-notice">
+      Blocks could not be loaded. Reload the page - nothing was changed.
+    </v-notice>
+
     <!-- Deleted Items Notice -->
     <v-notice
       v-if="deletedItemsCount > 0"
@@ -21,7 +26,7 @@
         <v-button
           small
           kind="danger"
-          :disabled="disabled || isReloading"
+          :disabled="disabled || isReloading || loadFailed"
           @click="removeAllDeletedItems"
         >
           Remove All Deleted References
@@ -34,7 +39,7 @@
         :expanded-items="expandedItems"
         :loading="loading"
         :sortable="sortable && canSort"
-        :disabled="disabled || isReloading"
+        :disabled="disabled || isReloading || loadFailed"
         :compact-mode="mergedOptions?.compactMode ?? false"
         :show-item-id="shouldShowItemId"
         :show-collection-name="shouldShowCollectionName"
@@ -54,7 +59,7 @@
     />
 
     <add-block-button
-        :disabled="disabled || isReloading || !canAddBlocks"
+        :disabled="disabled || isReloading || loadFailed || !canAddBlocks"
         :collections="allowedCollectionsWithPermissions"
         :collections-for-existing="allowedCollectionsForExistingWithPermissions"
         :can-add="canAddMoreBlocks && canAddBlocks"
@@ -168,6 +173,7 @@ const {
   deletedItemsCount,
   relationUnavailable,
   isReloading,
+  loadFailed,
   isVersion,
 
   // Computed

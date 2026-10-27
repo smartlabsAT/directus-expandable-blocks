@@ -24,7 +24,7 @@ import type { ExpandableBlocksContext } from '../types/composable-context';
  */
 export function useBlockActions(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
-  const { items, expandedItems, loading } = ctx.state;
+  const { items, expandedItems, loading, isReloading } = ctx.state;
   const { getItemId, emitCurrentState, discardBlock, rememberLinkBaseline } = ctx.stateFns;
   const { api, props, stores: { notificationsStore, fieldsStore, relationsStore, collectionsStore }, helpers: { m2aHelper }, getItemPrimaryKeyField } = ctx.deps;
   const { mergedOptions, canAddMoreBlocks } = ctx.ui;
@@ -49,6 +49,24 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     if (skipped.length > 0) {
       notifyWarning('Copied without some relations', `No access to: ${skipped.join(', ')}`);
     }
+  }
+
+  /**
+   * Whether the list must not be edited: a read-only field, a reload in progress (it would replace
+   * the edit) or a failed load (the list may be stale)
+   */
+  function isLocked(): boolean {
+    return !!props.disabled || isReloading.value || !!ctx.state.loadFailed?.value;
+  }
+
+  /**
+   * After an awaited copy: when the list was reloaded meanwhile (or became read-only), the result
+   * is not inserted - the reload would replace it - and the user is asked to repeat the action
+   */
+  function stillEditable(action: string): boolean {
+    if (!isLocked()) return true;
+    notifyWarning('Blocks were reloaded', `Please ${action} again.`);
+    return false;
   }
 
   // Create notification helpers bound to the notifications store
@@ -81,7 +99,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Update item data and handle dirty state
    */
   function updateItem(index: number, newData: Partial<ItemRecord>): void {
-    if (props.disabled) return;
+    if (isLocked()) return;
     
     const currentItem = items.value[index];
     if (!currentItem) {
@@ -113,7 +131,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Add a new block of the specified collection type
    */
   function addNewItem(collection: string): void {
-    if (props.disabled) return;
+    if (isLocked()) return;
     
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
@@ -153,6 +171,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Unassign a block: removes it from this list and keeps its item (staged until save)
    */
   function unlinkItem(item: JunctionRecord, _index: number): void {
+    if (isLocked()) return;
     const itemId = getItemId(item);
     removeRow(itemId);
     emitCurrentState('unlinkItem');
@@ -167,7 +186,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Rows whose item the user merely cannot see are kept - other users still see those blocks.
    */
   function removeAllDeletedItems(): void {
-    if (props.disabled) return;
+    if (isLocked()) return;
 
     const isDeleted = (item: JunctionRecord) => ctx.permissions?.isDeletedItem(item) ?? item?.item === null;
     const removedIds = items.value.filter(isDeleted).map(getItemId);
@@ -188,7 +207,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Duplicate an existing block
    */
   async function duplicateItem(item: JunctionRecord, _index: number): Promise<void> {
-    if (props.disabled) return;
+    if (isLocked()) return;
 
     // Check if we can add more blocks
     if (!canAddMoreBlocks.value) {
@@ -228,6 +247,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         // Item that exists only here: copied from its data, never with keys of existing related rows
         itemCopy = buildLocalItemCopy(copyDeps(), collection, actualItem as ItemRecord) as ItemRecord;
       }
+      if (!stillEditable('duplicate the block')) return;
 
       // Create new junction record with temporary ID (no API calls)
       const newItem: JunctionRecord = {
@@ -262,7 +282,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Update item status
    */
   async function updateItemStatus(item: JunctionRecord, index: number, newStatus: string): Promise<void> {
-    if (props.disabled) return;
+    if (isLocked()) return;
     
     try {
       const actualItem = getActualItem(item);
@@ -309,7 +329,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Discard changes for a specific block
    */
   function discardChanges(item: JunctionRecord, _index: number): void {
-    if (props.disabled) return;
+    if (isLocked()) return;
 
     const blockId = getItemId(item);
     if (!ctx.stateFns.getBaselineRow(blockId)) {
@@ -380,7 +400,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Handle sort order changes
    */
   function onSort(): void {
-    if (props.disabled) return;
+    if (isLocked()) return;
     
     // Emit changes (sort values are planned from the list order)
     emitCurrentState('onSort');
@@ -392,7 +412,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * @param selectedItems - Array of full item objects to add
    */
   function addExistingItems(collection: string, selectedItems: ItemRecord[]): void {
-    if (props.disabled) return;
+    if (isLocked()) return;
 
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
@@ -461,7 +481,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * @param selectedItems - Array of full item objects to copy
    */
   async function addAsNewItems(collection: string, selectedItems: ItemRecord[]): Promise<void> {
-    if (props.disabled) return;
+    if (isLocked()) return;
 
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
@@ -493,6 +513,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       notifyError('Error', 'Failed to copy the selected items');
       return;
     }
+    if (!stillEditable('add the copies')) return;
     notifySkippedRelations([...skipped]);
 
     // Create junction entries for the prepared copies
@@ -593,7 +614,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     _index: number,
     options: { deleteContent: boolean; otherUsages?: number }
   ): Promise<void> {
-    if (props.disabled) return;
+    if (isLocked()) return;
 
     const rowId = getItemId(item);
     if (options.deleteContent && !(await deleteRelatedItem(item, rowId))) return;

@@ -22,6 +22,8 @@ export interface BlockStateContext {
   loading: Ref<Record<string | number, boolean>>;
   /** True while the baseline is (re)loaded from the API */
   isReloading: Ref<boolean>;
+  /** The last load failed; editing stays locked until a load succeeds */
+  loadFailed: Ref<boolean>;
   /** Junction rows as last loaded from the API (never mutated) */
   baseline: Ref<Map<string, BaselineRow>>;
 }
