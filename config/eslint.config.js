@@ -4,6 +4,12 @@ import typescriptParser from '@typescript-eslint/parser';
 import vue from 'eslint-plugin-vue';
 import vueParser from 'vue-eslint-parser';
 
+/** Template literals that put dynamic values into request or admin paths without encodedPath. */
+const UNENCODED_PATH_RULE = {
+  selector: 'TemplateLiteral[expressions.length>0][quasis.0.value.raw=/^\\/(items|fields|collections|presets|expandable-blocks-api|admin)\\//]:not(TaggedTemplateExpression > TemplateLiteral)',
+  message: 'Build request and admin paths with the encodedPath tag (or getAdminItemUrl) from src/utils/url-safety.ts so every segment is encoded.'
+};
+
 export default [
   js.configs.recommended,
   {
@@ -50,6 +56,7 @@ export default [
         // Browser types
         Document: 'readonly',
         HTMLElement: 'readonly',
+        HTMLAnchorElement: 'readonly',
         HTMLImageElement: 'readonly',
         HTMLInputElement: 'readonly',
         HTMLTextAreaElement: 'readonly',
@@ -112,6 +119,14 @@ export default [
       'vue/no-v-html': 'off',
       'no-console': ['warn', { allow: ['warn', 'error'] }],
       'no-unused-vars': 'off' // Use TypeScript's version instead
+    }
+  },
+  // Dynamic request and admin paths must encode every segment (src/utils/url-safety.ts)
+  {
+    files: ['src/**/*.{js,ts,vue}'],
+    rules: {
+      'no-restricted-syntax': ['error', UNENCODED_PATH_RULE],
+      'vue/no-restricted-syntax': ['error', UNENCODED_PATH_RULE]
     }
   },
   // Special rules for test files

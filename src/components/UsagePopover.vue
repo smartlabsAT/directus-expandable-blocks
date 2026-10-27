@@ -102,6 +102,7 @@
 import { computed } from 'vue';
 import { useStores } from '@directus/extensions-sdk';
 import { extractItemTitle } from '../utils/helpers';
+import { getAdminItemUrl, isSameOriginUrl, openUrlInNewTab } from '../utils/url-safety';
 
 interface UsageItem {
   id: string | number;
@@ -178,8 +179,10 @@ function handleItemClick(collection: string, item: UsageItem) {
 }
 
 function openInNewTab(collection: string, item: UsageItem) {
-  const url = item.edit_url || `/admin/content/${collection}/${item.id}`;
-  window.open(url, '_blank');
+  // edit_url comes from the usage API: only a same-origin http(s) URL is used, anything
+  // else falls back to the admin route built from collection and primary key.
+  const url = isSameOriginUrl(item.edit_url) ? item.edit_url : getAdminItemUrl(collection, item.id);
+  if (url) openUrlInNewTab(url);
 }
 
 function getPathArray(item: UsageItem): Array<{ collection: string; id: string | number; field?: string; }> {

@@ -176,7 +176,8 @@
                       {{ location.title || `${location.collection} #${location.id}` }}
                     </span>
                     <a
-                      :href="`/admin/content/${location.collection}/${location.id}`"
+                      v-if="getAdminItemUrl(location.collection, location.id)"
+                      :href="getAdminItemUrl(location.collection, location.id) ?? undefined"
                       target="_blank"
                       rel="noopener noreferrer"
                       class="location-link"
@@ -253,6 +254,7 @@ import { ref, computed, watch } from 'vue';
 import { isSameUsageLocation } from '../services/RelationChecker';
 import type { ItemUsageInfo, ItemUsageLocation, UsageUncheckedReason } from '../services/RelationChecker';
 import type { JunctionRecord } from '../types';
+import { getAdminItemUrl } from '../utils/url-safety';
 
 /** Consequence shown with every "cannot verify usage" explanation. */
 const UNCHECKED_USAGE_CONSEQUENCE =

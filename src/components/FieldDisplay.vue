@@ -248,8 +248,13 @@
 import { computed, watch, ref } from 'vue';
 import { createScopedLogger } from '../utils/logger-wrapper';
 import { htmlToPlainText, sanitizeRichTextHtml } from '../utils/html-sanitizer';
+import { isSameOriginUrl, NAVIGATION_PROTOCOLS, openUrlInNewTab, resolveAllowedUrl } from '../utils/url-safety';
+import { isItemObject } from '../utils/validation';
 
 const logger = createScopedLogger('FieldDisplay');
+
+/** Directus file primary keys are UUIDs. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Modal state
 const showImageModal = ref(false);
@@ -584,7 +589,7 @@ const imageUrl = computed(() => {
   
   // If it's a UUID (Directus file), construct the URL
   if (typeof props.value === 'string') {
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
+    if (UUID_PATTERN.test(props.value)) {
       return `/assets/${props.value}?fit=cover&width=300&height=300&quality=80`;
     }
     
@@ -624,7 +629,7 @@ const getFilename = computed(() => {
   // If it's a string value
   if (typeof props.value === 'string') {
     // Check if it's a UUID
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
+    if (UUID_PATTERN.test(props.value)) {
       // Return null to indicate no filename available
       return null;
     }
@@ -693,7 +698,7 @@ const fullSizeImageUrl = computed(() => {
   }
   
   // If it's a UUID (Directus file), construct the full size URL
-  if (typeof props.value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
+  if (typeof props.value === 'string' && UUID_PATTERN.test(props.value)) {
     return `/assets/${props.value}`;
   }
   
@@ -710,21 +715,35 @@ function handleImageError(event: Event) {
   img.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 24 24"%3E%3Cpath fill="%23999" d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/%3E%3C/svg%3E';
 }
 
+/**
+ * Download URL of the file value: the Directus asset for a file id, an http(s) URL for a
+ * URL value, otherwise null.
+ */
+function getDownloadUrl(): string | null {
+  const fileId = isItemObject(props.value) ? props.value.id : props.value;
+  if (typeof fileId === 'string' && UUID_PATTERN.test(fileId)) {
+    return `/assets/${fileId}?download`;
+  }
+
+  if (typeof props.value === 'string' && (props.value.startsWith('http') || props.value.startsWith('/'))) {
+    return resolveAllowedUrl(props.value, NAVIGATION_PROTOCOLS)?.href ?? null;
+  }
+
+  return null;
+}
+
 // Download file function
 function downloadFile() {
-  if (!props.value) return;
-  
-  let downloadUrl: string;
+  const downloadUrl = getDownloadUrl();
+  if (!downloadUrl) return;
 
-  // If it's a UUID (Directus file), construct the download URL
-  if (fieldType.value === 'uuid' || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
-    downloadUrl = `/assets/${props.value}?download`;
-  } else if (typeof props.value === 'string' && (props.value.startsWith('http') || props.value.startsWith('/'))) {
-    downloadUrl = props.value;
-  } else {
+  // Browsers ignore the download attribute for other origins and would navigate the editor
+  // away from unsaved changes, so external files open in a new tab without window.opener.
+  if (!isSameOriginUrl(downloadUrl)) {
+    openUrlInNewTab(downloadUrl);
     return;
   }
-  
+
   // Create a temporary link and trigger download
   const link = document.createElement('a');
   link.href = downloadUrl;

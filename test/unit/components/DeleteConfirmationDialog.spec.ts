@@ -189,6 +189,36 @@ describe('DeleteConfirmationDialog', () => {
     });
   });
 
+  describe('Usage location links', () => {
+    const hostileUsageInfo: ItemUsageInfo = {
+      totalCount: 3,
+      currentPageUsage: true,
+      locations: [
+        { collection: 'pages', id: 'page-123', field: 'blocks', title: 'Current Page' },
+        { collection: 'pages', id: 'a/b?c#d', field: 'blocks', title: 'Hostile key' },
+        { collection: '..', id: 'users', field: 'blocks', title: 'Dot collection' }
+      ],
+      canDelete: false
+    };
+
+    async function showLocationLinks() {
+      const wrapper = createWrapper({ usageInfo: hostileUsageInfo, item: mockItem });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      return wrapper.findAll('a.location-link').map((link) => link.attributes('href'));
+    }
+
+    it('encodes collection and primary key in the admin links', async () => {
+      expect(await showLocationLinks()).toContain('/admin/content/pages/a%2Fb%3Fc%23d');
+    });
+
+    it('renders no link for a location that cannot form a safe route', async () => {
+      expect(await showLocationLinks()).toEqual([
+        '/admin/content/pages/page-123',
+        '/admin/content/pages/a%2Fb%3Fc%23d'
+      ]);
+    });
+  });
+
   describe('Deletion Options', () => {
     it('should show deletion options when canProceed is true', () => {
       const canDeleteInfo = { ...mockUsageInfo, totalCount: 1, canDelete: true };

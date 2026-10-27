@@ -97,3 +97,64 @@ describe('FieldDisplay.vue rich text', () => {
     expect(wrapper.find('.wysiwyg-field .field-value').text()).toBe('Short');
   });
 });
+
+describe('FieldDisplay.vue file download', () => {
+  const FILE_ID = '0b5c1f2e-3a4d-4e5f-8a9b-0c1d2e3f4a5b';
+  const FILE_FIELD = { field: 'attachment', type: 'uuid', interface: 'file' };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function mountFile(value: unknown) {
+    return mount(FieldDisplay, {
+      props: { value: value as string, field: 'attachment', fieldInfo: FILE_FIELD },
+      global: {
+        directives: { tooltip },
+        stubs: {
+          'v-button': { emits: ['click'], template: `<button class="v-button" @click="$emit('click', $event)"><slot /></button>` },
+          'v-icon': true,
+        },
+      },
+    });
+  }
+
+  function spyOnNavigation() {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const clicked: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, download: this.download });
+    });
+    return { open, clicked };
+  }
+
+  it('downloads a Directus file through a same-origin asset link', async () => {
+    const { open, clicked } = spyOnNavigation();
+
+    await mountFile(FILE_ID).find('button.v-button').trigger('click');
+
+    expect(clicked).toEqual([{ href: `${window.location.origin}/assets/${FILE_ID}?download`, download: 'download' }]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['https://evil.example/file.pdf', 'https://evil.example/file.pdf'],
+    ['//evil.example/file.pdf', `${window.location.protocol}//evil.example/file.pdf`],
+  ])('opens the external URL %j in a new tab instead of navigating the editor', async (value, expected) => {
+    const { open, clicked } = spyOnNavigation();
+
+    await mountFile(value).find('button.v-button').trigger('click');
+
+    expect(open).toHaveBeenCalledWith(expected, '_blank', 'noopener,noreferrer');
+    expect(clicked).toEqual([]);
+  });
+
+  it.each(['httpx://evil.example/file.pdf', 'javascript:alert(1)'])('ignores the non-http(s) value %j', async (value) => {
+    const { open, clicked } = spyOnNavigation();
+
+    await mountFile(value).find('button.v-button').trigger('click');
+
+    expect(open).not.toHaveBeenCalled();
+    expect(clicked).toEqual([]);
+  });
+});
