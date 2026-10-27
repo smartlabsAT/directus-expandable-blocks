@@ -230,13 +230,14 @@ The interface provides extensive configuration grouped into logical sections:
   saves or publishes the version (see the known issues in the changelog).
 - **Immediate actions** - "Delete permanently" in the delete dialog and saving an item in the
   "Add Existing" edit drawer change the item right away; both say so, and permanent delete is
-  not offered while editing a version or draft.
+  disabled (with a note why) while editing a version or draft.
 
 #### Upgrading from 1.3.x
 
 No data migration is needed. If hooks or flows read this field's value, note the new format
-(a change set instead of the full list of blocks). New blocks start with the collection's
-default values only, so required fields without a default must be filled in.
+(a change set instead of the full list of blocks). New blocks start empty: the form shows the
+collection's default values and the database applies them, so only required fields without a
+default must be filled in.
 
 ## ⚙️ Configuration
 
@@ -421,13 +422,14 @@ git worktree add "$RELEASE_DIR" vX.Y.Z
 cd "$RELEASE_DIR"
 pnpm install --frozen-lockfile
 pnpm run release:check            # type-check, lint, tests, clean build, package contents
-pnpm pack                         # directus-extension-expandable-blocks-X.Y.Z.tgz
-tar -tzf directus-extension-expandable-blocks-X.Y.Z.tgz
+PACK_DIR="$(mktemp -d)"           # outside the worktree, so it can be removed cleanly
+pnpm pack --pack-destination "$PACK_DIR"
+tar -tzf "$PACK_DIR/directus-extension-expandable-blocks-X.Y.Z.tgz"
 # expect exactly: package/LICENSE, package/README.md, package/package.json,
 # package/dist/index.js, package/dist/shared/index.js, package/dist/shared/index.d.ts
 
 # 3. Publish that tarball, clean up, then push
-pnpm publish directus-extension-expandable-blocks-X.Y.Z.tgz --no-git-checks
+pnpm publish "$PACK_DIR/directus-extension-expandable-blocks-X.Y.Z.tgz" --no-git-checks
 cd - && git worktree remove "$RELEASE_DIR"
 git push origin HEAD vX.Y.Z          # the release branch and its tag
 ```

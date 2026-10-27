@@ -22,11 +22,12 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - **Required fields are checked**: a block with an empty required field blocks the item's
   Save and is listed in the form's error list ("Blocks → Block 3: Title → Headline: Value is
   required"), as in Directus' own interfaces. Existing blocks are only checked when they are
-  edited. New blocks start with the collection's default values only, like the native item
-  drawer, so a required field without default must be filled in.
+  edited. New blocks start empty, like the native item drawer: the form shows the collection's
+  default values and the database applies them, so only a required field without default must
+  be filled in.
 - **"Delete permanently" happens immediately**: it deletes the item right away (it cannot be
-  part of the item's Save) and is not offered in content versions and drafts. "Unassign" and
-  "Remove All Deleted References" are applied when the item is saved.
+  part of the item's Save) and is disabled, with a note why, in content versions and drafts.
+  "Unassign" and "Remove All Deleted References" are applied when the item is saved.
 
 ### Fixed – data safety
 - **Duplicate moved content of the original**: "Duplicate" and "Add Existing → Copy" sent the
@@ -65,7 +66,8 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   with a notice, after a failed load.
 - **Field permissions**: inline forms showed every field as editable. Fields the user may not
   read are hidden, fields outside the create or update permission are read-only, and a role
-  that may create but not update blocks can fill in its new blocks.
+  that may create but not update blocks can fill in its new blocks. The header changes the
+  status only where the status field is writable, and "Duplicate" needs the create permission.
 - **Status of new blocks**: changing the status in the header did nothing for a new block or a
   collection whose primary key is not called `id`.
 - **Allowed collections**: without `allowedCollections` in the field options the add menu
@@ -80,7 +82,8 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   passed. Blocks are validated like Directus' `validateItem` (field conditions included) and
   report through Directus' nested validation, which blocks the item's Save; the block shows an
   error badge and the errors at its fields. Fields the inline form does not show (hidden,
-  read-only, filtered by `showFieldsFilter`) never block a save.
+  read-only, filtered by `showFieldsFilter`, inside a group that is not shown) never block a
+  save; default values count as filled in.
 
 ### Fixed – styling
 - **Missing interface styles**: The main stylesheet (`src/interface.scss`) was dropped from
@@ -146,7 +149,8 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   blocks), which ran into the API's rate limit (429) and fell back to one heavy request per
   block. Usage is now loaded with one request per block collection, shared and cached across
   the session, reloaded only when the set of linked items changes, and a rate limit makes the
-  usage "unverified" instead of "not used". A 99-block page now sends 4 usage requests.
+  usage "unverified" instead of "not used". A 99-block page with three block collections now
+  sends three usage requests and one availability check.
 - **Large lists**: the unsaved-changes markers recomputed the block order for every block on
   every keystroke; opening an item loaded the blocks twice on Directus 11.
 
@@ -206,7 +210,7 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - Orphaned `src/components/FieldSettingsMenu.scss` (not referenced anywhere) and a
   comment-only `<style>` block in `ItemSelectorDrawer.vue`.
 - Dead `src/shared/components/` tree (seven unbundled copies of `src/components/*`), the
-  unreferenced barrel `src/shared/index.ts` and the third logger copy
+  stale declaration file `src/shared/types.d.ts` and the third logger copy
   `src/shared/utils/logger.ts` ([#74](https://github.com/smartlabsAT/directus-expandable-blocks/issues/74)).
 - The global stylesheet `src/interface.scss`; its rules live in the components that render
   the markup.

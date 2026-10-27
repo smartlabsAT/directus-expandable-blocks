@@ -256,7 +256,7 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
   /**
    * A bare list of junction keys is ambiguous inside a version: Directus hands the interface main's
    * keys - possibly cut at the query limit - when the version does not touch this field, while
-   * expandable-blocks <= 1.4.0 stored the remaining keys in the version when blocks were removed
+   * expandable-blocks before 1.4.0 stored the remaining keys in the version when blocks were removed
    * from the end of the list. Only the version's own delta tells them apart: when it stores exactly
    * this list for the field, the list is complete and means "these blocks and no others".
    */

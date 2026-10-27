@@ -225,7 +225,7 @@ describe('useM2AData', () => {
       const { m2aData, api, state, emit } = createM2AFixture({
         baselineRows: [ROW_A, ROW_B, ROW_C],
         versionKey: 'v1',
-        // expandable-blocks <= 1.4.0 removed the last block of the version: only bare keys were left
+        // expandable-blocks before 1.4.0 removed the last block of the version: only bare keys were left
         versionDelta: { content_blocks: [1, 2] }
       });
 

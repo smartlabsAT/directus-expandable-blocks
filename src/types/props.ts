@@ -15,7 +15,7 @@ export interface UseExpandableBlocksProps {
   /**
    * Field value from the item form: the junction key array Directus loads, a staged
    * { create, update, delete } change set (form edits, content versions, drafts) or - for values
-   * written by expandable-blocks <= 1.4.0 - a full array of keys and junction objects
+   * written by expandable-blocks before 1.4.0 - a full array of keys and junction objects
    */
   value: unknown;
   /** Current content version; null on main. Only provided by Directus 12+ */

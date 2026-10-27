@@ -35,7 +35,7 @@ const BUNDLES = [
     file: 'dist/index.js',
     /**
      * One structural sentinel per stylesheet source, so that losing any single source fails
-     * the build: `.expandable-blocks` / `.block-item` cover the global interface.scss, the
+     * the build: `.expandable-blocks` / `.block-item` cover interface.vue and BlockItem.vue, the
      * remaining entries cover scoped styles of the main component groups.
      */
     requiredSelectors: [
@@ -157,7 +157,7 @@ if (errors.length > 0) {
       '   the build output for "Skipping processed file" warnings and make sure every SFC style\n' +
       '   block contains at least one literal CSS rule (see issue #85).\n' +
       '   Interface CSS or foreign imports in the shared bundle: src/shared/index.ts must not\n' +
-      '   reach src/index.ts, src/interface.vue or interface.scss.\n',
+      '   reach src/index.ts or src/interface.vue.\n',
   );
   process.exit(1);
 }

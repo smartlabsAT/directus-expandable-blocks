@@ -87,10 +87,10 @@ export function withoutVersionStamps<T>(value: T): T {
   return result as T;
 }
 
-/** Changed fields of `current` compared to `baseline`; display-only `$` keys and undefined values are ignored */
 /** Field values of a block item as stored in the junction row (primary key name varies per collection) */
 export type ItemValues = Record<string, any>;
 
+/** Changed fields of `current` compared to `baseline`; display-only `$` keys and undefined values are ignored */
 export function diffItemFields(baseline: ItemValues | null, current: ItemValues | null): Record<string, unknown> {
   if (!current) return {};
 
@@ -218,7 +218,7 @@ export function mergeChanges(primary: M2AChanges, extra: M2AChanges, junctionPri
 }
 
 /**
- * Converts the full array emitted by expandable-blocks <= 1.4.0 (still stored in content versions and
+ * Converts the full array emitted by expandable-blocks before 1.4.0 (still stored in content versions and
  * drafts) into the change set the API effectively applied for it: listed objects are created/updated,
  * baseline rows missing from the array are deselected.
  */
