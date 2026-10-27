@@ -55,6 +55,11 @@
   --theme--form--field--input--border-color: ;
   --theme--form--field--input--border-color-hover: ;
 
+  /* Header (drawer sticky offsets). --theme--header--border-width exists on 11.x only:
+     always use it with a fallback, var(--theme--header--border-width, 0px). */
+  --header-bar-height: ;
+  --theme--header--border-width: ;
+
 
   /* ---------------------------------------------------------------------------
    * Legacy aliases that still resolve. They have no exact --theme--* counterpart,

@@ -76,9 +76,11 @@ global.IntersectionObserver = vi.fn(() => ({
   disconnect: vi.fn(),
 })) as any;
 
-// Mock ResizeObserver
-global.ResizeObserver = vi.fn(() => ({
-  observe: vi.fn(),
-  unobserve: vi.fn(),
-  disconnect: vi.fn(),
-})) as any;
+// Mock ResizeObserver. Must be constructible: components call `new ResizeObserver(...)`
+// and Vitest 4 mocks with an arrow-function implementation cannot be used with `new`.
+class ResizeObserverMock {
+  observe = vi.fn();
+  unobserve = vi.fn();
+  disconnect = vi.fn();
+}
+global.ResizeObserver = ResizeObserverMock as unknown as typeof ResizeObserver;

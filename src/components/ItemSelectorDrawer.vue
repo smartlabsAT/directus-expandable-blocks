@@ -15,7 +15,7 @@
     </template>
 
     <!-- Main Content -->
-    <div class="drawer-collection-body eb-item-selector-drawer">
+    <div class="drawer-collection-body eb-item-selector-drawer" :style="stickyOffsetStyle">
       <!-- Search Panel -->
       <ItemSearchPanel
           v-model:search-query="searchQuery"
@@ -28,7 +28,7 @@
       />
 
       <!-- Search Info Bar with Pagination -->
-      <div class="search-info-bar">
+      <div ref="searchInfoBarEl" class="search-info-bar">
         <div class="results-info">
           <span v-if="searchQuery">
             Showing <strong>{{ totalItems }}</strong> results for <strong>"{{ searchQuery }}"</strong>
@@ -280,6 +280,7 @@ import ItemEditDrawer from './ItemEditDrawer.vue';
 import ItemSelectorTable from './ItemSelectorTable.vue';
 import { createScopedLogger } from '../utils/logger-wrapper';
 import { useUserPresets } from '../composables/useUserPresets';
+import { useElementBlockSize } from '../composables/useElementBlockSize';
 
 // Create scoped logger for this component
 const logger = createScopedLogger('ItemSelectorDrawer');
@@ -355,6 +356,14 @@ const drawerWidth = ref(856);
 const showSearchHelp = ref(false);
 const preferencesInitialized = ref(false);
 const tableRef = ref<InstanceType<typeof ItemSelectorTable> | null>(null);
+const searchInfoBarEl = ref<HTMLElement | null>(null);
+
+// Sticky stacking: the table header sticks below the (sticky) search info bar. The bar
+// height depends on content and Directus version, so it is measured instead of guessed.
+const searchInfoBarBlockSize = useElementBlockSize(searchInfoBarEl);
+const stickyOffsetStyle = computed(() => ({
+  '--eb-search-info-bar-block-size': `${searchInfoBarBlockSize.value}px`,
+}));
 const editingItem = ref<any>(null);
 const editDrawerOpen = ref(false);
 
@@ -1099,10 +1108,23 @@ onMounted(async () => {
  * rules below so that equal-specificity ties resolve as before.
  */
 .drawer-collection-body {
+  /* Offset of the drawer's own sticky header inside our scroll container (0 on 12.x) */
+  --eb-drawer-sticky-top: 0px;
+
   padding-left: var(--content-padding);
   padding-right: var(--content-padding);
   display: flex;
   flex-direction: column;
+}
+
+/*
+ * Directus 11.x renders the drawer header-bar as a sticky sibling inside the same
+ * scroll container (<main>); 12.x renders it above that container. The value mirrors
+ * the header-bar geometry (inset-block-start: -1px, block-size: header height +
+ * border) and core's own `--layout-offset-top: calc(var(--header-bar-height) - 1px)`.
+ */
+.header-bar ~ .drawer-collection-body {
+  --eb-drawer-sticky-top: calc(var(--header-bar-height) + var(--theme--header--border-width, 0px) - 1px);
 }
 
 /* Empty, error and search-issue notices */
@@ -1112,7 +1134,7 @@ onMounted(async () => {
 
 .search-info-bar {
   position: sticky;
-  top: 59px;
+  top: var(--eb-drawer-sticky-top);
   z-index: 10;
   display: flex;
   justify-content: space-between;

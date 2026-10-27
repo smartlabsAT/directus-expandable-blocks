@@ -690,10 +690,14 @@ defineExpose({
   background: var(--theme--background);
 }
 
-/* Fixed Header Container */
+/*
+ * Fixed Header Container. Sticks right below the drawer's sticky search info bar:
+ * both custom properties are provided by ItemSelectorDrawer (.drawer-collection-body)
+ * and default to 0 when the table is rendered elsewhere.
+ */
 .table-header-container {
   position: sticky;
-  top: 125px;
+  top: calc(var(--eb-drawer-sticky-top, 0px) + var(--eb-search-info-bar-block-size, 0px));
   z-index: 20;
   background: var(--theme--background);
   overflow-x: hidden; /* Will be synced with body scroll */
