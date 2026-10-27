@@ -27,6 +27,18 @@ export function usePermissionChecks(mergedOptions: ComputedRef<ExpandableBlocksO
   // Get current user and their role
   const currentUser = computed(() => userStore.currentUser);
   const currentUserRole = computed(() => currentUser.value?.role);
+
+  /**
+   * Since Directus 11 admin access is granted by policies, not by the role: the user
+   * store (11.x and 12.x) exposes it as the `isAdmin` getter, derived from
+   * `currentUser.admin_access` (loaded from /policies/me/globals). `role.admin_access`
+   * only existed before Directus 11 and is kept as the last fallback.
+   */
+  const isAdmin = computed<boolean>(() => {
+    if (userStore.isAdmin === true) return true;
+    if (currentUser.value?.admin_access === true) return true;
+    return currentUser.value?.role?.admin_access === true;
+  });
   
   // Store for role mappings
   const roleIdToName = ref<Record<string, string>>({});
@@ -47,19 +59,12 @@ export function usePermissionChecks(mergedOptions: ComputedRef<ExpandableBlocksO
         if (userData?.role) {
           const role = userData.role;
           if (role.name && role.id) {
-            // Store the mapping
+            // Store the mapping (never write into the Directus user store's objects)
             roleIdToName.value = { [role.id]: role.name };
-            
-            // Also update the current user info if needed
-            if (!currentUserRole.value?.name && currentUserRole.value?.id === role.id) {
-              currentUserRole.value.name = role.name;
-              currentUserRole.value.admin_access = role.admin_access;
-            }
             
             logDebug('Loaded user role from /users/me', { 
               roleId: role.id, 
-              roleName: role.name,
-              adminAccess: role.admin_access
+              roleName: role.name
             });
           }
         }
@@ -94,7 +99,7 @@ export function usePermissionChecks(mergedOptions: ComputedRef<ExpandableBlocksO
     roleType: typeof currentUserRole.value,
     roleId: currentUserRole.value?.id || currentUserRole.value,
     roleName: currentUserRole.value?.name,
-    roleAdminAccess: currentUser.value?.role?.admin_access,
+    isAdmin: isAdmin.value,
     fullUser: JSON.stringify(currentUser.value, null, 2)
   });
   
@@ -118,7 +123,7 @@ export function usePermissionChecks(mergedOptions: ComputedRef<ExpandableBlocksO
     }
     
     // Admin always has permission
-    if (currentUser.value?.role?.admin_access === true) {
+    if (isAdmin.value) {
       return true;
     }
     
