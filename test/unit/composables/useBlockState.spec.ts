@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { performance } from 'node:perf_hooks';
 import { ref } from 'vue';
 import { useBlockState } from '@/composables/useBlockState';
 import type { M2ARelationConfig } from '@/utils/m2a-relation';
@@ -68,6 +69,40 @@ describe('useBlockState', () => {
       ...stamp,
     };
     expect(state.isOwnValue(echo)).toBe(true);
+  });
+
+  it('marks persisted blocks that moved relative to each other as dirty; new rows do not move them', () => {
+    const { state } = setup();
+    const [first, second] = state.items.value;
+    state.items.value = [first, { id: 'new_1', collection: 'headline', item: { title: 'New' } }, second];
+    expect(state.isBlockDirty('1')).toBe(false);
+    expect(state.isBlockDirty('2')).toBe(false);
+    expect(state.isBlockDirty('new_1')).toBe(true);
+
+    state.items.value = [second, first];
+    expect(state.isBlockDirty('1')).toBe(true);
+    expect(state.isBlockDirty('2')).toBe(false); // unreadable rows are never dirty (H1)
+  });
+
+  it('answers isBlockDirty for every block of a large list quickly (rendered twice per block)', () => {
+    const emit = vi.fn();
+    const state = useBlockState({
+      emit, relation: ref(relation), isVersion: ref(false),
+      canUpdateCollection: () => true, getItemPrimaryKeyField: () => 'id',
+    });
+    const count = 600;
+    state.setBaseline(
+      Array.from({ length: count }, (_, index) => ({ id: index + 1, collection: 'headline', item: { id: 1000 + index, title: `B${index}` }, sort: index + 1, itemKey: 1000 + index })),
+      null,
+    );
+
+    const started = performance.now();
+    for (let pass = 0; pass < 2; pass++) {
+      for (const row of state.items.value) state.isBlockDirty(String(row.id));
+    }
+
+    // A quadratic lookup per call takes about 450 ms here (measured); one order lookup per list change a few ms
+    expect(performance.now() - started).toBeLessThan(100);
   });
 
   it('discardBlock restores the baseline item', () => {

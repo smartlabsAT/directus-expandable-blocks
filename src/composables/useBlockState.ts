@@ -1,4 +1,4 @@
-import { ref, shallowRef, type Ref } from 'vue';
+import { ref, shallowRef, computed, type Ref } from 'vue';
 import { logger } from '../utils/logger-wrapper';
 import { deepClone, deepEqual } from '../utils/helpers';
 import { isTemporaryId } from '../utils/validation';
@@ -141,11 +141,25 @@ export function useBlockState(options: BlockStateOptions) {
   }
 
   /**
+   * Rows by id and the position of each persisted row among the persisted rows - now and in the
+   * baseline. Computed once per list change: the list asks isBlockDirty twice per block per render.
+   */
+  const order = computed(() => {
+    const rowsById = new Map(items.value.map((entry) => [getItemId(entry), entry]));
+    const persisted = items.value.filter((entry) => !isNewItem(entry)).map(getItemId);
+    const persistedSet = new Set(persisted);
+    const current = new Map(persisted.map((id, index) => [id, index]));
+    const before = new Map([...baseline.value.keys()].filter((key) => persistedSet.has(key)).map((id, index) => [id, index]));
+    return { rowsById, current, before };
+  });
+
+  /**
    * Whether a block differs from the baseline: new rows, rows with edited item fields and
    * persisted rows that moved relative to the other persisted rows
    */
   function isBlockDirty(blockId: string): boolean {
-    const row = items.value.find((entry) => getItemId(entry) === blockId);
+    const { rowsById, current, before } = order.value;
+    const row = rowsById.get(blockId);
     if (!row) return false;
     if (isNewItem(row)) return true;
 
@@ -153,9 +167,7 @@ export function useBlockState(options: BlockStateOptions) {
     if (!base || !base.item || !row.item) return false;
     if (Object.keys(diffItemFields(base.item, row.item as ItemRecord)).length > 0) return true;
 
-    const persistedOrder = items.value.filter((entry) => !isNewItem(entry)).map(getItemId);
-    const baselineOrder = [...baseline.value.keys()].filter((key) => persistedOrder.includes(key));
-    return persistedOrder.indexOf(blockId) !== baselineOrder.indexOf(blockId);
+    return current.get(blockId) !== before.get(blockId);
   }
 
   /** Restore the baseline item data of one block (its position is kept) */
