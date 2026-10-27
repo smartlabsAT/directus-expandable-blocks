@@ -7,7 +7,6 @@ import {
   type UsageLocation
 } from './usage-service';
 import type { DirectusApiInstance } from './api-client.types';
-import { encodedPath } from '../utils/url-safety';
 
 export interface ItemUsageLocation {
   collection: string;
@@ -214,60 +213,5 @@ export class RelationChecker {
       locations,
       canDelete: external.length === 0 // Can delete if no external usage
     };
-  }
-
-  /**
-   * Delete item from specific locations
-   */
-  async deleteFromLocations(
-    item: { collection: string; id: string | number },
-    locationIds: (string | number)[],
-    junctionCollection: string
-  ): Promise<boolean> {
-    try {
-      logDebug('Deleting item from locations', { 
-        item, 
-        locationIds, 
-        junctionCollection 
-      });
-
-      // Find and delete junction records for specified locations
-      interface JunctionRecord {
-        id: string | number;
-        parent_id?: string | number;
-        page_id?: string | number;
-        collection: string;
-        item: string | number;
-      }
-
-      const junctionPath = encodedPath`/items/${junctionCollection}`;
-      const junctionRecords = await this.api.get(junctionPath, {
-        params: {
-          filter: {
-            _and: [
-              { collection: { _eq: item.collection } },
-              { item: { _eq: item.id } }
-            ]
-          }
-        }
-      });
-
-      const recordsToDelete = junctionRecords.data.data.filter((record: JunctionRecord) => {
-        // Check if this junction belongs to one of the specified locations
-        // This depends on your junction structure
-        return (record.parent_id && locationIds.includes(record.parent_id)) || 
-               (record.page_id && locationIds.includes(record.page_id));
-      });
-
-      for (const record of recordsToDelete) {
-        const junctionRecordPath = encodedPath`/items/${junctionCollection}/${record.id}`;
-        await this.api.delete(junctionRecordPath);
-      }
-
-      return true;
-    } catch (error) {
-      logError('Failed to delete from locations', error);
-      return false;
-    }
   }
 }
