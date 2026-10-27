@@ -16,7 +16,7 @@
     <!-- Actions Slot -->
     <template #actions>
       <v-button
-        v-tooltip.bottom="'Save'"
+        v-tooltip.bottom="'Save item now'"
         icon
         :loading="saving"
         :disabled="!hasEdits || saving"
@@ -36,16 +36,20 @@
         {{ error }}
       </v-notice>
 
-      <!-- Form -->
-      <v-form
-        v-else-if="item && fields"
-        v-model="edits"
-        :fields="fields"
-        :loading="loading"
-        :initial-values="item"
-        :primary-key="primaryKey"
-        :validation-errors="validationErrors"
-      />
+      <!-- Form: an item that is not linked yet cannot be staged in the field, so saving is immediate -->
+      <template v-else-if="item && fields">
+        <v-notice type="warning" icon="warning" class="immediate-save-notice">
+          Saving here updates this item immediately everywhere it is used – independent of this page's Save and drafts.
+        </v-notice>
+        <v-form
+          v-model="edits"
+          :fields="fields"
+          :loading="loading"
+          :initial-values="item"
+          :primary-key="primaryKey"
+          :validation-errors="validationErrors"
+        />
+      </template>
     </div>
   </v-drawer>
 
@@ -78,6 +82,7 @@ import { useApi, useStores } from '@directus/extensions-sdk';
 import { createScopedLogger } from '../utils/logger-wrapper';
 import { notifyError, notifySuccess } from '../utils/notifications';
 import { createApiClient } from '../services/api-client';
+import { validateBlockItem } from '../utils/block-validation';
 import type { IDirectusApiClient } from '../services/api-client.types';
 
 const logger = createScopedLogger('ItemEditDrawer');
@@ -189,7 +194,15 @@ async function loadItem() {
 
 async function handleSave() {
   if (!props.collection || !props.primaryKey || !hasEdits.value) return;
-  
+
+  // The API does not enforce required fields (#89): validate like the app before saving
+  const editable = fields.value.filter((field: any) => !field.meta?.readonly);
+  const errors = validateBlockItem({ ...(item.value ?? {}), ...edits.value }, editable, false);
+  if (errors.length > 0) {
+    validationErrors.value = errors.map((error) => ({ ...error, collection: props.collection }));
+    return;
+  }
+
   saving.value = true;
   validationErrors.value = [];
   
@@ -275,6 +288,11 @@ watch(
 .v-progress-circular {
   margin: 48px auto;
   display: block;
+}
+
+/* Saving in this drawer is immediate (not staged) - said above the form */
+.immediate-save-notice {
+  margin-bottom: var(--theme--form--row-gap, 32px);
 }
 
 .dialog-content {
