@@ -91,8 +91,9 @@ describe('useBlockState', () => {
       canUpdateCollection: () => true, getItemPrimaryKeyField: () => 'id',
     });
     const count = 600;
+    // Minimal items: the item comparison per block is not what this test measures
     state.setBaseline(
-      Array.from({ length: count }, (_, index) => ({ id: index + 1, collection: 'headline', item: { id: 1000 + index, title: `B${index}` }, sort: index + 1, itemKey: 1000 + index })),
+      Array.from({ length: count }, (_, index) => ({ id: index + 1, collection: 'headline', item: { id: 1000 + index }, sort: index + 1, itemKey: 1000 + index })),
       null,
     );
 
@@ -101,8 +102,9 @@ describe('useBlockState', () => {
       for (const row of state.items.value) state.isBlockDirty(String(row.id));
     }
 
-    // A quadratic lookup per call takes about 450 ms here (measured); one order lookup per list change a few ms
-    expect(performance.now() - started).toBeLessThan(100);
+    // Rebuilding the persisted order per call (quadratic) took about 420 ms here, one order per list
+    // change under 10 ms (measured); the bound leaves room for slower machines
+    expect(performance.now() - started).toBeLessThan(200);
   });
 
   it('discardBlock restores the baseline item', () => {
