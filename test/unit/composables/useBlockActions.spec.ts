@@ -101,6 +101,7 @@ describe('useBlockActions', () => {
     vi.clearAllMocks();
     // Queued results of one test must not leak into the next
     mockBuildItemCopy.mockReset();
+    mockRelationCheckerUsage.mockReset();
     
     // Create a proper context structure
     ctx = {
@@ -684,6 +685,16 @@ describe('useBlockActions', () => {
       const result = await actions.checkItemUsage(usageItem);
 
       expect(result).toEqual(usage);
+    });
+
+    it('checks the usage by the primary key of the block collection, whatever its name', async () => {
+      mockRelationCheckerUsage.mockResolvedValueOnce({ totalCount: 0, currentPageUsage: false, locations: [], canDelete: true });
+      ctx.deps.getItemPrimaryKeyField = vi.fn(() => 'uuid');
+      const actions = useBlockActions(ctx);
+
+      await actions.checkItemUsage({ id: '4', collection: 'content_text', item: { uuid: 'a1', title: 'Custom key' } });
+
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 'a1');
     });
 
     // Regression test for #72: when the usage check throws, the result must not

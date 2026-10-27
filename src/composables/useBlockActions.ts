@@ -547,9 +547,11 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       const collection = getItemCollection(item);
       // Junction rows whose related item was not expanded (e.g. no read permission on the
       // related collection) carry the raw primary key instead of an object.
-      const itemId = actualItem !== null && typeof actualItem === 'object'
-        ? (actualItem as ItemRecord).id
-        : actualItem;
+      const itemId = !collection
+        ? undefined
+        : actualItem !== null && typeof actualItem === 'object'
+          ? (actualItem as ItemRecord)[getItemPrimaryKeyField(collection)]
+          : actualItem;
       
       if (!collection || itemId === null || itemId === undefined || itemId === '') {
         logWarn('Cannot check item usage - block has no item reference', {
