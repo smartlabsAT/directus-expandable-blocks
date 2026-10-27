@@ -1433,7 +1433,7 @@ defineExpose({
   }
 
   &:hover:not(.focused) {
-    border-color: var(--theme--primary-alt);
+    border-color: var(--theme--primary-accent);
     background-color: var(--theme--primary-subdued);
 
     .drag-handle {
@@ -1528,9 +1528,9 @@ defineExpose({
   }
 
   &.or-op {
-    background-color: var(--theme--info-background);
-    color: var(--theme--info);
-    border: 1px solid var(--theme--info);
+    background-color: var(--blue-10);
+    color: var(--blue);
+    border: 1px solid var(--blue);
   }
 }
 
@@ -1659,9 +1659,9 @@ defineExpose({
     display: inline-block;
     padding: 2px 6px;
     margin: 2px 6px 2px 0;
-    background-color: var(--theme--info-background);
-    color: var(--theme--info);
-    border: 1px solid var(--theme--info);
+    background-color: var(--blue-10);
+    color: var(--blue);
+    border: 1px solid var(--blue);
     border-radius: var(--theme--border-radius);
     font-size: 11px;
     font-weight: 600;
@@ -1861,7 +1861,7 @@ defineExpose({
     gap: 8px;
     justify-content: flex-end;
     padding-top: 12px;
-    border-top: 1px solid var(--theme--border-subdued);
+    border-top: 1px solid var(--theme--border-color-subdued);
   }
 }
 </style>

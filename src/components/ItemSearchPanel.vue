@@ -306,7 +306,7 @@ function addLogicalOperator(op: 'AND' | 'OR') {
   margin-top: 12px;
   background: var(--theme--background-subdued);
   border-radius: var(--theme--border-radius);
-  border: 1px solid var(--theme--border-subdued);
+  border: 1px solid var(--theme--border-color-subdued);
   overflow: hidden;
 }
 
@@ -508,21 +508,17 @@ function addLogicalOperator(op: 'AND' | 'OR') {
   color: var(--white);
 }
 
+/* Directus has no --theme--info; core info buttons use the --blue palette (11.x + 12.x) */
 .logical-operator-button.or-button {
-  background-color: var(--theme--info-background);
-  color: var(--theme--info);
-  border-color: var(--theme--info);
+  background-color: var(--blue-10);
+  color: var(--blue);
+  border-color: var(--blue);
 }
 
 .logical-operator-button.or-button:hover,
 .logical-operator-button.or-button.active {
-  background-color: var(--theme--info);
+  background-color: var(--blue);
   color: var(--white);
-}
-
-/* Out-specifies the .or-button border color above (kept as before the move) */
-.logical-operator-button.or-button.active {
-  border-color: var(--warning);
 }
 
 .logical-examples {

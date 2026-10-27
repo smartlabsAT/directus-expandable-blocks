@@ -4,7 +4,8 @@
  * This file sets no values and must NOT be imported. Directus provides these
  * variables globally; the empty declarations exist so editors can autocomplete them.
  *
- * Everything listed here was verified to resolve in BOTH Directus 11.11 and 12.1.1.
+ * Everything listed here was verified to resolve in BOTH Directus 11.11.0 and 12.5.1
+ * (light and dark theme).
  * Anything not listed here should be treated as non-existent - see the warning at the
  * bottom of this file.
  */
@@ -43,8 +44,6 @@
   --theme--warning-background: ;
   --theme--success: ;
   --theme--success-background: ;
-  --theme--info: ;
-  --theme--info-background: ;
 
   /* Typography */
   --theme--fonts--monospace--font-family: ;
@@ -77,6 +76,8 @@
   --warning-25: ;
   --success: ;
   --success-25: ;
+  --blue: ;
+  --blue-10: ;
   --background-normal-alt: ;
   --background-highlight: ;
   --content-padding: ;
@@ -103,6 +104,10 @@
  *   --foreground-subdued    ->  --theme--foreground-subdued
  *   --foreground            ->  --theme--foreground
  *   --family-monospace      ->  --theme--fonts--monospace--font-family
+ *   --theme--info           ->  --blue (never existed; core info buttons use --blue)
+ *   --theme--info-background ->  --blue-10 (never existed)
+ *   --theme--border-subdued ->  --theme--border-color-subdued (never existed)
+ *   --theme--primary-alt    ->  --theme--primary-accent (never existed)
  *   --primary-rgb           ->  color-mix(in srgb, transparent, var(--theme--primary) X%)
  *   --primary-5             ->  color-mix(in srgb, transparent, var(--theme--primary) 5%)
  *   --warning-15            ->  color-mix(in srgb, transparent, var(--theme--warning) 15%)
