@@ -94,6 +94,62 @@ function copyRelatedRows(deps: ItemCopyDeps, relation: RelationLike, rows: unkno
   });
 }
 
+/**
+ * Turns the relational values of a copy into rows that will be created: loaded rows lose their keys,
+ * nested change sets keep only their creates, and bare keys (unexpanded or unreadable rows) are
+ * dropped. A relation without new rows is left out of the copy.
+ */
+function copyRelations(deps: ItemCopyDeps, relations: RelationLike[], skipped: string[], item: Record<string, unknown>): void {
+  for (const relation of relations) {
+    const field = relation.meta!.one_field!;
+    if (!(field in item)) continue;
+
+    const value = item[field];
+    const rows = skipped.includes(field)
+      ? []
+      : Array.isArray(value)
+        ? copyRelatedRows(deps, relation, value)
+        : isChangesObject(value)
+          ? copyRelatedRows(deps, relation, value.create)
+          : [];
+
+    if (rows.length === 0) delete item[field];
+    else item[field] = rows;
+  }
+}
+
+/** Appends the copy suffix to the first title-like field */
+function addCopySuffix(item: Record<string, unknown>): void {
+  for (const titleField of TITLE_FIELDS) {
+    if (typeof item[titleField] === 'string' && item[titleField]) {
+      item[titleField] = `${item[titleField]}${COPY_SUFFIX}`;
+      break;
+    }
+  }
+}
+
+/** The item without its primary key and system metadata */
+function withoutKeys(source: Record<string, unknown>, primaryKeyField: string): Record<string, unknown> {
+  const item: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if ((METADATA_FIELDS as readonly string[]).includes(key) || key === primaryKeyField) continue;
+    item[key] = value;
+  }
+  return item;
+}
+
+/**
+ * Copy of a block item that exists only in this form (new, duplicated or staged by a version):
+ * nothing can be loaded, but its data may still carry keys of existing related rows - e.g. a create
+ * staged by an older release - and those must never reach the copy (B1).
+ */
+export function buildLocalItemCopy(deps: ItemCopyDeps, collection: string, source: Record<string, unknown>): Record<string, unknown> {
+  const item = withoutKeys(deepClone(source), deps.getPrimaryKeyField(collection));
+  copyRelations(deps, o2mRelations(deps, collection), [], item);
+  addCopySuffix(item);
+  return item;
+}
+
 export async function buildItemCopy(
   deps: ItemCopyDeps,
   collection: string,
@@ -113,14 +169,8 @@ export async function buildItemCopy(
 
   // SEC-1 helper: every segment is encoded, dot segments are refused
   const response = await deps.api.get(encodedPath`/items/${collection}/${sourceKey}`, { params: { fields, deep } });
-  const source = deepClone(response.data.data ?? {});
   const primaryKeyField = deps.getPrimaryKeyField(collection);
-  const item: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(source)) {
-    if ((METADATA_FIELDS as readonly string[]).includes(key) || key === primaryKeyField) continue;
-    item[key] = value;
-  }
+  const item = withoutKeys(deepClone(response.data.data ?? {}), primaryKeyField);
 
   // Unsaved edits of the block: plain fields win, nested change sets are applied to the loaded rows
   for (const [key, value] of Object.entries(unsavedEdits)) {
@@ -132,27 +182,9 @@ export async function buildItemCopy(
     }
   }
 
-  for (const relation of relations) {
-    const field = relation.meta!.one_field!;
-    if (!(field in item)) continue;
-
-    // Never send related keys: unreadable or unexpanded relations are left out of the copy
-    if (skipped.includes(field) || !Array.isArray(item[field])) {
-      delete item[field];
-      continue;
-    }
-
-    const rows = copyRelatedRows(deps, relation, item[field] as unknown[]);
-    if (rows.length === 0) delete item[field];
-    else item[field] = rows;
-  }
-
-  for (const titleField of TITLE_FIELDS) {
-    if (typeof item[titleField] === 'string' && item[titleField]) {
-      item[titleField] = `${item[titleField]}${COPY_SUFFIX}`;
-      break;
-    }
-  }
+  // Never send related keys: unreadable or unexpanded relations are left out of the copy
+  copyRelations(deps, relations, skipped, item);
+  addCopySuffix(item);
 
   return { item, skipped };
 }

@@ -35,6 +35,8 @@ export interface BlockStateFunctions {
   isBlockDirty: (blockId: string) => boolean;
   discardBlock: (blockId: string) => void;
   getBaselineRow: (blockId: string) => BaselineRow | undefined;
+  /** Item data an existing item had when it was linked (from the selector or a version) */
+  getLinkBaseline: (rowId: string) => ItemRecord | undefined;
   setBaseline: (rows: BaselineRow[], applied: AppliedValue | null, value?: unknown) => void;
   rememberLinkBaseline: (rowId: string, item: ItemRecord) => void;
   /** Emit the staged changes of the current block list */

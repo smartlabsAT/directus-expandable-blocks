@@ -1,4 +1,4 @@
-import { getActualItem, getItemCollection, TITLE_FIELDS, METADATA_FIELDS } from '../utils/helpers';
+import { getActualItem, getItemCollection } from '../utils/helpers';
 import { logAction, logDebug, logWarn, logEvent, logError } from '../utils/logger-wrapper';
 import { isItemObject, isValidPrimaryKey, isValidCollection, isExistingLink } from '../utils/validation';
 import { getUserFriendlyErrorMessage } from '../utils/error-helpers';
@@ -6,7 +6,7 @@ import { createNotificationHelpers } from '../utils/notifications';
 import { setLoadingState, clearLoadingState } from '../utils/state-helpers';
 import { RelationChecker, createUncheckedUsageInfo } from '../services/RelationChecker';
 import { createApiClient } from '../services/api-client';
-import { buildItemCopy, type ItemCopyDeps } from '../services/item-copy';
+import { buildItemCopy, buildLocalItemCopy, type ItemCopyDeps } from '../services/item-copy';
 import { diffItemFields } from '../utils/m2a-changes';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { ItemUsageInfo } from '../services/RelationChecker';
@@ -25,37 +25,12 @@ import type { ExpandableBlocksContext } from '../types/composable-context';
 export function useBlockActions(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
   const { items, expandedItems, loading } = ctx.state;
-  const { getItemId, isNewItem, emitCurrentState, discardBlock, rememberLinkBaseline } = ctx.stateFns;
+  const { getItemId, emitCurrentState, discardBlock, rememberLinkBaseline } = ctx.stateFns;
   const { api, props, stores: { notificationsStore, fieldsStore, relationsStore, collectionsStore }, helpers: { m2aHelper }, getItemPrimaryKeyField } = ctx.deps;
   const { mergedOptions, canAddMoreBlocks } = ctx.ui;
   
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
-
-  /**
-   * Clean metadata fields from an item copy
-   */
-  function cleanItemMetadata(item: ItemRecord | JunctionRecord): ItemRecord | JunctionRecord {
-    const cleaned = { ...item };
-    // Remove all metadata fields using the constant
-    for (const field of METADATA_FIELDS) {
-      delete cleaned[field];
-    }
-    return cleaned;
-  }
-
-  /**
-   * Add copy suffix to item title/name
-   */
-  function addCopySuffix(item: ItemRecord): void {
-    // Find the first available title field and add suffix
-    for (const field of TITLE_FIELDS) {
-      if (item[field] && typeof item[field] === 'string') {
-        item[field] += ' (Copy)';
-        break;
-      }
-    }
-  }
 
   /** Stores and permissions the copy service needs (Directus "Save as Copy" semantics) */
   function copyDeps(): ItemCopyDeps {
@@ -212,7 +187,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   /**
    * Duplicate an existing block
    */
-  async function duplicateItem(item: JunctionRecord, index: number): Promise<void> {
+  async function duplicateItem(item: JunctionRecord, _index: number): Promise<void> {
     if (props.disabled) return;
 
     // Check if we can add more blocks
@@ -222,6 +197,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     }
 
     const dupKey = `dup_${Date.now()}`;
+    const sourceRowId = getItemId(item);
     const actualItem = getActualItem(item);
     const collection = getItemCollection(item);
 
@@ -234,23 +210,23 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
     try {
       let itemCopy: ItemRecord;
-      const baseline = isNewItem(item) ? undefined : ctx.stateFns.getBaselineRow(getItemId(item));
-      const sourceKey = baseline?.item ? baseline.item[getItemPrimaryKeyField(collection)] ?? baseline.itemKey : null;
+      const sourceKey = isItemObject(actualItem) ? (actualItem as ItemRecord)[getItemPrimaryKeyField(collection)] : undefined;
 
-      if (baseline && sourceKey !== null && sourceKey !== undefined) {
-        // Saved block: copy the stored item incl. its relations as new rows, plus the unsaved edits
+      if (sourceKey !== undefined && sourceKey !== null && sourceKey !== '') {
+        // Stored item - saved in this list or linked from the selector or a version: copy it incl.
+        // its relations as new rows, plus the edits made here since it was loaded or linked
+        const original = ctx.stateFns.getBaselineRow(sourceRowId)?.item ?? ctx.stateFns.getLinkBaseline(sourceRowId) ?? {};
         const { item: copied, skipped } = await buildItemCopy(
           copyDeps(),
           collection,
           sourceKey,
-          diffItemFields(baseline.item, actualItem as ItemRecord)
+          diffItemFields(original as ItemRecord, actualItem as ItemRecord)
         );
         itemCopy = copied as ItemRecord;
         notifySkippedRelations(skipped);
       } else {
-        // Unsaved block: its data holds no keys of existing rows yet
-        itemCopy = cleanItemMetadata(actualItem as ItemRecord) as ItemRecord;
-        addCopySuffix(itemCopy);
+        // Item that exists only here: copied from its data, never with keys of existing related rows
+        itemCopy = buildLocalItemCopy(copyDeps(), collection, actualItem as ItemRecord) as ItemRecord;
       }
 
       // Create new junction record with temporary ID (no API calls)
@@ -260,9 +236,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         item: itemCopy
       };
 
-      // Insert at position
+      // Insert right after the source; the list may have changed while the copy was built
+      const sourceIndex = items.value.findIndex((row) => getItemId(row) === sourceRowId);
       const updatedItems = [...items.value];
-      updatedItems.splice(index + 1, 0, newItem);
+      updatedItems.splice(sourceIndex === -1 ? updatedItems.length : sourceIndex + 1, 0, newItem);
       items.value = updatedItems;
 
       // Auto-expand the duplicated item

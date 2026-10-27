@@ -172,6 +172,11 @@ export function useBlockState(options: BlockStateOptions) {
     return baseline.value.get(blockId);
   }
 
+  /** Item data an existing item had when it was linked (from the selector or a version) */
+  function getLinkBaseline(rowId: string): ItemRecord | undefined {
+    return linkBaselines.value.get(rowId);
+  }
+
   return {
     // State
     items,
@@ -188,6 +193,7 @@ export function useBlockState(options: BlockStateOptions) {
     isBlockDirty,
     discardBlock,
     getBaselineRow,
+    getLinkBaseline,
     setBaseline,
     rememberLinkBaseline,
     buildChanges,

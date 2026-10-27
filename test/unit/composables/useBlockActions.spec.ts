@@ -66,7 +66,11 @@ vi.mock('@/utils/state-helpers', async (importOriginal) => ({
 }));
 
 const { mockBuildItemCopy } = vi.hoisted(() => ({ mockBuildItemCopy: vi.fn() }));
-vi.mock('@/services/item-copy', () => ({ buildItemCopy: mockBuildItemCopy }));
+vi.mock('@/services/item-copy', async (importOriginal) => ({
+  // buildLocalItemCopy stays real: it decides which related keys may be copied
+  ...(await importOriginal<typeof import('@/services/item-copy')>()),
+  buildItemCopy: mockBuildItemCopy
+}));
 
 vi.mock('@/utils/validation', () => ({
   isItemObject: vi.fn((item) => typeof item === 'object' && item !== null),
@@ -95,6 +99,8 @@ describe('useBlockActions', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // Queued results of one test must not leak into the next
+    mockBuildItemCopy.mockReset();
     
     // Create a proper context structure
     ctx = {
@@ -113,6 +119,7 @@ describe('useBlockActions', () => {
         isBlockDirty: vi.fn(() => false),
         discardBlock: vi.fn(),
         getBaselineRow: vi.fn((id) => ({ id, collection: 'content_text', item: { id: Number(id), title: `Block ${id}` }, sort: Number(id), itemKey: Number(id) })),
+        getLinkBaseline: vi.fn(),
         setBaseline: vi.fn(),
         rememberLinkBaseline: vi.fn(),
         emitCurrentState: vi.fn(),
@@ -138,6 +145,9 @@ describe('useBlockActions', () => {
         stores: {
           notificationsStore: {
             add: vi.fn()
+          },
+          relationsStore: {
+            getRelationsForCollection: vi.fn(() => [])
           }
         },
         helpers: {
@@ -290,6 +300,53 @@ describe('useBlockActions', () => {
 
       expect(mockBuildItemCopy).not.toHaveBeenCalled();
       expect(ctx.state.items.value[3].item.title).toBe('Draft block (Copy)');
+    });
+
+    it('copies a linked existing block through the copy service, diffed against its link baseline (B1)', async () => {
+      mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'Linked edited (Copy)' }, skipped: [] });
+      ctx.stateFns.isNewItem.mockImplementation((item) => /^(new_|existing_|dup_)/.test(String(item.id)));
+      // Linked rows have no baseline row, only the item data they had when linked
+      ctx.stateFns.getBaselineRow.mockReturnValue(undefined);
+      ctx.stateFns.getLinkBaseline = vi.fn(() => ({ id: 7, title: 'Linked', translations: [28, 29] }));
+      const linked = { id: 'existing_1', collection: 'content_text', item: { id: 7, title: 'Linked edited', translations: [28, 29] } };
+      ctx.state.items.value.push(linked);
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(linked, 2);
+
+      expect(mockBuildItemCopy).toHaveBeenCalledWith(expect.any(Object), 'content_text', 7, { title: 'Linked edited' });
+      expect(ctx.state.items.value[3].item).toEqual({ title: 'Linked edited (Copy)' });
+    });
+
+    it('never copies keys of related rows from an unsaved block', async () => {
+      ctx.deps.stores.relationsStore = {
+        getRelationsForCollection: vi.fn(() => [
+          { collection: 'content_text_translations', field: 'content_text_id', related_collection: 'content_text', meta: { one_field: 'translations', junction_field: 'languages_code' } }
+        ])
+      };
+      ctx.stateFns.isNewItem.mockImplementation((item) => /^(new_|existing_|dup_)/.test(String(item.id)));
+      const staged = { id: 'new_staged_0', collection: 'content_text', item: { title: 'Staged', translations: [28, 29] } };
+      ctx.state.items.value.push(staged);
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(staged, 2);
+
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.state.items.value[3].item).toEqual({ title: 'Staged (Copy)' });
+    });
+
+    it('inserts the copy right after its source even if the list changed while copying', async () => {
+      let resolveCopy: (value: unknown) => void = () => {};
+      mockBuildItemCopy.mockReturnValueOnce(new Promise((resolve) => { resolveCopy = resolve; }));
+      const actions = useBlockActions(ctx);
+      const source = ctx.state.items.value[1];
+
+      const done = actions.duplicateItem(source, 1);
+      ctx.state.items.value = [{ id: '0', collection: 'content_text', item: { id: 0, title: 'Added meanwhile' } }, ...ctx.state.items.value];
+      resolveCopy({ item: { title: 'Block 2 (Copy)' }, skipped: [] });
+      await done;
+
+      expect(ctx.state.items.value.map((row) => row.item.title)).toEqual(['Added meanwhile', 'Block 1', 'Block 2', 'Block 2 (Copy)']);
     });
 
     it('keeps the list unchanged when copying fails', async () => {

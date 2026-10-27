@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildItemCopy, applyO2MDelta } from '@/services/item-copy';
+import { buildItemCopy, buildLocalItemCopy, applyO2MDelta } from '@/services/item-copy';
 
 const fields = [
   { field: 'id', type: 'integer', schema: { is_primary_key: true }, meta: {} },
@@ -112,6 +112,30 @@ describe('buildItemCopy with nested m2a blocks', () => {
     }, 'headline', 5, {});
 
     expect(item).toEqual({ title: 'x (Copy)', blocks: [{ collection: 'content_text', item: 'u-1' }] });
+  });
+});
+
+describe('buildLocalItemCopy', () => {
+  it('never keeps keys of existing related rows in a copy of an unsaved block (B1)', () => {
+    const item = buildLocalItemCopy(deps({}), 'headline', {
+      id: 223,
+      title: 'Staged',
+      user_created: 'u1',
+      translations: [28, { tid: 29, headline_id: 223, languages_code: 'en', title: 'Hi' }, { languages_code: 'de', title: 'Hallo' }],
+      gallery: { create: [{ directus_files_id: 'f2' }], update: [{ id: 5, sort: 2 }], delete: [6] },
+    });
+
+    expect(item).toEqual({
+      title: 'Staged (Copy)',
+      translations: [{ languages_code: 'en', title: 'Hi' }, { languages_code: 'de', title: 'Hallo' }],
+      gallery: [{ directus_files_id: 'f2' }],
+    });
+  });
+
+  it('keeps plain fields and drops relations that hold no new rows', () => {
+    const item = buildLocalItemCopy(deps({}), 'headline', { title: 'Local', translations: [28, 29] });
+
+    expect(item).toEqual({ title: 'Local (Copy)' });
   });
 });
 
