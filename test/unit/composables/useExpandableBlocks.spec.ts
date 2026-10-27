@@ -523,14 +523,20 @@ describe('useExpandableBlocks', () => {
       // Switching versions in the item header only changes the route query; the form is not remounted
       await router.push('/content/pages/1?version=draft');
       expect(composable!.isVersion.value).toBe(true);
+      const { useBlockActions } = vi.mocked(await import('@/composables/useBlockActions'));
+      expect(useBlockActions.mock.calls.at(-1)![0].ui.versionKey.value).toBe('draft');
 
       await router.push('/content/pages/1');
       expect(composable!.isVersion.value).toBe(false);
     });
 
-    it('trusts the version Directus 12 passes to interfaces', () => {
+    it('trusts the version Directus 12 passes to interfaces', async () => {
+      const { useBlockActions } = vi.mocked(await import('@/composables/useBlockActions'));
+
       expect(useExpandableBlocks({ ...props, version: { key: 'draft' } }, emit).isVersion.value).toBe(true);
+      expect(useBlockActions.mock.calls.at(-1)![0].ui.versionKey.value).toBe('draft');
       expect(useExpandableBlocks({ ...props, version: null }, emit).isVersion.value).toBe(false);
+      expect(useBlockActions.mock.calls.at(-1)![0].ui.versionKey.value).toBeNull();
     });
   });
 

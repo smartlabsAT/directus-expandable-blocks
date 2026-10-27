@@ -34,6 +34,10 @@ interface FixtureOptions {
   options?: Record<string, unknown>;
   /** Collection status per collection (Directus 12 license entitlement) */
   collectionStatus?: Record<string, string>;
+  /** Key of the content version being edited (null on main) */
+  versionKey?: string | null;
+  /** Delta stored in that version, as GET /versions returns it */
+  versionDelta?: Record<string, unknown>;
 }
 
 function createM2AFixture(fixture: FixtureOptions = {}) {
@@ -50,6 +54,9 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
           });
         }
         return { data: { data: fixture.baselineRows ?? [] } };
+      }
+      if (url === '/versions') {
+        return { data: { data: fixture.versionDelta ? [{ delta: fixture.versionDelta }] : [] } };
       }
       const collection = decodeURIComponent(url.replace(/^\/items\//, ''));
       return { data: { data: fixture.linkedItems?.[collection] ?? [] } };
@@ -123,7 +130,8 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
       mergedOptions: computed(() => options.value),
       canAddMoreBlocks: computed(() => true),
       availableStatuses: [],
-      isVersion
+      isVersion,
+      versionKey: computed(() => fixture.versionKey ?? null)
     },
     data: {
       relationInfo: ref(null),
@@ -145,7 +153,7 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
   const m2aData = useM2AData(ctx);
   m2aData.loadRelationInfo();
 
-  return { m2aData, api, state, ctx, options, resolveFirst: (rows: Record<string, unknown>[]) => resolveFirst(rows) };
+  return { m2aData, api, state, ctx, options, emit, resolveFirst: (rows: Record<string, unknown>[]) => resolveFirst(rows) };
 }
 
 const ROW_A = { id: 1, collection: 'content_text', item: { id: 11, title: 'A' }, sort: 1 };
@@ -209,6 +217,50 @@ describe('useM2AData', () => {
 
       expect(state.items.value).toHaveLength(1);
       expect(state.items.value[0].item).toEqual({ id: 11, title: 'Draft' });
+    });
+
+    it('reads a key list an older release stored in a version as the complete list (I5)', async () => {
+      const ROW_C = { id: 3, collection: 'content_text', item: { id: 13, title: 'C' }, sort: 3 };
+      const { m2aData, api, state, emit } = createM2AFixture({
+        baselineRows: [ROW_A, ROW_B, ROW_C],
+        versionKey: 'v1',
+        // expandable-blocks <= 1.4.0 removed the last block of the version: only bare keys were left
+        versionDelta: { content_blocks: [1, 2] }
+      });
+
+      await m2aData.reload([1, 2]);
+      state.emitCurrentState('test');
+
+      expect(state.items.value.map((row) => row.id)).toEqual([1, 2]);
+      expect(emit).toHaveBeenLastCalledWith('input', { create: [], update: [], delete: [3] });
+      expect(api.get).toHaveBeenCalledWith('/versions', {
+        params: expect.objectContaining({
+          filter: { _and: [{ collection: { _eq: 'pages' } }, { item: { _eq: '123' } }, { key: { _eq: 'v1' } }] }
+        })
+      });
+    });
+
+    it("keeps main's key list when the version does not store this field", async () => {
+      const ROW_C = { id: 3, collection: 'content_text', item: { id: 13, title: 'C' }, sort: 3 };
+      const { m2aData, state } = createM2AFixture({
+        baselineRows: [ROW_A, ROW_B, ROW_C],
+        versionKey: 'v1',
+        versionDelta: { title: 'Edited in the version' }
+      });
+
+      // Main's list of keys may be cut at the query limit: it never removes blocks
+      await m2aData.reload([1, 2]);
+
+      expect(state.items.value.map((row) => row.id)).toEqual([1, 2, 3]);
+    });
+
+    it('does not ask for a version delta on main', async () => {
+      const { m2aData, api, state } = createM2AFixture({ baselineRows: [ROW_A, ROW_B] });
+
+      await m2aData.reload([1]);
+
+      expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+      expect(state.items.value.map((row) => row.id)).toEqual([1, 2]);
     });
 
     it('loads display data for existing items a staged value links', async () => {

@@ -77,6 +77,8 @@ export interface BlockUIContext {
   availableStatuses: Array<{ value: string; label: string }>;
   /** Editing a content version or draft */
   isVersion: ComputedRef<boolean>;
+  /** Key of the content version or draft being edited, null on main */
+  versionKey: ComputedRef<string | null>;
 }
 
 /**

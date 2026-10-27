@@ -5,11 +5,19 @@ import { deepClone } from '../utils/helpers';
 import { createApiClient } from '../services/api-client';
 import { createNotificationHelpers } from '../utils/notifications';
 import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, DEFAULT_PRIMARY_KEY_FIELD, type M2ARelationConfig } from '../utils/m2a-relation';
-import { applyM2AValue, type AppliedValue, type PendingLink } from '../utils/m2a-changes';
+import { applyM2AValue, legacyArrayToChanges, type AppliedValue, type PendingLink } from '../utils/m2a-changes';
 import { isCollectionActive } from '../utils/collection-access';
 import type { IDirectusApiClient } from '../services/api-client.types';
-import type { BaselineRow, ItemRecord } from '../types';
+import type { BaselineRow, ItemRecord, PrimaryKey } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
+
+/** Directus endpoint of content versions */
+const VERSIONS_PATH = '/versions';
+
+/** A plain list of junction keys, as Directus loads an o2m field and older releases stored it */
+function isKeyList(value: unknown): value is PrimaryKey[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string' || typeof entry === 'number');
+}
 
 /**
  * Composable for data loading and M2A handling in the expandable blocks extension
@@ -295,6 +303,48 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     }
   }
 
+  /**
+   * A bare list of junction keys is ambiguous inside a version: Directus hands the interface main's
+   * keys - possibly cut at the query limit - when the version does not touch this field, while
+   * expandable-blocks <= 1.4.0 stored the remaining keys in the version when blocks were removed
+   * from the end of the list. Only the version's own delta tells them apart: when it stores exactly
+   * this list for the field, the list is complete and means "these blocks and no others".
+   */
+  async function versionKeyList(
+    value: unknown,
+    baselineMap: ReadonlyMap<string, BaselineRow>,
+    currentRelation: M2ARelationConfig,
+  ): Promise<unknown> {
+    const versionKey = ctx.ui.versionKey?.value;
+    if (!versionKey || !isKeyList(value)) return value;
+
+    const keys = value.map(String);
+    if (keys.length === baselineMap.size && keys.every((key) => baselineMap.has(key))) return value;
+
+    try {
+      const response = await api.get(VERSIONS_PATH, {
+        params: {
+          filter: {
+            _and: [
+              { collection: { _eq: props.collection } },
+              { item: { _eq: String(props.primaryKey) } },
+              { key: { _eq: versionKey } },
+            ],
+          },
+          fields: ['delta'],
+          limit: 1,
+        },
+      });
+      const stored = response?.data?.data?.[0]?.delta?.[props.field];
+      if (isKeyList(stored) && stored.length === keys.length && stored.every((key, index) => String(key) === keys[index])) {
+        return legacyArrayToChanges(value, baselineMap, changesContext(currentRelation));
+      }
+    } catch (error) {
+      logger.warn('Could not read the content version - showing the blocks as loaded', error);
+    }
+    return value;
+  }
+
   let loadToken = 0;
 
   /**
@@ -314,7 +364,10 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       if (token !== loadToken) return;
 
       const baselineMap = new Map(rows.map((row) => [String(row.id), row]));
-      const applied = applyM2AValue(baselineMap, value, changesContext(currentRelation));
+      const effectiveValue = await versionKeyList(value, baselineMap, currentRelation);
+      if (token !== loadToken) return;
+
+      const applied = applyM2AValue(baselineMap, effectiveValue, changesContext(currentRelation));
       await hydrateLinkedItems(applied);
       if (token !== loadToken) return;
 

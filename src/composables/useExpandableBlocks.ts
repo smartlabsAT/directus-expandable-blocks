@@ -100,16 +100,32 @@ export function useExpandableBlocks(
   // page URL stands in for it.
   const route = getCurrentInstance() ? useRoute() : undefined;
 
+  /** Version key from the route query (Directus 11 passes no version to interfaces) */
+  function queryVersionKey(): string | null {
+    if (route) {
+      const value = route.query[VERSION_QUERY_PARAM];
+      const key = Array.isArray(value) ? value[0] : value;
+      return typeof key === 'string' ? key : null;
+    }
+    return typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get(VERSION_QUERY_PARAM) : null;
+  }
+
   /**
-   * Editing a content version or draft. Directus 12 passes the version to interfaces (null on
-   * main); Directus 11 does not, so the route query decides - reactively, because switching versions
-   * in the item header only changes the query and does not remount the form.
+   * Content version or draft being edited (null on main). Directus 12 passes the version to
+   * interfaces; Directus 11 does not, so the route query decides - reactively, because switching
+   * versions in the item header only changes the query and does not remount the form.
    */
+  const versionKey = computed<string | null>(() => {
+    if (props.version) return props.version.key ?? null;
+    if (props.version === null) return null;
+    return queryVersionKey();
+  });
+
+  /** Editing a content version or draft */
   const isVersion = computed(() => {
     if (props.version) return true;
     if (props.version === null) return false;
-    if (route) return route.query[VERSION_QUERY_PARAM] !== undefined;
-    return typeof window !== 'undefined' && new URLSearchParams(window.location.search).has(VERSION_QUERY_PARAM);
+    return queryVersionKey() !== null;
   });
 
   /** Primary key field of a block collection */
@@ -227,7 +243,8 @@ export function useExpandableBlocks(
       mergedOptions: computed(() => mergedOptions.value),
       canAddMoreBlocks,
       availableStatuses,
-      isVersion
+      isVersion,
+      versionKey
     },
     data: {
       relationInfo,
