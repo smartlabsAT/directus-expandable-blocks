@@ -1,4 +1,5 @@
-import { ref, computed, markRaw } from 'vue';
+import { ref, computed, markRaw, getCurrentInstance } from 'vue';
+import { useRoute } from 'vue-router';
 import { useApi, useStores } from '@directus/extensions-sdk';
 import { M2AHelper, type M2AFieldInfo } from '../utils/m2a-helper';
 import type { M2ARelationConfig } from '../utils/m2a-relation';
@@ -90,13 +91,19 @@ export function useExpandableBlocks(
   // Computed properties
   const sortable = computed(() => mergedOptions.value?.enableSorting !== false);
   
+  // The app's route (vue-router is shared with extensions). Outside a component - unit tests - the
+  // page URL stands in for it.
+  const route = getCurrentInstance() ? useRoute() : undefined;
+
   /**
    * Editing a content version or draft. Directus 12 passes the version to interfaces (null on
-   * main); Directus 11 does not, so the route query is the fallback.
+   * main); Directus 11 does not, so the route query decides - reactively, because switching versions
+   * in the item header only changes the query and does not remount the form.
    */
   const isVersion = computed(() => {
     if (props.version) return true;
     if (props.version === null) return false;
+    if (route) return route.query[VERSION_QUERY_PARAM] !== undefined;
     return typeof window !== 'undefined' && new URLSearchParams(window.location.search).has(VERSION_QUERY_PARAM);
   });
 

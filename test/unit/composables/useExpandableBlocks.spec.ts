@@ -459,6 +459,42 @@ describe('useExpandableBlocks', () => {
     });
   });
 
+  describe('Version detection', () => {
+    it('follows a version switch on Directus 11, which passes no version to interfaces', async () => {
+      const { createRouter, createMemoryHistory } = await import('vue-router');
+      const { defineComponent, h } = await import('vue');
+      const { mount } = await import('@vue/test-utils');
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }]
+      });
+      await router.push('/content/pages/1');
+      await router.isReady();
+      let composable: ReturnType<typeof useExpandableBlocks> | undefined;
+      const Host = defineComponent({
+        setup() {
+          composable = useExpandableBlocks(props, emit);
+          return () => h('div');
+        }
+      });
+
+      mount(Host, { global: { plugins: [router] } });
+      expect(composable!.isVersion.value).toBe(false);
+
+      // Switching versions in the item header only changes the route query; the form is not remounted
+      await router.push('/content/pages/1?version=draft');
+      expect(composable!.isVersion.value).toBe(true);
+
+      await router.push('/content/pages/1');
+      expect(composable!.isVersion.value).toBe(false);
+    });
+
+    it('trusts the version Directus 12 passes to interfaces', () => {
+      expect(useExpandableBlocks({ ...props, version: { key: 'draft' } }, emit).isVersion.value).toBe(true);
+      expect(useExpandableBlocks({ ...props, version: null }, emit).isVersion.value).toBe(false);
+    });
+  });
+
   describe('Required-field validation', () => {
     it('validates linked existing items as existing and diffs them against their link baseline', async () => {
       const vue = await import('vue');
