@@ -136,6 +136,17 @@ describe('state-helpers', () => {
       expect(cloned).not.toBe(set);
       expect(cloned instanceof Set).toBe(false);
     });
+
+    it('keeps a "__proto__" key from API data as own property without replacing the prototype', () => {
+      const source = JSON.parse('{"title":"x","json_field":{"__proto__":{"polluted":"yes"}}}');
+      const cloned = deepClone(source);
+
+      expect(Object.getPrototypeOf(cloned.json_field)).toBe(Object.prototype);
+      expect(Object.keys(cloned.json_field)).toEqual(['__proto__']);
+      expect(cloned.json_field.polluted).toBeUndefined();
+      expect(JSON.stringify(cloned)).toBe(JSON.stringify(source));
+      expect(deepEqual(cloned, source)).toBe(true);
+    });
   });
 
   describe('createStateSnapshot', () => {

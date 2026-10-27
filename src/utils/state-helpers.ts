@@ -36,6 +36,13 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * Key that must be copied with defineProperty: plain assignment of a "__proto__" key (a
+ * legal key in JSON data from the API) invokes the prototype setter instead of creating
+ * the property, which drops the key and lets the data choose the clone's prototype.
+ */
+const PROTO_KEY = '__proto__';
+
+/**
  * Deep clone an object
  * Creates a deep copy of an object, handling nested structures, arrays, and dates
  */
@@ -65,7 +72,12 @@ export function deepClone<T>(obj: T): T {
   const sourceObj = obj as Record<string, unknown>;
   for (const key in sourceObj) {
     if (Object.prototype.hasOwnProperty.call(sourceObj, key)) {
-      clonedObj[key] = deepClone(sourceObj[key]);
+      const value = deepClone(sourceObj[key]);
+      if (key === PROTO_KEY) {
+        Object.defineProperty(clonedObj, key, { value, enumerable: true, writable: true, configurable: true });
+      } else {
+        clonedObj[key] = value;
+      }
     }
   }
   
