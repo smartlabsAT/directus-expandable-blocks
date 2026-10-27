@@ -90,6 +90,17 @@ describe('useBlockState', () => {
     expect(state.isOwnValue(echo('Changed elsewhere'))).toBe(false);
   });
 
+  it('discards the edits of a newly linked item back to the data it had when linked', () => {
+    const { state } = setup();
+    state.items.value = [...state.items.value, { id: 'existing_1', collection: 'headline', item: { id: 13, title: 'Linked' } }];
+    state.rememberLinkBaseline('existing_1', { id: 13, title: 'Linked' });
+    state.items.value[2].item = { id: 13, title: 'Edited' };
+
+    state.discardBlock('existing_1');
+
+    expect(state.items.value[2].item).toEqual({ id: 13, title: 'Linked' });
+  });
+
   it('marks persisted blocks that moved relative to each other as dirty; new rows do not move them', () => {
     const { state } = setup();
     const [first, second] = state.items.value;

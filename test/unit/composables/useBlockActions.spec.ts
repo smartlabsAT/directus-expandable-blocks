@@ -458,6 +458,19 @@ describe('useBlockActions', () => {
     });
   });
 
+  describe('discardChanges', () => {
+    it('reverts a newly linked item to the data it had when linked', () => {
+      ctx.stateFns.getBaselineRow.mockReturnValue(undefined);
+      ctx.stateFns.getLinkBaseline = vi.fn(() => ({ id: 5, title: 'Linked' }));
+      const actions = useBlockActions(ctx);
+
+      actions.discardChanges({ id: 'existing_1', collection: 'content_text', item: { id: 5, title: 'Edited' } }, 0);
+
+      expect(ctx.stateFns.discardBlock).toHaveBeenCalledWith('existing_1');
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('discardChanges');
+    });
+  });
+
   describe('primary keys not called id', () => {
     it('recognises already linked items by the primary key of their collection', () => {
       ctx.deps.getItemPrimaryKeyField = vi.fn(() => 'uuid');

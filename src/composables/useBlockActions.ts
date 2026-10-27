@@ -321,7 +321,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     if (isLocked()) return;
 
     const blockId = getItemId(item);
-    if (!ctx.stateFns.getBaselineRow(blockId)) {
+    if (!ctx.stateFns.getBaselineRow(blockId) && !ctx.stateFns.getLinkBaseline(blockId)) {
       logWarn('No saved state found for block', { blockId });
       return;
     }

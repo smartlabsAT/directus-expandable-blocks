@@ -182,15 +182,18 @@ export function useBlockState(options: BlockStateOptions) {
   }
 
   /** Restore the baseline item data of one block (its position is kept) */
+  /** Restore a block's item data as loaded - or, for a newly linked item, as it was when linked */
   function discardBlock(blockId: string): void {
     const base = baseline.value.get(blockId);
+    const linked = linkBaselines.value.get(blockId);
     const index = items.value.findIndex((row) => getItemId(row) === blockId);
-    if (!base || index === -1) return;
+    if ((!base && !linked) || index === -1) return;
 
+    const restored = base ? base.item : linked;
     const updated = [...items.value];
     updated[index] = {
       ...updated[index],
-      item: (base.item ? deepClone(base.item) : null) as unknown as ItemRecord,
+      item: (restored ? deepClone(restored) : null) as unknown as ItemRecord,
     };
     items.value = updated;
   }

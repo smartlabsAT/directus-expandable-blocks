@@ -339,6 +339,26 @@ describe('BlockList.vue', () => {
     });
   });
 
+  describe('Discard changes', () => {
+    it('is not offered for a new block, which has no saved state to return to', () => {
+      const wrapper = createWrapper({
+        modelValue: [{ id: 'new_1', collection: 'content_text', item: { title: 'New' } }],
+        expandableBlocks: { ...mockExpandableBlocks, isBlockDirty: vi.fn(() => true) }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-actions' }).props('isDirty')).toBe(false);
+    });
+
+    it('is offered for an edited block that was linked from Add Existing', () => {
+      const wrapper = createWrapper({
+        modelValue: [{ id: 'existing_1', collection: 'content_text', item: { id: 5, title: 'Linked' } }],
+        expandableBlocks: { ...mockExpandableBlocks, isBlockDirty: vi.fn(() => true), isNewItem: vi.fn(() => true) }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-actions' }).props('isDirty')).toBe(true);
+    });
+  });
+
   describe('Duplicate permission', () => {
     it('offers duplicating only to roles that may create items of the collection', () => {
       const wrapper = createWrapper({

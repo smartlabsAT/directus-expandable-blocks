@@ -63,7 +63,7 @@
                 <block-actions
                   :allow-duplicate="allowDuplicate && hasAccess(item) && canCreateItem(item)"
                   :allow-delete="allowDelete && hasAccess(item) && canDeleteItem(item)"
-                  :is-dirty="(hasAccess(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
+                  :is-dirty="(hasAccess(item) && isBlockDirty(getItemId(item)) && hasSavedState(item)) || isDeletedItem(item)"
                   :is-deleted="isDeletedItem(item)"
                   :is-new="isNewItem(item)"
                   :restricted="!hasAccess(item)"
@@ -108,6 +108,7 @@ import BlockStatus from './BlockStatus.vue';
 import BlockActions from './BlockActions.vue';
 import NestedBlocks from './NestedBlocks.vue';
 import type { JunctionRecord } from '../types';
+import { isExistingLink } from '../utils/validation';
 
 interface Props {
   modelValue: JunctionRecord[];
@@ -149,6 +150,8 @@ const emit = defineEmits<{
 const getItemId = (item: JunctionRecord) => props.expandableBlocks.getItemId(item);
 const getActualItemId = (item: JunctionRecord) => props.expandableBlocks.getActualItemId(item);
 const isNewItem = (item: JunctionRecord) => props.expandableBlocks.isNewItem(item);
+/** Discard returns to the loaded state, or to the state of an item when it was linked */
+const hasSavedState = (item: JunctionRecord) => !isNewItem(item) || isExistingLink(item.id);
 const isBlockDirty = (itemId: string) => props.expandableBlocks.isBlockDirty(itemId);
 const getItemTitle = (item: JunctionRecord) => props.expandableBlocks.getItemTitle(item);
 const getCollectionName = (item: JunctionRecord) => props.expandableBlocks.getCollectionName(item);
