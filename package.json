@@ -74,12 +74,11 @@
     "test": "vitest --config config/vitest.config.ts",
     "test:ui": "vitest --ui --config config/vitest.config.ts",
     "test:coverage": "vitest --coverage --config config/vitest.config.ts",
-    "prepublishOnly": "npm run type-check && npm run build && npm run test -- --run",
-    "version": "npm run build && git add dist/",
-    "postversion": "git push && git push --tags",
-    "release:patch": "npm version patch",
-    "release:minor": "npm version minor",
-    "release:major": "npm version major",
+    "prepublishOnly": "pnpm run release:check",
+    "release:check": "pnpm run type-check && pnpm run lint && pnpm test --run && pnpm run build && pnpm run verify:pack",
+    "release:patch": "pnpm version patch --no-git-tag-version",
+    "release:minor": "pnpm version minor --no-git-tag-version",
+    "release:major": "pnpm version major --no-git-tag-version",
     "lint": "eslint . -c config/eslint.config.js",
     "lint:fix": "eslint . -c config/eslint.config.js --fix",
     "qodana": "./config/scripts/qodana-local.sh",
@@ -91,7 +90,7 @@
     "demo:product": "playwright test --config=config/playwright-demo.config.ts test/demo/product-demo.spec.ts --grep=\"Complete Product Demonstration\"",
     "demo:highlights": "DEMO_HEADLESS=true playwright test --config=config/playwright-demo.config.ts --grep=\"Feature Highlights\"",
     "clean:outputs": "./config/scripts/cleanup-outputs.sh",
-    "precommit": "npm run type-check && npm run lint"
+    "precommit": "pnpm run type-check && pnpm run lint"
   },
   "devDependencies": {
     "@directus/extensions-sdk": "^18.0.2",
