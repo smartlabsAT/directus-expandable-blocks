@@ -45,6 +45,7 @@ Unlike other block editors, this extension **works directly with Directus' nativ
 - **Global Discard** - Integrates with Directus' "Discard Changes" button
 - **Proper Dirty State** - Save button only appears when changes exist
 - **No Data Loss** - All changes tracked through Directus' form state
+- **Versions & Drafts** - Changes are staged in the content version or draft being edited
 - **Enterprise Ready** - Production-tested with comprehensive permissions
 - **Unit Tested** - Vitest suite for components, composables and utilities
 
@@ -215,6 +216,27 @@ The interface provides extensive configuration grouped into logical sections:
 - **Permissions & Actions** - What users can do
 - **Collections & Relations** - Available collections
 - **Advanced Settings** - Caching, translations, etc.
+
+### How Saving Works
+
+- **Staged until Save** - adding, editing, moving, unassigning and removing blocks is saved
+  together with the item, like any other field. The interface hands Directus the same
+  `{ create, update, delete }` change set as the native Many-to-Any interface, so only what
+  you changed is written - edits of other editors and blocks you cannot see are left alone.
+- **Content versions and drafts** - changes go into the version or draft you are editing;
+  versions and drafts saved with earlier releases are still read with their original meaning.
+- **Required fields** - a block with an empty required field blocks the item's Save, as in
+  Directus' own forms. Inside versions and drafts Directus does not check these errors when it
+  saves or publishes the version (see the known issues in the changelog).
+- **Immediate actions** - "Delete permanently" in the delete dialog and saving an item in the
+  "Add Existing" edit drawer change the item right away; both say so, and permanent delete is
+  not offered while editing a version or draft.
+
+#### Upgrading from 1.3.x
+
+No data migration is needed. If hooks or flows read this field's value, note the new format
+(a change set instead of the full list of blocks). New blocks start with the collection's
+default values only, so required fields without a default must be filled in.
 
 ## ⚙️ Configuration
 

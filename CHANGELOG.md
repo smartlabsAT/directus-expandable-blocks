@@ -4,50 +4,151 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-10-26
+## [1.4.0] - 2026-10-27
 
-Styling release. Three independent defects meant a large part of this extension's CSS
-never reached the browser: the main stylesheet was missing from the bundle entirely,
-around 170 declarations referenced variables Directus does not define, and several style
-blocks shipped as uncompiled SCSS. Alongside that, the extension is now free of APIs that
-Directus 12 removed or deprecated.
+Data-safety, styling and Directus 12 release. The block list now saves only what was
+changed, the way Directus' own Many-to-Any interface does: edits of other editors, blocks
+the user cannot see and the content of other pages are no longer touched. Required fields
+are checked, duplicates are real copies, deleting is explicit, every style is scoped to the
+extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.11.0 and
+12.5.1.
 
-It also fixes the item selector's column-width reset and the delete dialog's handling of a
-failed usage check, and cleans up the `/shared` entry point. Smoke-tested on Directus
-11.11.0 and 12.5.1.
+### Upgrade notes
+- **New field value format**: the interface writes the same `{ create, update, delete }`
+  change set as Directus' Many-to-Any interface instead of the full list of blocks. Only new
+  blocks, changed fields, moves and removals are sent. Content versions and drafts saved with
+  earlier releases are still read with their original meaning - also key lists that only
+  removed blocks from the end of the list.
+- **Required fields are checked**: a block with an empty required field blocks the item's
+  Save and is listed in the form's error list ("Blocks → Block 3: Title → Headline: Value is
+  required"), as in Directus' own interfaces. Existing blocks are only checked when they are
+  edited. New blocks start with the collection's default values only, like the native item
+  drawer, so a required field without default must be filled in.
+- **"Delete permanently" happens immediately**: it deletes the item right away (it cannot be
+  part of the item's Save) and is not offered in content versions and drafts. "Unassign" and
+  "Remove All Deleted References" are applied when the item is saved.
 
-### Fixed
+### Fixed – data safety
+- **Duplicate moved content of the original**: "Duplicate" and "Add Existing → Copy" sent the
+  keys of the original's related rows (translations, files) with the copy, so the API moved
+  them to the copy and the original - often used on many pages - lost them. Copies are now
+  built like Directus' "Save as Copy": related rows are created anew, also for blocks that
+  were just linked from the selector or come from a content version.
+- **Blocks hidden by permissions were detached**: for editors with filtered read access a
+  block they could not see was saved without its item and lost from the page. Such blocks are
+  now shown as "No access", are never written and are not counted as deleted.
+- **Blocks added by other editors were detached**: saving sent the full list loaded when the
+  page was opened, so blocks another editor had added meanwhile were removed. Only the changes
+  are sent now.
+- **Saving sent every field of every block**: this failed with 403 for roles that may update
+  only some fields, overwrote other editors' changes with stale values and cut relational
+  lists at the API's query limit. Only changed fields are sent.
+- **Junction names were guessed**: the junction collection, its fields and the sort field are
+  read from the relation; a field that is not a Many-to-Any relation shows a notice instead of
+  writing to a guessed collection.
+- **Content versions and drafts**: their staged blocks were not shown and the next edit
+  replaced them. The interface shows a version's or draft's changes, keeps the parts it does
+  not display (e.g. edits of blocks the user cannot read) and saves into the version. Switching
+  versions in the item header on Directus 11 is recognised, and a Directus 12 draft autosave
+  no longer reloads the list (the cursor stays in the field).
+- **Pasted values were saved immediately**: a pasted raw value created junction rows through
+  the API before the item was saved. It is now staged like any other change.
+- **Deleting**: "Unassign" in the delete dialog deleted the junction row right away. "Delete
+  permanently" deleted the junction first, ignored a failing item delete and reported
+  success. "Remove All Deleted References" deleted rows immediately, also rows the user merely
+  could not see. Unassigning and removing references are now staged; a permanent delete
+  deletes the item first and changes nothing else when that fails (the API's message is
+  shown), and says how many other places now show a deleted reference.
+- **Editing during a reload, or after a failed load**: an action confirmed while the blocks
+  reloaded was lost, and after a failed load the next edit saved the stale list over the field
+  value (e.g. over a version's staged changes). Editing is locked while the list reloads and,
+  with a notice, after a failed load.
+- **Field permissions**: inline forms showed every field as editable. Fields the user may not
+  read are hidden, fields outside the create or update permission are read-only, and a role
+  that may create but not update blocks can fill in its new blocks.
+- **Status of new blocks**: changing the status in the header did nothing for a new block or a
+  collection whose primary key is not called `id`.
+- **Allowed collections**: without `allowedCollections` in the field options the add menu
+  stayed empty; the collections the relation allows are now offered.
+- **Item edit drawer**: editing an item from the "Add Existing" selector saves it immediately
+  and everywhere it is used; the drawer now says so ("Save item now") and checks required
+  fields before saving.
+
+### Fixed – required fields
+- **Required block fields were saved empty** ([#89](https://github.com/smartlabsAT/directus-expandable-blocks/issues/89)):
+  new blocks were pre-filled with empty values for every field, so even Directus' own rules
+  passed. Blocks are validated like Directus' `validateItem` (field conditions included) and
+  report through Directus' nested validation, which blocks the item's Save; the block shows an
+  error badge and the errors at its fields. Fields the inline form does not show (hidden,
+  read-only, filtered by `showFieldsFilter`) never block a save.
+
+### Fixed – styling
 - **Missing interface styles**: The main stylesheet (`src/interface.scss`) was dropped from
   the published bundle since 1.3.4, leaving the interface completely unstyled ([#85](https://github.com/smartlabsAT/directus-expandable-blocks/issues/85)).
   The SDK update in 1.3.4 (extensions-sdk 11 → 17, Rollup 3 → 4) made
   `rollup-plugin-styler` parse the `@use`-only style block of `interface.vue` as valid
   JavaScript, so it skipped the block as "already processed". Affects 1.3.4, 1.3.5 and
   1.3.6 on every Directus version; 1.3.3 and earlier are unaffected.
-- **Dead CSS variables**: 16 legacy Directus custom properties (`--background-page`,
-  `--border-normal`, `--foreground-subdued`, `--border-radius`, `--primary-rgb` and
-  others) resolve to nothing in Directus 11 and 12, so every declaration using them was
-  silently discarded by the browser - roughly 260 usages. Among the casualties were the
-  block card background, its border and corner radius, and the primary highlight that
-  marks the expanded block. All of them now use the corresponding `--theme--*` variable,
-  verified to resolve in both Directus 11.11 and 12.1.1.
-- **Uncompiled SCSS in the bundle**: 16 style blocks declared plain CSS while using SCSS
+- **Dead CSS variables**: Legacy Directus custom properties (`--background-page`,
+  `--border-normal`, `--foreground-subdued`, `--border-radius`, `--primary-rgb` and others)
+  resolve to nothing in Directus 11 and 12, so every declaration using them was silently
+  discarded by the browser. All of them now use variables that resolve in Directus 11.11 and
+  12.5.1, and the project colour is used instead of a fixed blue.
+- **Uncompiled SCSS in the bundle**: style blocks declared plain CSS while using SCSS
   nesting. Sass never ran on them, so raw nested rules ended up in the bundle and the
   scoping attribute was placed on the wrong selector, which silently disabled some rules.
   Every style block now declares `lang="scss"`.
+- **Directus 12**: the marker of the expanded block was invisible and the sticky search bar
+  and table header of the "Add Existing" drawer sat at wrong offsets.
+
+### Fixed – item selector and usage
 - **Column-width reset in the item selector**: "Reset all column widths" threw a
   `TypeError` because `ItemSelectorTable` wrapped `resetAllColumnWidths` in a bare object
   literal instead of `defineExpose`, so the method was never exposed
   ([#71](https://github.com/smartlabsAT/directus-expandable-blocks/issues/71)).
-- **Delete blocked when the usage check fails**: an error in the usage check left the delete
-  dialog blocked without explanation. It now shows the "Cannot verify item usage" warning
-  and lets the user confirm the risk ([#72](https://github.com/smartlabsAT/directus-expandable-blocks/issues/72)).
-- **Shared entry point advertised components it does not ship**:
-  `directus-extension-expandable-blocks/shared` re-exported six components
-  (`ItemSearchPanel`, `FieldDisplay`, `UsagePopover`, `FieldSettingsMenu`,
-  `ItemEditDrawer`, `ItemSelectorTable`) that the bundle never exported, so they resolved to
-  `undefined`, and `SHARED_VERSION` was stuck at `1.3.2`. The entry now re-exports exactly
-  the bundle's public API (`useItemSelector`, `ItemSelectorDrawer`,
-  `DEFAULT_ITEM_SELECTOR_CONFIG`) and reports the package version ([#74](https://github.com/smartlabsAT/directus-expandable-blocks/issues/74)).
+- **Delete dialog when usage cannot be verified**: the dialog stayed blocked without
+  explanation when the usage check failed or the block had no stored item, and told users to
+  install expandable-blocks-api even when it was installed. It now names the actual reason
+  and lets the user confirm the risk; unverified usage is never reported as "not used"
+  ([#72](https://github.com/smartlabsAT/directus-expandable-blocks/issues/72)).
+- **Usage counted other items**: usage locations were matched by id only, so an item of
+  another collection with the same id counted as "this page".
+- **Selector settings of other users**: the selector read the first settings preset it found
+  - possibly another user's - and saved changes into it. It now reads and writes only the
+  current user's own preset.
+- **Admin role**: role-based options (status change, sorting, adding, deleting, duplicating)
+  did not recognise admins on Directus 11 and 12 (admin rights come from policies).
+- **Errors of the shared selector** never reached the console in consuming extensions, and a
+  missing `loggerPrefix` crashed `useItemSelector`.
+- **Drawer width** was applied to whichever drawer the page showed first.
+- **Noise requests**: the selector probed endpoints that answer 404/403 on every open.
+- **Shared entry point**: `directus-extension-expandable-blocks/shared` re-exported six
+  components the bundle never exported (they resolved to `undefined`), `SHARED_VERSION` was
+  stuck at `1.3.2`, and the entry re-exported the whole interface bundle, so every consuming
+  extension bundled the interface and injected its stylesheet a second time. The shared entry
+  is now a bundle of its own (`dist/shared/index.js`) that carries the item selector and its
+  component styles only - the LayoutBlocks bundle shrinks from 672 KB to 505 KB. It exports
+  `useItemSelector`, `ItemSelectorDrawer`, `DEFAULT_ITEM_SELECTOR_CONFIG` and
+  `SHARED_VERSION` (the package version) ([#74](https://github.com/smartlabsAT/directus-expandable-blocks/issues/74)).
+- **Shared type declarations**: `dist/shared/index.d.ts` re-exported its types from a
+  `./types` module that is not published, so every shared type resolved to `any`, and
+  `exports["."].types` pointed to a file that does not exist. The declarations are now
+  self-contained and checked against the code on every type-check.
+- **Type errors in Vue components**: the type-check never looked at `.vue` files. It now
+  runs `vue-tsc`; 85 errors were fixed, among them the AND/OR buttons of the tag search,
+  which never highlighted the active operator.
+- **Stale files in the package**: the build did not clean `dist/`, so 1.3.6 shipped 34
+  leftover files. The build now starts from an empty `dist/`, `files` lists the three bundle
+  files explicitly and `pnpm run verify:pack` checks the package contents.
+
+### Performance
+- **Usage request flood**: opening a page sent two usage requests per block (198 for 99
+  blocks), which ran into the API's rate limit (429) and fell back to one heavy request per
+  block. Usage is now loaded with one request per block collection, shared and cached across
+  the session, reloaded only when the set of linked items changes, and a rate limit makes the
+  usage "unverified" instead of "not used". A 99-block page now sends 4 usage requests.
+- **Large lists**: the unsaved-changes markers recomputed the block order for every block on
+  every keystroke; opening an item loaded the blocks twice on Directus 11.
 
 ### Changed
 - **Directus 12 compatibility**: removed the `rounded` prop from `v-button` (removed in
@@ -55,34 +156,51 @@ failed usage check, and cleans up the `/shared` entry point. Smoke-tested on Dir
   component. The collection name is now part of the drawer title
   (`Block Text: Select Item(s)`), and usage paths render as a plain path display.
 - **Extension host range**: `directus:extension.host` widened to `^11.0.0 || ^12.0.0`.
+- **Scoped styles only**: every rule of the extension is scoped to its own elements,
+  including the menus and dialogs it opens; nothing it ships applies to the rest of the
+  Directus app, and the build fails on an unscoped rule.
+- **`useItemSelector` from `/shared`** is the generic composable configured through
+  `ItemSelectorConfig` (default `loggerPrefix` `'[ItemSelector]'`); before, it was the
+  interface's wrapper typed with the interface options. Calls passing `ItemSelectorConfig`
+  options behave as before.
+- **Shared composable logging**: `useItemSelector` from `/shared` now logs through the
+  extension's logger, so its output follows the `EXPANDABLE_BLOCKS_DEBUG` switch instead of
+  always writing debug messages to the console.
+- **Release tooling**: scripts use pnpm; the `version` / `postversion` hooks (they staged the
+  git-ignored `dist/` and pushed automatically) are gone. Releases are packed from a clean
+  worktree of the tag - see "Releasing" in the README.
 - **Dependencies**: major and minor updates across the toolchain
   - @directus/extensions-sdk 17.1.4 → 18.0.2, @directus/types 15.0.3 → 16.1.0
   - @testing-library/jest-dom 6.9.1 → 7.0.0, @types/node 22.19.15 → 26.1.2
   - vite 8.0.14 → 8.2.0, vitest / @vitest/coverage-v8 / @vitest/ui 4.1.7 → 4.1.10
-  - vue 3.5.35 → 3.5.40, @vitejs/plugin-vue 6.0.7 → 6.0.8, @vue/test-utils 2.4.10 → 2.4.11
+  - vue 3.5.35 → 3.5.44 (clears the `pnpm audit --prod` advisories, see Security),
+    @vitejs/plugin-vue 6.0.7 → 6.0.8, @vue/test-utils 2.4.10 → 2.4.11
   - sass 1.100.0 → 1.102.0, happy-dom 20.9.0 → 20.11.1
   - eslint 10.4.0 → 10.8.0, eslint-plugin-vue 10.9.1 → 10.10.0,
     vue-eslint-parser 10.4.0 → 10.4.1
   - @typescript-eslint/eslint-plugin, @typescript-eslint/parser 8.60.0 → 8.65.0
   - @playwright/test 1.60.0 → 1.62.1
-  - vue 3.5.40 → 3.5.44 (clears the `pnpm audit --prod` advisories, see Security)
-  - New runtime dependency **dompurify** 3.4.17 (rich-text sanitizing, see Security) and
-    devDependency **jsdom** 29.1.1 (DOMPurify does not support happy-dom, so the sanitizer
-    tests run under jsdom)
+  - New runtime dependency **dompurify** 3.4.17 (rich-text sanitizing, see Security)
+  - New devDependencies: **jsdom** 29.1.1 (DOMPurify does not support happy-dom, so the
+    sanitizer tests run under jsdom), **vue-tsc** 3.3.13, **postcss** 8.5 (style scope check)
+    and **vue-router** 4.6 (types and tests only - at runtime the extension uses the router
+    Directus shares with extensions)
   - Held back deliberately:
     - **TypeScript 7.0.2** breaks the toolchain - `@vue/compiler-sfc` fails with
       "Failed to resolve extends base type", ESLint fails to load and one test file
       fails. Stays on 6.0.3 until the Vue tooling catches up.
     - **vuedraggable** stays on 4.1.0. Its npm `latest` tag points at 2.24.3, which is
       the Vue 2 line - "updating" would be a downgrade that breaks the extension.
-- **Shared composable logging**: `useItemSelector` from `/shared` now logs through the
-  extension's logger, so its output follows the `EXPANDABLE_BLOCKS_DEBUG` switch instead of
-  always writing debug messages to the console.
 
 ### Added
-- **Build verification**: `npm run build` now fails when the bundle is missing expected
-  CSS or contains uncompiled SCSS, instead of only emitting a rollup warning
-  (`config/scripts/verify-build-output.mjs`)
+- **Build verification**: `pnpm run build` fails when a bundle is missing, contains
+  uncompiled SCSS or an unscoped style rule (`config/scripts/verify-build-output.mjs`), and
+  `pnpm run release:check` runs type-check, lint, tests, build and the package check.
+
+### Deprecated
+- `ItemSelectorConfig.allowLink`, `allowDuplicate`, `fieldMappings` and `debug` never had an
+  effect. Use the drawer's `allow-link` / `allow-duplicate` props and the
+  `EXPANDABLE_BLOCKS_DEBUG` localStorage switch instead.
 
 ### Removed
 - Orphaned `src/components/FieldSettingsMenu.scss` (not referenced anywhere) and a
@@ -90,6 +208,8 @@ failed usage check, and cleans up the `/shared` entry point. Smoke-tested on Dir
 - Dead `src/shared/components/` tree (seven unbundled copies of `src/components/*`), the
   unreferenced barrel `src/shared/index.ts` and the third logger copy
   `src/shared/utils/logger.ts` ([#74](https://github.com/smartlabsAT/directus-expandable-blocks/issues/74)).
+- The global stylesheet `src/interface.scss`; its rules live in the components that render
+  the markup.
 
 ### Security
 - **Rich-text previews are sanitized with DOMPurify**: the full-content popover of rich-text
@@ -127,13 +247,14 @@ failed usage check, and cleans up the `/shared` entry point. Smoke-tested on Dir
   overrides was considered and rejected as the greater risk.
 
 ### Known issues
-- **"Delete Everywhere" bypasses Directus 12 drafts**: the actions in the "Delete
-  Everywhere" dialog write to the database immediately. When the parent collection uses
-  content versioning, the unassign or delete therefore reaches the published item before the
-  draft is published. The plain "Unassign" menu entry is staged in the draft as expected.
-- **Nested edits in Directus 12 drafts** (Directus behaviour; the native M2A interface is
-  affected the same way): after a draft is reloaded, earlier edits to nested block fields
-  are not displayed, and the next edit of that block replaces them in the draft.
+- **Required fields in content versions and drafts**: inside a version (Directus 11) or a
+  draft (Directus 12) the errors are shown at the block and its fields, but Directus does not
+  check them when it saves or publishes the version or draft - it checks nested validation
+  only when the item itself is saved. Directus' own translations interface behaves the same.
+- **Nested Expandable Blocks fields**: the required-field errors of an Expandable Blocks field
+  inside a block count only while that block is expanded.
+- **Directus 12 drafts**: the first edit of a published item creates its draft and reloads
+  the list once; a block added by that first edit is then shown collapsed.
 
 ## [1.3.6] - 2026-05-27
 
