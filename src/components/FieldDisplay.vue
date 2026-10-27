@@ -247,6 +247,7 @@
 <script setup lang="ts">
 import { computed, watch, ref } from 'vue';
 import { createScopedLogger } from '../utils/logger-wrapper';
+import { htmlToPlainText, sanitizeRichTextHtml } from '../utils/html-sanitizer';
 
 const logger = createScopedLogger('FieldDisplay');
 
@@ -521,65 +522,24 @@ const selectedChoice = computed(() => {
 });
 
 // WYSIWYG processing
+// Visible text of the HTML value, parsed into an inert document (never via innerHTML of a
+// live element, which would load resources and fire inline event handlers).
+const plainText = computed(() => (isWysiwyg.value ? htmlToPlainText(displayValue.value) : ''));
+
 const strippedHtml = computed(() => {
   if (!isWysiwyg.value) return displayValue.value;
-  
-  // Strip HTML tags
-  const tmp = document.createElement('div');
-  tmp.innerHTML = displayValue.value;
-  const text = tmp.textContent || tmp.innerText || '';
-  
+
   // Truncate if needed
-  if (text.length > props.maxLength) {
-    return text.substring(0, props.maxLength) + '...';
+  if (plainText.value.length > props.maxLength) {
+    return plainText.value.substring(0, props.maxLength) + '...';
   }
-  return text;
+  return plainText.value;
 });
 
-const sanitizedHtml = computed(() => {
-  if (!isWysiwyg.value) return '';
-  
-  // Simple HTML sanitization without external libraries
-  const html = displayValue.value;
-  
-  // Create a temporary element to parse HTML
-  const temp = document.createElement('div');
-  temp.innerHTML = html;
-  
-  // Remove all script tags and event handlers
-  const scripts = temp.querySelectorAll('script, link, meta, style');
-  scripts.forEach(el => el.remove());
-  
-  // Remove all on* event attributes
-  const allElements = temp.querySelectorAll('*');
-  allElements.forEach(el => {
-    // Remove event handlers
-    for (let i = el.attributes.length - 1; i >= 0; i--) {
-      const attr = el.attributes[i];
-      if (attr.name.startsWith('on') || attr.name === 'href' && attr.value.startsWith('javascript:')) {
-        el.removeAttribute(attr.name);
-      }
-    }
-    
-    // Sanitize href attributes for anchors
-    if (el.tagName === 'A') {
-      const href = el.getAttribute('href');
-      if (href && (href.startsWith('javascript:') || href.startsWith('data:'))) {
-        el.removeAttribute('href');
-      }
-    }
-  });
-  
-  return temp.innerHTML;
-});
+// Allow-list sanitized markup for the full-content popover (rendered with v-html)
+const sanitizedHtml = computed(() => (isWysiwyg.value ? sanitizeRichTextHtml(displayValue.value) : ''));
 
-const hasLongContent = computed(() => {
-  if (!isWysiwyg.value) return false;
-  const tmp = document.createElement('div');
-  tmp.innerHTML = displayValue.value;
-  const text = tmp.textContent || tmp.innerText || '';
-  return text.length > props.maxLength;
-});
+const hasLongContent = computed(() => isWysiwyg.value && plainText.value.length > props.maxLength);
 
 // JSON formatting
 const formattedJson = computed(() => {
