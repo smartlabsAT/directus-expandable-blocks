@@ -48,6 +48,7 @@ export default [
         fetch: 'readonly',
         
         // Browser types
+        Document: 'readonly',
         HTMLElement: 'readonly',
         HTMLImageElement: 'readonly',
         HTMLInputElement: 'readonly',
@@ -63,6 +64,7 @@ export default [
         CustomEvent: 'readonly',
         
         // Other browser APIs
+        DOMParser: 'readonly',
         FileReader: 'readonly',
         Blob: 'readonly',
         File: 'readonly',
