@@ -432,6 +432,30 @@ describe('useExpandableBlocks', () => {
     });
   });
 
+  describe('Draft echo', () => {
+    it('tells the block state which fields Directus fills itself on save', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({
+          getFieldsForCollection: () => [],
+          fields: [
+            { collection: 'headline', field: 'date_updated', meta: { special: ['date-updated'] } },
+            { collection: 'headline', field: 'title', meta: {} },
+          ],
+        }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({}),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+      });
+
+      useExpandableBlocks(props, emit);
+      const options = useBlockState.mock.calls.at(-1)?.[0];
+
+      expect(options?.getAutoFields?.()).toEqual(new Set(['date_updated']));
+    });
+  });
+
   describe('Deleted references', () => {
     it('counts only rows whose item was deleted, not rows hidden by read permissions', async () => {
       const vue = await import('vue');

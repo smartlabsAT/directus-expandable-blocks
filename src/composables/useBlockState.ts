@@ -8,6 +8,7 @@ import {
   diffItemFields,
   isEmptyChanges,
   mergeChanges,
+  withoutAutoFields,
   withoutVersionStamps,
   type AppliedValue,
   type M2AChanges,
@@ -25,6 +26,8 @@ export interface BlockStateOptions {
   isVersion: Ref<boolean>;
   canUpdateCollection: (collection: string) => boolean;
   getItemPrimaryKeyField: (collection: string) => string;
+  /** Fields Directus fills itself when it saves an item (user / date created or updated) */
+  getAutoFields?: () => ReadonlySet<string>;
 }
 
 /**
@@ -133,10 +136,15 @@ export function useBlockState(options: BlockStateOptions) {
 
   /**
    * Whether a value equals the last value this instance emitted or applied - also when Directus 12
-   * hands it back stamped after a draft autosave
+   * hands it back stamped after a draft autosave, or with the fields it fills on save after it
+   * created the draft
    */
   function isOwnValue(value: unknown): boolean {
-    return deepEqual(withoutVersionStamps(value) ?? null, lastSeenValue.value ?? null);
+    const incoming = withoutVersionStamps(value) ?? null;
+    const own = lastSeenValue.value ?? null;
+    if (deepEqual(incoming, own)) return true;
+    const autoFields = options.getAutoFields?.();
+    return !!autoFields?.size && deepEqual(withoutAutoFields(incoming, autoFields), withoutAutoFields(own, autoFields));
   }
 
   function rememberValue(value: unknown): void {

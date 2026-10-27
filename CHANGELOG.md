@@ -50,8 +50,9 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - **Content versions and drafts**: their staged blocks were not shown and the next edit
   replaced them. The interface shows a version's or draft's changes, keeps the parts it does
   not display (e.g. edits of blocks the user cannot read) and saves into the version. Switching
-  versions in the item header on Directus 11 is recognised, and a Directus 12 draft autosave
-  no longer reloads the list (the cursor stays in the field).
+  versions in the item header on Directus 11 is recognised, and a Directus 12 draft autosave -
+  also the first one, which creates the draft - no longer reloads the list (the cursor stays in
+  the field and new blocks stay open).
 - **Pasted values were saved immediately**: a pasted raw value created junction rows through
   the API before the item was saved. It is now staged like any other change.
 - **Deleting**: "Unassign" in the delete dialog deleted the junction row right away. "Delete
@@ -257,8 +258,6 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   only when the item itself is saved. Directus' own translations interface behaves the same.
 - **Nested Expandable Blocks fields**: the required-field errors of an Expandable Blocks field
   inside a block count only while that block is expanded.
-- **Directus 12 drafts**: the first edit of a published item creates its draft and reloads
-  the list once; a block added by that first edit is then shown collapsed.
 
 ## [1.3.6] - 2026-05-27
 

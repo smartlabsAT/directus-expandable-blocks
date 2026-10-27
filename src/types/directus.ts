@@ -51,6 +51,8 @@ export interface DirectusFieldsStore {
   getField: (collection: string, field: string) => DirectusField | null;
   /** Primary key field of a collection (present in the Directus 11/12 app store) */
   getPrimaryKeyFieldForCollection?: (collection: string) => DirectusField | null;
+  /** All fields the user can read (state of the Directus 11/12 app store) */
+  fields?: DirectusField[];
 }
 
 export interface DirectusRelationsStore {

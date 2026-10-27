@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildM2AChanges, applyM2AValue, legacyArrayToChanges, diffItemFields,
-  isEmptyChanges, mergeChanges, createEmptyChanges, type BaselineRow, type ChangesContext,
+  isEmptyChanges, mergeChanges, createEmptyChanges, collectAutoFields, withoutAutoFields,
+  type BaselineRow, type ChangesContext,
 } from '@/utils/m2a-changes';
 import type { M2ARelationConfig } from '@/utils/m2a-relation';
 
@@ -219,5 +220,33 @@ describe('diffItemFields / mergeChanges', () => {
     const b = { create: [], update: [{ id: 1, sort: 9 }, { id: 7, sort: 2 }], delete: [3, 4] };
     expect(mergeChanges(a, b, 'id')).toEqual({ create: [], update: [{ id: 1, sort: 1 }, { id: 7, sort: 2 }], delete: [3, 4] });
     expect(mergeChanges(createEmptyChanges(), createEmptyChanges(), 'id')).toEqual(createEmptyChanges());
+  });
+});
+
+describe('fields Directus fills on save', () => {
+  it('collects the fields with a user / date created / updated special', () => {
+    const fields = [
+      { field: 'date_updated', meta: { special: ['date-updated'] } },
+      { field: 'modified_by', meta: { special: ['user-updated'] } },
+      { field: 'created_on', meta: { special: ['date-created', 'cast-timestamp'] } },
+      { field: 'tags', meta: { special: ['cast-json'] } },
+      { field: 'title', meta: null },
+    ];
+
+    expect(collectAutoFields(fields)).toEqual(new Set(['date_updated', 'modified_by', 'created_on']));
+  });
+
+  it('leaves them out at every level of a change set', () => {
+    const value = {
+      create: [{ collection: 'headline', item: { title: 'New', date_created: 'x', translations: { create: [{ text: 'a', date_created: 'x' }], update: [], delete: [] } } }],
+      update: [{ id: 1, collection: 'headline', item: { id: 11, title: 'A2', date_updated: 'x' } }],
+      delete: [2],
+    };
+
+    expect(withoutAutoFields(value, new Set(['date_created', 'date_updated']))).toEqual({
+      create: [{ collection: 'headline', item: { title: 'New', translations: { create: [{ text: 'a' }], update: [], delete: [] } } }],
+      update: [{ id: 1, collection: 'headline', item: { id: 11, title: 'A2' } }],
+      delete: [2],
+    });
   });
 });

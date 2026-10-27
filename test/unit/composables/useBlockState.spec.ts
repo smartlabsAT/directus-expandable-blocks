@@ -71,6 +71,25 @@ describe('useBlockState', () => {
     expect(state.isOwnValue(echo)).toBe(true);
   });
 
+  it('recognises its own value when Directus 12 hands a new draft back with the fields it fills on save', () => {
+    const state = useBlockState({
+      emit: vi.fn(), relation: ref(relation), isVersion: ref(true),
+      canUpdateCollection: () => true, getItemPrimaryKeyField: () => 'id',
+      getAutoFields: () => new Set(['user_updated', 'date_updated']),
+    });
+    state.setBaseline([{ id: 1, collection: 'headline', item: { id: 11, title: 'A' }, sort: 1, itemKey: 11 }], null);
+    state.items.value[0].item = { id: 11, title: 'A2' };
+    state.emitCurrentState('test');
+    const filled = { user_updated: 'u1', date_updated: '2026-10-27T13:01:57.164Z' };
+    const echo = (title: string) => ({
+      create: [], delete: [],
+      update: [{ id: 1, item: { id: 11, ...filled, title }, collection: 'headline' }],
+    });
+
+    expect(state.isOwnValue(echo('A2'))).toBe(true);
+    expect(state.isOwnValue(echo('Changed elsewhere'))).toBe(false);
+  });
+
   it('marks persisted blocks that moved relative to each other as dirty; new rows do not move them', () => {
     const { state } = setup();
     const [first, second] = state.items.value;

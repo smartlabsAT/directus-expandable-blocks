@@ -71,20 +71,47 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Object.prototype.toString.call(value) === '[object Object]';
 }
 
+/** The value with the dropped keys left out of every object in it */
+function withoutKeysDeep<T>(value: T, isDropped: (key: string) => boolean): T {
+  if (Array.isArray(value)) return value.map((entry) => withoutKeysDeep(entry, isDropped)) as T;
+  if (!isPlainObject(value)) return value;
+
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (!isDropped(key)) result[key] = withoutKeysDeep(entry, isDropped);
+  }
+  return result as T;
+}
+
 /**
  * The value without the stamps Directus 12 adds to saved version deltas. After every draft autosave
  * the app hands the stamped delta back to the interface; the stamps are neither item data nor a
  * change of the value.
  */
 export function withoutVersionStamps<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((entry) => withoutVersionStamps(entry)) as T;
-  if (!isPlainObject(value)) return value;
+  return withoutKeysDeep(value, (key) => VERSION_STAMP_KEYS.includes(key));
+}
 
-  const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (!VERSION_STAMP_KEYS.includes(key)) result[key] = withoutVersionStamps(entry);
-  }
-  return result as T;
+/** Specials of the fields Directus fills itself when it saves an item (who / when created or updated) */
+const AUTO_FIELD_SPECIALS: readonly string[] = ['user-created', 'user-updated', 'date-created', 'date-updated'];
+
+/** Names of the fields Directus fills itself when it saves an item */
+export function collectAutoFields(
+  fields: ReadonlyArray<{ field: string; meta?: { special?: string[] | null } | null }>,
+): Set<string> {
+  return new Set(
+    fields
+      .filter((field) => field.meta?.special?.some((special) => AUTO_FIELD_SPECIALS.includes(special)))
+      .map((field) => field.field),
+  );
+}
+
+/**
+ * The value without the fields Directus fills itself on save. Directus 12 hands a newly created
+ * draft back with them inside the items of the change set; they are not edits.
+ */
+export function withoutAutoFields<T>(value: T, autoFields: ReadonlySet<string>): T {
+  return withoutKeysDeep(value, (key) => autoFields.has(key));
 }
 
 /** Field values of a block item as stored in the junction row (primary key name varies per collection) */

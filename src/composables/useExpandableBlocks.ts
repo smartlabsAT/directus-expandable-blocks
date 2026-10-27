@@ -8,6 +8,7 @@ import { isExistingLink } from '../utils/validation';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 import { createRowAccess } from '../utils/collection-access';
+import { collectAutoFields } from '../utils/m2a-changes';
 import { getUsageService, usageKey, type ItemRef } from '../services/usage-service';
 import { toBlockUsageInfo, type BlockUsageInfo } from '../services/RelationChecker';
 import { useBlockState, type M2AFieldValue } from './useBlockState';
@@ -150,6 +151,9 @@ export function useExpandableBlocks(
     return items.value.length < maxBlocks;
   });
 
+  /** Fields Directus fills itself on save, in every collection the user can read */
+  const autoFields = computed(() => collectAutoFields(Array.isArray(fieldsStore.fields) ? fieldsStore.fields : []));
+
   // Initialize block state
   const blockState = useBlockState({
     emit,
@@ -157,6 +161,7 @@ export function useExpandableBlocks(
     isVersion,
     canUpdateCollection: (collection: string) => canUpdateCollection(collection),
     getItemPrimaryKeyField,
+    getAutoFields: () => autoFields.value,
   });
   const {
     items,
