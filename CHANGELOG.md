@@ -74,8 +74,13 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - **Allowed collections**: without `allowedCollections` in the field options the add menu
   stayed empty; the collections the relation allows are now offered.
 - **Item edit drawer**: editing an item from the "Add Existing" selector saves it immediately
-  and everywhere it is used; the drawer now says so ("Save item now") and checks required
-  fields before saving.
+  and everywhere it is used; the drawer now says so ("Save item now"), checks required fields
+  before saving and applies the field permissions like the inline forms.
+- **Discard Changes** did nothing for blocks linked with "Add Existing"; it now returns them to
+  the item as it was linked. New blocks have no saved state, so it is no longer offered there.
+- **Blocks that can contain themselves** (e.g. a section block with blocks of its own,
+  sections included) made the interface analyse the block structure endlessly until the
+  browser gave up.
 
 ### Fixed – required fields
 - **Required block fields were saved empty** ([#89](https://github.com/smartlabsAT/directus-expandable-blocks/issues/89)):
