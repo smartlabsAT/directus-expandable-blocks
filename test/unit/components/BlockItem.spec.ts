@@ -193,6 +193,52 @@ describe('BlockItem.vue', () => {
     });
   });
 
+  describe('Manual primary keys (C2)', () => {
+    const slugFields = [
+      { field: 'slug', type: 'string', name: 'Slug', schema: { is_primary_key: true, has_auto_increment: false } },
+      { field: 'title', type: 'string', name: 'Title' }
+    ];
+    const formOf = (wrapper: ReturnType<typeof createWrapper>) => wrapper.findComponent(mockComponents['v-form']);
+    const fieldOf = (wrapper: ReturnType<typeof createWrapper>, name: string) =>
+      (formOf(wrapper).props('fields') as Array<{ field: string; meta?: { readonly?: boolean } }>).find((field) => field.field === name)!;
+
+    it('passes the item\'s own primary key to the form, whatever the key field is called', () => {
+      const wrapper = createWrapper({
+        isExpanded: true,
+        fields: slugFields,
+        primaryKeyField: 'slug',
+        item: { id: 7, collection: 'text', item: { slug: 'A', title: 'von A' } }
+      });
+
+      expect(formOf(wrapper).props('primaryKey')).toBe('A');
+    });
+
+    it('shows the primary key of a stored item read-only', () => {
+      const wrapper = createWrapper({
+        isExpanded: true,
+        fields: slugFields,
+        primaryKeyField: 'slug',
+        item: { id: 7, collection: 'text', item: { slug: 'A', title: 'von A' } }
+      });
+
+      expect(fieldOf(wrapper, 'slug').meta?.readonly).toBe(true);
+      expect(fieldOf(wrapper, 'title').meta?.readonly).toBeUndefined();
+      expect(slugFields[0]).not.toHaveProperty('meta');
+    });
+
+    it('lets the key of an item that will be created be filled in', () => {
+      const wrapper = createWrapper({
+        isExpanded: true,
+        fields: slugFields,
+        primaryKeyField: 'slug',
+        isNew: true,
+        item: { id: 'new_1', collection: 'text', item: {} }
+      });
+
+      expect(fieldOf(wrapper, 'slug').meta?.readonly).toBeUndefined();
+    });
+  });
+
   describe('Validation', () => {
     it('passes the block\'s validation errors to its inline form', () => {
       const validationErrors = [{ field: 'headline', type: 'required' }];

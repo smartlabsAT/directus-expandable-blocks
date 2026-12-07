@@ -34,6 +34,8 @@ interface FixtureOptions {
   options?: Record<string, unknown>;
   /** Collection status per collection (Directus 12 license entitlement) */
   collectionStatus?: Record<string, string>;
+  /** Collections that are singletons in the collections store */
+  singletons?: string[];
   /** Key of the content version being edited (null on main) */
   versionKey?: string | null;
   /** Delta stored in that version, as GET /versions returns it */
@@ -114,7 +116,7 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
           getCollection: vi.fn((collection: string) => ({
             collection,
             name: collection,
-            meta: { icon: 'box', singleton: false, status: fixture.collectionStatus?.[collection] }
+            meta: { icon: 'box', singleton: fixture.singletons?.includes(collection) ?? false, status: fixture.collectionStatus?.[collection] }
           }))
         },
         notificationsStore: { add: vi.fn() }
@@ -179,6 +181,24 @@ describe('useM2AData', () => {
     });
   });
 
+  describe('singleton collections (Codex-8 #2)', () => {
+    it('never counts a singleton collection among the collections the relation allows (native list-m2a)', async () => {
+      const { m2aData, ctx } = createM2AFixture({ singletons: ['content_image'] });
+
+      expect(ctx.data.relation.value?.allowedCollections).toEqual(['content_text', 'content_hero']);
+      await m2aData.loadAllowedCollections();
+      expect(ctx.data.allowedCollections.value.map((c) => c.collection)).toEqual(['content_text', 'content_hero']);
+    });
+
+    it('does not offer a singleton collection named by the field options either', async () => {
+      const { m2aData, ctx } = createM2AFixture({ singletons: ['content_image'], options: { includeCollections: ['content_text', 'content_image'] } });
+
+      await m2aData.loadAllowedCollections();
+
+      expect(ctx.data.allowedCollections.value.map((c) => c.collection)).toEqual(['content_text']);
+    });
+  });
+
   describe('reload', () => {
     it('loads the junction rows of the current parent with the configured names', async () => {
       const { m2aData, api, state } = createM2AFixture({ baselineRows: [ROW_A, ROW_B] });
@@ -188,7 +208,7 @@ describe('useM2AData', () => {
       expect(api.get).toHaveBeenCalledWith(JUNCTION_PATH, {
         params: expect.objectContaining({
           filter: { pages_id: { _eq: 123 } },
-          fields: 'id,collection,item,sort,item:content_text.*,item:content_image.*,item:content_hero.*',
+          fields: 'id,collection,item,sort,item:content_text.*,item:content_image.*,item:content_hero.*,*',
           sort: 'sort,id',
           limit: -1
         })
@@ -205,6 +225,32 @@ describe('useM2AData', () => {
       expect(api.patch).not.toHaveBeenCalled();
       expect(api.delete).not.toHaveBeenCalled();
       expect(state.items.value.map((row) => (row.item as Record<string, unknown>).title)).toEqual(['A', 'Pasted']);
+    });
+
+    it('strips the version stamps of nested items through the relations store it was given (R25, R30 #8)', async () => {
+      const { m2aData, state, ctx } = createM2AFixture({ baselineRows: [ROW_A] });
+      const TRANSLATIONS = {
+        collection: 'content_text_translations', field: 'content_text_id', related_collection: 'content_text',
+        meta: { one_field: 'translations' },
+      };
+      const store = ctx.deps.stores.relationsStore as unknown as { getRelationsForField: ReturnType<typeof vi.fn> };
+      store.getRelationsForField.mockImplementation((collection: string, field: string) => {
+        if (collection === 'pages' && field === 'content_blocks') return [O2M, A2O];
+        if (collection === 'content_text' && field === 'translations') return [TRANSLATIONS];
+        return [];
+      });
+      const stamp = { _user: 'u1', _date: '2026-10-27T10:20:12.738Z' };
+
+      await m2aData.reload({
+        create: [], delete: [],
+        update: [{
+          id: 1, collection: 'content_text', ...stamp,
+          item: { id: 11, title: 'A', ...stamp, translations: { create: [{ title: 'x', ...stamp }], update: [], delete: [] } },
+        }],
+      });
+
+      const item = state.items.value[0].item as unknown as { translations: { create: Array<Record<string, unknown>> } };
+      expect(item.translations.create).toEqual([{ title: 'x' }]);
     });
 
     it('shows a version or draft delta on top of main (H5)', async () => {
@@ -295,6 +341,142 @@ describe('useM2AData', () => {
       expect(state.items.value[0].item).toEqual({ id: 77, headline: 'Shared hero' });
     });
 
+    it('loads display data for the new item a staged value points a saved block to (#1)', async () => {
+      const { m2aData, api, state, emit } = createM2AFixture({
+        baselineRows: [ROW_A, ROW_B],
+        linkedItems: { content_text: [{ id: 22, title: 'Text 22', body: 'Body 22' }] }
+      });
+
+      await m2aData.reload({ create: [], update: [{ id: 1, collection: 'content_text', item: { id: 22, title: 'Staged' } }], delete: [] });
+
+      expect(api.get).toHaveBeenCalledWith('/items/content_text', {
+        params: expect.objectContaining({ filter: { id: { _in: [22] } } })
+      });
+      // Staged fields win over the loaded ones; the loaded item is the base for later edits
+      expect(state.items.value[0]).toMatchObject({ id: 1, item: { id: 22, title: 'Staged', body: 'Body 22' } });
+      expect(state.linkBaselines.value.get('1')).toEqual({ id: 22, title: 'Text 22', body: 'Body 22' });
+
+      state.emitCurrentState('test');
+      expect(emit).toHaveBeenLastCalledWith('input', {
+        create: [], delete: [], update: [{ id: 1, collection: 'content_text', item: { id: 22, title: 'Staged' } }]
+      });
+    });
+
+    describe('a staged link whose item cannot be loaded (I8, R10)', () => {
+      const staged = { create: [{ collection: 'content_text', item: { id: 'newSlug', title: 'Draft' } }], update: [], delete: [] };
+
+      /**
+       * The block shown for the staged entry is a new block: no state to discard to, emitted as staged.
+       * It is read-only and offers no action on its item (G1-2 #6).
+       */
+      async function expectStagedCreate(fixture: ReturnType<typeof createM2AFixture>) {
+        await fixture.m2aData.reload(staged);
+        const row = fixture.state.items.value[1];
+
+        expect(row.item).toEqual({ id: 'newSlug', title: 'Draft' });
+        expect(fixture.state.isNewItem(row)).toBe(true);
+        expect(String(row.id)).not.toMatch(/^existing_/);
+        expect(fixture.state.getLinkBaseline(String(row.id))).toBeUndefined();
+        expect(fixture.state.hasClearTarget(row)).toBe(false);
+
+        // An edit arriving for the block is never written: the staged object stays as it is
+        fixture.state.items.value = fixture.state.items.value.map((shown) =>
+          shown === row ? { ...shown, item: { ...(row.item as Record<string, unknown>), id: 'other', title: 'typed' } as never } : shown);
+        fixture.state.discardBlock(String(row.id));
+        fixture.state.emitCurrentState('test');
+        expect(fixture.emit).toHaveBeenLastCalledWith('input', staged);
+      }
+
+      it('is staged as a new item when no item has its key', async () => {
+        await expectStagedCreate(createM2AFixture({ baselineRows: [ROW_A], linkedItems: { content_text: [] } }));
+      });
+
+      it('is staged as a new item when the user cannot read its collection', async () => {
+        const fixture = createM2AFixture({ baselineRows: [ROW_A] });
+        fixture.ctx.permissions!.canReadCollection = (collection: string) => collection !== 'content_text';
+        await expectStagedCreate(fixture);
+      });
+
+      it('is staged as a new item also for an editor who may not update its collection', async () => {
+        const fixture = createM2AFixture({ baselineRows: [ROW_A], linkedItems: { content_text: [] } });
+        fixture.ctx.permissions!.canUpdateCollection = () => false;
+        await expectStagedCreate(fixture);
+      });
+
+      it('never takes the item with the string key "null" for a link staged with a missing key (G1-2 #9)', async () => {
+        const { m2aData, state } = createM2AFixture({
+          baselineRows: [ROW_A],
+          linkedItems: { content_text: [{ id: 'null', title: 'Stored under "null"' }] }
+        });
+
+        await m2aData.reload({ create: [{ collection: 'content_text', item: { id: null, title: 'Draft' } }], update: [], delete: [] });
+
+        const row = state.items.value[1];
+        expect(row.item).toEqual({ id: null, title: 'Draft' });
+        expect(state.getLinkBaseline(String(row.id))).toBeUndefined();
+      });
+
+      describe('a saved block a staged object points to an item that cannot be loaded (G1-2 #5)', () => {
+        const retarget = { id: 1, collection: 'content_text', item: { id: 'newSlug' } };
+
+        it('re-emits the object, never only its key, after an edit of another block', async () => {
+          const { m2aData, state, emit } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], linkedItems: { content_text: [] } });
+
+          await m2aData.reload({ create: [], update: [retarget], delete: [] });
+          state.items.value[1].item = { id: 12, url: '/c.jpg' };
+          state.emitCurrentState('test');
+
+          expect(emit).toHaveBeenLastCalledWith('input', {
+            create: [], delete: [], update: [retarget, { id: 2, collection: 'content_image', item: { id: 12, url: '/c.jpg' } }]
+          });
+        });
+
+        it('shows the block read-only, offers no action on its item and drops the object on discard', async () => {
+          const { m2aData, state, emit } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], linkedItems: { content_text: [] } });
+
+          await m2aData.reload({ create: [], update: [retarget], delete: [] });
+          const row = state.items.value[0];
+
+          expect(row).toMatchObject({ id: 1, collection: 'content_text', item: { id: 'newSlug' } });
+          expect(state.changesTarget(row)).toBe(true);
+          expect(state.hasClearTarget(row)).toBe(false);
+          expect(state.isBlockDirty('1')).toBe(true);
+
+          state.discardBlock('1');
+          state.emitCurrentState('test');
+          expect(state.items.value[0].item).toEqual(ROW_A.item);
+          expect(emit).toHaveBeenLastCalledWith('input', undefined);
+        });
+      });
+
+      it('stays a link when its item is loaded', async () => {
+        const { m2aData, state } = createM2AFixture({
+          baselineRows: [ROW_A],
+          linkedItems: { content_text: [{ id: 'newSlug', title: 'Stored', body: 'Body' }] }
+        });
+
+        await m2aData.reload(staged);
+
+        const row = state.items.value[1];
+        expect(String(row.id)).toMatch(/^existing_/);
+        expect(row.item).toEqual({ id: 'newSlug', title: 'Draft', body: 'Body' });
+        expect(state.getLinkBaseline(String(row.id))).toEqual({ id: 'newSlug', title: 'Stored', body: 'Body' });
+      });
+    });
+
+    it('keeps the staged order of entries writing into the same nested item and shows both blocks with a clear target (G1-3 #4, native patch)', async () => {
+      const ROW_7 = { id: 7, collection: 'content_text', item: { id: 11, title: 'Text 11' }, sort: 1 };
+      const ROW_8 = { id: 8, collection: 'content_text', item: { id: 12, title: 'Text 12' }, sort: 2 };
+      const { m2aData, state } = createM2AFixture({ baselineRows: [ROW_7, ROW_8] });
+      const first = { id: 8, collection: 'content_text', item: { id: 12, author: { id: 5, name: 'first' } } };
+      const second = { id: 7, collection: 'content_text', item: { id: 11, written_by: { id: 5, name: 'second' } } };
+
+      await m2aData.reload({ create: [], update: [first, second], delete: [] });
+
+      expect(state.items.value.map((row) => state.hasClearTarget(row))).toEqual([true, true]);
+      expect(state.buildChanges().update).toEqual([first, second]);
+    });
+
     it('drops the result of a superseded reload', async () => {
       const { m2aData, state, resolveFirst } = createM2AFixture({ deferFirstRequest: true, baselineRows: [] });
 
@@ -367,6 +549,29 @@ describe('useM2AData', () => {
       await m2aData.loadAllowedCollectionsForExisting();
 
       expect(ctx.data.allowedCollectionsForExisting.value.map((c) => c.collection)).toEqual(['content_hero']);
+    });
+
+    it('offers only collections the relation allows, whatever the field options still name (Codex-7 #6)', async () => {
+      // The options were written before a schema change; the relation allows text, image and hero only
+      const { m2aData, ctx } = createM2AFixture({
+        options: { includeCollections: ['archive', 'content_image'], allowedCollectionsForExisting: ['archive', 'content_text'] }
+      });
+
+      await m2aData.loadAllowedCollections();
+      await m2aData.loadAllowedCollectionsForExisting();
+
+      expect(ctx.data.allowedCollections.value.map((c) => c.collection)).toEqual(['content_image']);
+      expect(ctx.data.allowedCollectionsForExisting.value.map((c) => c.collection)).toEqual(['content_text']);
+    });
+
+    it('offers no collection while the relation is unresolved (fail closed)', async () => {
+      const { m2aData, ctx } = createM2AFixture({ options: { includeCollections: ['content_text'], allowedCollectionsForExisting: ['content_text'] } });
+      ctx.data.relation.value = null;
+
+      await m2aData.loadAllowedCollections();
+      await m2aData.loadAllowedCollectionsForExisting();
+
+      expect([ctx.data.allowedCollections.value, ctx.data.allowedCollectionsForExisting.value]).toEqual([[], []]);
     });
 
     it('maps allowed collections by name', () => {

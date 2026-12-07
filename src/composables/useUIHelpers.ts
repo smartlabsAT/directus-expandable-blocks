@@ -1,6 +1,6 @@
 import { logger } from '../utils/logger-wrapper';
 import { extractItemTitle, getActualItemId, getActualItem, getItemCollection, METADATA_FIELDS } from '../utils/helpers';
-import { isExistingLink, isTemporaryId, isValidCollection } from '../utils/validation';
+import { isExistingLink, isValidCollection } from '../utils/validation';
 import { canReadField, withWriteAccess } from '../utils/field-permissions';
 import type { JunctionRecord, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
@@ -60,7 +60,7 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     
     // Field permissions as the app applies them to forms: a block whose item will be created
     // follows the create permission, an existing (also a linked) item the update permission
-    const willBeCreated = isTemporaryId(item.id) && !isExistingLink(item.id);
+    const willBeCreated = ctx.stateFns.isNewItem(item) && !isExistingLink(item.id);
     const permissions = ctx.permissions?.getFieldPermissions?.(collection, willBeCreated);
 
     const shown = fieldsStore.getFieldsForCollection(collection)

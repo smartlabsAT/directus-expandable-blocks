@@ -60,6 +60,34 @@ export function useItemSelector(
   const detailsAbortController = ref<globalThis.AbortController | null>(null);
   const currentRequestId = ref<number>(0);
   const loadingDetails = ref(false);
+
+  /**
+   * Every load and search of the selector carries a token: the collection it was sent for and its place
+   * in the sequence of its kind. A response of an older request - a search still running when the
+   * drawer was closed, or one overtaken by a newer one - or of another collection is ignored (Codex-6 #6).
+   */
+  interface RequestToken {
+    collection: string;
+    sequence: number;
+  }
+  const requestSequences = { items: 0, metadata: 0 };
+  type RequestKind = keyof typeof requestSequences;
+
+  function startRequest(kind: RequestKind, collection: string): RequestToken {
+    requestSequences[kind] += 1;
+    return { collection, sequence: requestSequences[kind] };
+  }
+
+  function isCurrentRequest(kind: RequestKind, token: RequestToken): boolean {
+    return token.sequence === requestSequences[kind] && token.collection === selectedCollection.value;
+  }
+
+  /** Requests still running belong to a drawer that is closed: none of their responses is applied */
+  function invalidateRequests(): void {
+    requestSequences.items += 1;
+    requestSequences.metadata += 1;
+    currentRequestId.value += 1;
+  }
   
   // Translation state
   const translationInfo = ref<TranslationInfo | null>(null);
@@ -84,15 +112,24 @@ export function useItemSelector(
 
   /**
    * Load collection metadata including searchable fields
+   * @returns Whether the request is still the current one once it answered (a failed one included):
+   *   false when the drawer was closed or another collection opened meanwhile (Codex-7 #10)
    */
-  async function loadCollectionMetadata() {
-    if (!selectedCollection.value) return;
+  async function loadCollectionMetadata(): Promise<boolean> {
+    if (!selectedCollection.value) return false;
+    const request = startRequest('metadata', selectedCollection.value);
     
     try {
       apiError.value = null;
       
       // Use the API client to get metadata
-      const metadata = await apiClient.getCollectionMetadata(selectedCollection.value);
+      const metadata = await apiClient.getCollectionMetadata(request.collection);
+      if (!isCurrentRequest('metadata', request)) {
+        logger.debug('Ignoring the metadata of an older request', { collection: request.collection });
+        return false;
+      }
+      // The translations of the collection opened before never apply to this one
+      translationInfo.value = null;
       
       // Map native Directus fields to our format
       const metadataCompat: any = {
@@ -176,6 +213,7 @@ export function useItemSelector(
         
         // Load available languages
         await loadAvailableLanguages();
+        if (!isCurrentRequest('metadata', request)) return false;
         
         // Add translation fields to availableFields
         if (metadataCompat.translationInfo.hasTranslations && 
@@ -211,14 +249,17 @@ export function useItemSelector(
       }
       
     } catch (error: any) {
+      if (!isCurrentRequest('metadata', request)) return false;
       // Use centralized error handling
       apiError.value = handleApiError(error, 'load', {
         logContext: { collection: selectedCollection.value }
       });
       
-      // Fallback to empty fields
+      // Fallback to empty fields, and no translations of the collection opened before
       availableFields.value = [];
+      translationInfo.value = null;
     }
+    return true;
   }
 
   /**
@@ -438,6 +479,7 @@ export function useItemSelector(
    */
   async function loadItems() {
     if (!selectedCollection.value) return;
+    const request = startRequest('items', selectedCollection.value);
 
     loading.value = true;
     try {
@@ -553,7 +595,11 @@ export function useItemSelector(
         deep: params.deep
       };
       
-      const result = await apiClient.searchItems(selectedCollection.value, searchOptions);
+      const result = await apiClient.searchItems(request.collection, searchOptions);
+      if (!isCurrentRequest('items', request)) {
+        logger.debug('Ignoring the items of an older request', { collection: request.collection });
+        return;
+      }
       
       let items = result.data || [];
       
@@ -589,6 +635,7 @@ export function useItemSelector(
         loadItemDetails(itemIds);
       }
     } catch (error: any) {
+      if (!isCurrentRequest('items', request)) return;
       availableItems.value = [];
       totalItems.value = 0;
       
@@ -600,7 +647,8 @@ export function useItemSelector(
         }
       });
     } finally {
-      loading.value = false;
+      // An older request leaves the flag to the current one (a closed drawer resets it itself)
+      if (isCurrentRequest('items', request)) loading.value = false;
     }
   }
 
@@ -615,17 +663,18 @@ export function useItemSelector(
     }
 
     const requestId = ++currentRequestId.value;
+    const collection = selectedCollection.value;
     detailsAbortController.value = new globalThis.AbortController();
     loadingDetails.value = true;
 
     try {
       const items = await apiClient.loadItemsWithRelations(
-        selectedCollection.value,
+        collection,
         itemIds,
         ['*.*']
       );
 
-      if (requestId !== currentRequestId.value) {
+      if (requestId !== currentRequestId.value || collection !== selectedCollection.value) {
           return;
       }
 
@@ -716,7 +765,11 @@ export function useItemSelector(
                                    storeCollectionInfo?.meta?.icon || 'box';
     
     initializeSettings(collection, userPrefs);
-    await loadCollectionMetadata();
+    // A drawer closed - or another one opened - while the metadata loaded is not opened (again) by this call
+    if (!(await loadCollectionMetadata())) {
+      logger.debug('Not opening the selector: it was closed or opened for another collection meanwhile', { collection });
+      return;
+    }
 
     searchQuery.value = '';
     currentPage.value = 1;
@@ -768,13 +821,18 @@ export function useItemSelector(
    */
   function close() {
     isOpen.value = false;
+    // A search typed just before closing must not start once the drawer is closed
+    debouncedLoadItems.cancel();
     
     if (detailsAbortController.value) {
       detailsAbortController.value.abort();
       detailsAbortController.value = null;
     }
     
-    currentRequestId.value = 0;
+    // Responses still on their way belong to the closed drawer (Codex-6 #6)
+    invalidateRequests();
+    loading.value = false;
+    loadingDetails.value = false;
     itemRelations.value = {};
   }
 

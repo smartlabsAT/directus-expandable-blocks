@@ -21,7 +21,7 @@ vi.mock('vuedraggable', () => ({
 const mockComponents = {
   'block-item': {
     template: '<div class="block-item"><slot name="header" /><slot name="nested-blocks" /></div>',
-    props: ['item', 'isExpanded', 'loading', 'fields', 'disabled', 'compactMode', 'canRead', 'canUpdate', 'usageData', 'validationErrors'],
+    props: ['item', 'isExpanded', 'loading', 'fields', 'disabled', 'compactMode', 'canRead', 'canUpdate', 'usageData', 'validationErrors', 'primaryKeyField', 'isNew'],
     emits: ['toggle-expand', 'update-item']
   },
   'block-header': {
@@ -84,6 +84,7 @@ const mockExpandableBlocks = {
   canEditStatus: vi.fn(() => true),
   canCreateItem: vi.fn(() => true),
   canDeleteItem: vi.fn(() => true),
+  hasClearTarget: vi.fn(() => true),
   getBlockUsageData: vi.fn(() => null),
   hasAnyUsageIndicator: false
 };
@@ -260,6 +261,41 @@ describe('BlockList.vue', () => {
       expect(blockItem.props('compactMode')).toBe(true);
     });
 
+    it('tells BlockItem the primary key field of the block collection and whether its item will be created (C2)', () => {
+      const modelValue = [
+        { id: '1', collection: 'content_text', item: { slug: 'a', title: 'Stored' } },
+        { id: 'existing_1', collection: 'content_text', item: { slug: 'b', title: 'Linked' } },
+        { id: 'new_1', collection: 'content_text', item: { title: 'New' } }
+      ];
+      const wrapper = createWrapper({
+        modelValue,
+        expandableBlocks: {
+          ...mockExpandableBlocks,
+          isNewItem: vi.fn((item) => /^(new_|existing_)/.test(item.id)),
+          getItemPrimaryKeyField: vi.fn(() => 'slug')
+        }
+      });
+
+      const blockItems = wrapper.findAllComponents({ name: 'block-item' });
+      expect(blockItems.map((blockItem) => blockItem.props('primaryKeyField'))).toEqual(['slug', 'slug', 'slug']);
+      expect(blockItems.map((blockItem) => blockItem.props('isNew'))).toEqual([false, false, true]);
+    });
+
+    it('offers only Unassign and Discard for a block whose item after saving is unclear (R13)', () => {
+      const modelValue = [
+        { id: '7', collection: 'content_text', item: { id: 11, title: 'Shown, but the row points to image 11 once saved' } },
+        { id: '8', collection: 'content_text', item: { id: 12, title: 'Ordinary' } }
+      ];
+      const wrapper = createWrapper({
+        modelValue,
+        expandableBlocks: { ...mockExpandableBlocks, hasClearTarget: vi.fn((item) => item.id !== '7') }
+      });
+
+      const actions = wrapper.findAllComponents({ name: 'block-actions' });
+      expect(actions.map((blockActions) => blockActions.props('allowDuplicate'))).toEqual([false, true]);
+      expect(actions.map((blockActions) => blockActions.props('allowDelete'))).toEqual([false, true]);
+    });
+
     it('handles missing fields gracefully', () => {
       const modelValue = [
         { id: '1', collection: 'unknown_collection', item: {} }
@@ -314,6 +350,27 @@ describe('BlockList.vue', () => {
       expect(actions.props('restricted')).toBe(true);
       expect(actions.props('allowDuplicate')).toBe(false);
       expect(actions.props('allowDelete')).toBe(false);
+    });
+
+    it.each([
+      ['shows the changed marker and offers Discard for a hidden row with a staged change', true],
+      ['shows neither for a hidden row without one', false],
+    ])('%s (G1-3 #8)', (_case, staged) => {
+      const wrapper = createWrapper({
+        modelValue: [hiddenRow],
+        expandableBlocks: {
+          ...mockExpandableBlocks,
+          isNewItem: vi.fn(() => false),
+          isBlockDirty: vi.fn(() => staged),
+          isDeletedItem: vi.fn(() => false),
+          isRestrictedItem: vi.fn(() => true)
+        }
+      });
+
+      expect(wrapper.findComponent({ name: 'block-header' }).props('isDirty')).toBe(staged);
+      const actions = wrapper.findComponent({ name: 'block-actions' });
+      expect(actions.props('restricted')).toBe(true);
+      expect(actions.props('isDirty')).toBe(staged);
     });
 
     it('disables the block actions and status changes while the list is disabled', () => {

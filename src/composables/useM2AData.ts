@@ -4,11 +4,11 @@ import { isValidPrimaryKey } from '../utils/validation';
 import { deepClone } from '../utils/helpers';
 import { createApiClient } from '../services/api-client';
 import { createNotificationHelpers } from '../utils/notifications';
-import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, DEFAULT_PRIMARY_KEY_FIELD, type M2ARelationConfig } from '../utils/m2a-relation';
-import { applyM2AValue, legacyArrayToChanges, type AppliedValue, type PendingLink } from '../utils/m2a-changes';
+import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, relatedCollectionResolver, DEFAULT_PRIMARY_KEY_FIELD, type M2ARelationConfig } from '../utils/m2a-relation';
+import { applyM2AValue, collectAutoFields, isAllowedCollection, keyString, legacyArrayToChanges, stageUnloadedLinksAsCreates, type AppliedValue, type ChangesContext, type PendingLink } from '../utils/m2a-changes';
 import { isCollectionActive } from '../utils/collection-access';
 import type { IDirectusApiClient } from '../services/api-client.types';
-import type { BaselineRow, ItemRecord, PrimaryKey } from '../types';
+import type { BaselineRow, CollectionInfo, ItemRecord, PrimaryKey } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
 /** Directus endpoint of content versions */
@@ -53,6 +53,42 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
   });
 
   /**
+   * The collections a list of names may offer: only those the relation allows (native list-m2a never
+   * offers others) - field options written before a schema change may still name a collection the
+   * relation no longer allows (Codex-7 #6). None while the relation is unresolved (fail closed).
+   */
+  function offeredCollections(names: string[]): string[] {
+    const currentRelation = relation.value;
+    if (!currentRelation) return [];
+    const offered = names.filter((name) => isAllowedCollection(currentRelation, name));
+    if (offered.length < names.length) {
+      logger.warn('Field options name collections the relation does not allow - not offered', {
+        field: props.field,
+        collections: names.filter((name) => !offered.includes(name)),
+      });
+    }
+    return offered;
+  }
+
+  /** Collection names with their name, icon and singleton flag from the Directus collections store */
+  function toCollectionInfos(collections: string[]): CollectionInfo[] {
+    try {
+      return collections.map((col) => {
+        const collectionInfo = collectionsStore.getCollection(col);
+        return {
+          collection: col,
+          name: collectionInfo?.name || col,
+          icon: collectionInfo?.meta?.icon || 'box',
+          singleton: collectionInfo?.meta?.singleton || false
+        };
+      });
+    } catch (error) {
+      logger.error('Error loading collection details:', error);
+      return collections.map((col) => ({ collection: col, name: col, icon: 'box', singleton: false }));
+    }
+  }
+
+  /**
    * Load allowed collections from various sources
    */
   async function loadAllowedCollections() {
@@ -84,33 +120,11 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       collections = relation.value.allowedCollections;
       logger.debug('Using the allowed collections of the M2A relation:', collections);
     }
+    collections = offeredCollections(collections);
     
-    // Map collections to proper format using Directus stores instead of API
     if (collections.length > 0) {
-      try {
-        const mappedCollections = collections.map((col: string) => {
-          // Get collection info directly from Directus store
-          const collectionInfo = collectionsStore.getCollection(col);
-          
-          return {
-            collection: col,
-            name: collectionInfo?.name || col,
-            icon: collectionInfo?.meta?.icon || 'box',
-            singleton: collectionInfo?.meta?.singleton || false
-          };
-        });
-        
-        allowedCollections.value = mappedCollections;
-        logger.debug('Loaded allowed collections:', mappedCollections);
-      } catch (error) {
-        logger.error('Error loading collection details:', error);
-        allowedCollections.value = collections.map(col => ({
-          collection: col,
-          name: col,
-          icon: 'box',
-          singleton: false
-        }));
-      }
+      allowedCollections.value = toCollectionInfos(collections);
+      logger.debug('Loaded allowed collections:', allowedCollections.value);
     } else {
       logger.warn('No allowed collections found for field:', props.field);
       allowedCollections.value = [];
@@ -123,34 +137,9 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
   async function loadAllowedCollectionsForExisting() {
     const fieldOptions = mergedOptions.value || {};
     
-    
     // If allowedCollectionsForExisting is specified, use it
     if (fieldOptions.allowedCollectionsForExisting && Array.isArray(fieldOptions.allowedCollectionsForExisting) && fieldOptions.allowedCollectionsForExisting.length > 0) {
-      const collections = fieldOptions.allowedCollectionsForExisting;
-      
-      try {
-        const mappedCollections = collections.map((col: string) => {
-          // Get collection info directly from Directus store
-          const collectionInfo = collectionsStore.getCollection(col);
-          
-          return {
-            collection: col,
-            name: collectionInfo?.name || col,
-            icon: collectionInfo?.meta?.icon || 'box',
-            singleton: collectionInfo?.meta?.singleton || false
-          };
-        });
-        
-        allowedCollectionsForExisting.value = mappedCollections;
-      } catch (error) {
-        logger.error('Error loading collection details for existing:', error);
-        allowedCollectionsForExisting.value = collections.map(col => ({
-          collection: col,
-          name: col,
-          icon: 'box',
-          singleton: false
-        }));
-      }
+      allowedCollectionsForExisting.value = toCollectionInfos(offeredCollections(fieldOptions.allowedCollectionsForExisting));
     } else {
       // Fallback: use the same collections as allowedCollections (as documented in option note)
       allowedCollectionsForExisting.value = [...allowedCollections.value];
@@ -170,7 +159,7 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
    */
   function loadRelationInfo() {
     relationInfo.value = relationsStore.getRelationsForField(props.collection, props.field)?.[0] ?? null;
-    relation.value = resolveM2ARelation(relationsStore, fieldsStore, props.collection, props.field);
+    relation.value = resolveM2ARelation(relationsStore, fieldsStore, props.collection, props.field, collectionsStore);
     relationUnavailable.value = relation.value === null;
 
     if (!relation.value) {
@@ -203,11 +192,14 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     return ctx.permissions?.canReadCollection(collection) ?? true;
   }
 
-  function changesContext(currentRelation: M2ARelationConfig) {
+  function changesContext(currentRelation: M2ARelationConfig): ChangesContext {
     return {
       relation: currentRelation,
       getItemPrimaryKeyField,
       canUpdateCollection: (collection: string) => ctx.permissions?.canUpdateCollection(collection) ?? true,
+      getAutoFields: (collection: string) =>
+        collectAutoFields(Array.isArray(fieldsStore.fields) ? fieldsStore.fields.filter((field: { collection: string }) => field.collection === collection) : []),
+      getRelatedCollection: relatedCollectionResolver(relationsStore),
     };
   }
 
@@ -226,15 +218,21 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     return records.map((record: Record<string, unknown>) => toInternalRow(record, currentRelation, getItemPrimaryKeyField));
   }
 
-  /** Display data for existing items that a staged value links (one request per collection) */
-  async function hydrateLinkedItems(applied: AppliedValue): Promise<void> {
+  /**
+   * Display data for existing items that a staged value links (one request per collection)
+   * @returns Row ids of the links whose item was loaded
+   */
+  async function hydrateLinkedItems(applied: AppliedValue, currentRelation: M2ARelationConfig): Promise<Set<string>> {
+    const loaded = new Set<string>();
     const byCollection = new Map<string, PendingLink[]>();
     for (const link of applied.pendingLinks) {
       byCollection.set(link.collection, [...(byCollection.get(link.collection) ?? []), link]);
     }
 
     for (const [collection, links] of byCollection) {
-      // Requests naming an inactive collection fail (Directus 12 license)
+      // Never an item outside the relation (Codex-6 #1: applyM2AValue links none), nor one of an inactive
+      // collection: requests naming it fail (Directus 12 license)
+      if (!isAllowedCollection(currentRelation, collection)) continue;
       if (!canReadCollection(collection) || !isCollectionActive(collectionsStore.getCollection(collection))) continue;
       const pkField = getItemPrimaryKeyField(collection);
       const response = await apiClient.searchItems(collection, {
@@ -247,14 +245,19 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       );
 
       for (const link of links) {
-        const row = applied.rows.find((entry) => entry.id === link.rowId);
-        const item = found.get(String(link.key));
+        // Row ids of retargeted persisted rows are junction keys as strings
+        const row = applied.rows.find((entry) => String(entry.id) === String(link.rowId));
+        // A missing key names no item (not even one whose key is the string "null")
+        const itemKey = keyString(link.key);
+        const item = itemKey === null ? undefined : found.get(itemKey);
         if (!row || !item) continue;
         // Staged edits of the linked item win over the loaded values
         row.item = { ...item, ...(row.item as ItemRecord) };
         applied.linkBaselines.set(String(link.rowId), deepClone(item));
+        loaded.add(String(link.rowId));
       }
     }
+    return loaded;
   }
 
   /**
@@ -325,8 +328,11 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       if (token !== loadToken) return;
 
       const applied = applyM2AValue(baselineMap, effectiveValue, changesContext(currentRelation));
-      await hydrateLinkedItems(applied);
+      const loadedLinks = await hydrateLinkedItems(applied, currentRelation);
       if (token !== loadToken) return;
+      // Links whose item could not be loaded: staged objects are kept as they are, and what each of
+      // these links points to stays unclear
+      stageUnloadedLinksAsCreates(applied, loadedLinks, baselineMap);
 
       setBaseline(rows, applied, value);
       loadFailed.value = false;

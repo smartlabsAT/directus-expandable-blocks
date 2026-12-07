@@ -22,6 +22,8 @@
           :is-deleted="isDeletedItem(item)"
           :usage-data="getBlockUsageData(item)"
           :validation-errors="getBlockErrors(item)"
+          :primary-key-field="getItemPrimaryKeyField(item)"
+          :is-new="willBeCreated(item)"
           @toggle-expand="$emit('toggle-expand', getItemId(item))"
           @update-item="$emit('update-item', index, $event)"
         >
@@ -31,7 +33,7 @@
               :disabled="disabled"
               :collection-icon="getCollectionIcon(item)"
               :is-new="isNewItem(item)"
-              :is-dirty="(hasAccess(item) && isBlockDirty(getItemId(item))) || isDeletedItem(item)"
+              :is-dirty="isBlockDirty(getItemId(item)) || isDeletedItem(item)"
               :is-deleted="isDeletedItem(item)"
               :title="getItemTitle(item)"
               :collection-name="getCollectionName(item)"
@@ -61,9 +63,9 @@
 
               <template #actions>
                 <block-actions
-                  :allow-duplicate="allowDuplicate && hasAccess(item) && canCreateItem(item)"
-                  :allow-delete="allowDelete && hasAccess(item) && canDeleteItem(item)"
-                  :is-dirty="(hasAccess(item) && isBlockDirty(getItemId(item)) && hasSavedState(item)) || isDeletedItem(item)"
+                  :allow-duplicate="allowDuplicate && hasAccess(item) && canCreateItem(item) && hasClearTarget(item)"
+                  :allow-delete="allowDelete && hasAccess(item) && canDeleteItem(item) && hasClearTarget(item)"
+                  :is-dirty="(isBlockDirty(getItemId(item)) && hasSavedState(item)) || isDeletedItem(item)"
                   :is-deleted="isDeletedItem(item)"
                   :is-new="isNewItem(item)"
                   :restricted="!hasAccess(item)"
@@ -150,8 +152,17 @@ const emit = defineEmits<{
 const getItemId = (item: JunctionRecord) => props.expandableBlocks.getItemId(item);
 const getActualItemId = (item: JunctionRecord) => props.expandableBlocks.getActualItemId(item);
 const isNewItem = (item: JunctionRecord) => props.expandableBlocks.isNewItem(item);
+/** The block's item does not exist yet: it is created on save (linked existing items do exist) */
+const willBeCreated = (item: JunctionRecord) => isNewItem(item) && !isExistingLink(item.id);
 /** Discard returns to the loaded state, or to the state of an item when it was linked */
-const hasSavedState = (item: JunctionRecord) => !isNewItem(item) || isExistingLink(item.id);
+const hasSavedState = (item: JunctionRecord) => !willBeCreated(item);
+/** Primary key field of the block's collection (older instances without it: BlockItem's default) */
+const getItemPrimaryKeyField = (item: JunctionRecord): string | undefined =>
+  props.expandableBlocks.getItemPrimaryKeyField?.(item.collection);
+/**
+ * Whether a block differs from its saved state. A block the user cannot see only does so through a
+ * staged change of what it points to (G1-3 #8): it shows the marker and offers Discard as well.
+ */
 const isBlockDirty = (itemId: string) => props.expandableBlocks.isBlockDirty(itemId);
 const getItemTitle = (item: JunctionRecord) => props.expandableBlocks.getItemTitle(item);
 const getCollectionName = (item: JunctionRecord) => props.expandableBlocks.getCollectionName(item);
@@ -172,6 +183,8 @@ const canEditItem = (item: JunctionRecord) => props.expandableBlocks.canEditItem
 /** The status field must be writable and not read-only or hidden */
 const canEditStatus = (item: JunctionRecord) => props.expandableBlocks.canEditStatus(item);
 const canDeleteItem = (item: JunctionRecord) => props.expandableBlocks.canDeleteItem(item);
+/** Copy and delete act on the item: only offered while it is clear which item the block points to */
+const hasClearTarget = (item: JunctionRecord) => props.expandableBlocks.hasClearTarget(item);
 const isDeletedItem = (item: JunctionRecord) => props.expandableBlocks.isDeletedItem(item);
 const isRestrictedItem = (item: JunctionRecord) => props.expandableBlocks.isRestrictedItem(item);
 const getBlockErrors = (item: JunctionRecord) => props.expandableBlocks.getBlockErrors(item);

@@ -52,6 +52,10 @@ export interface PrimaryKeyFieldsStoreLike {
   getPrimaryKeyFieldForCollection?(collection: string): { field: string } | null | undefined;
 }
 
+export interface CollectionsStoreLike {
+  getCollection?(collection: string): { meta?: { singleton?: boolean | null } | null } | null | undefined;
+}
+
 /** Primary key field name Directus uses when a collection does not report one */
 export const DEFAULT_PRIMARY_KEY_FIELD = 'id';
 
@@ -60,6 +64,7 @@ export function resolveM2ARelation(
   fieldsStore: PrimaryKeyFieldsStoreLike,
   collection: string,
   field: string,
+  collectionsStore?: CollectionsStoreLike,
 ): M2ARelationConfig | null {
   const relations = relationsStore.getRelationsForField(collection, field) ?? [];
 
@@ -78,9 +83,45 @@ export function resolveM2ARelation(
     junctionField,
     collectionField,
     sortField: o2m.meta?.sort_field ?? null,
-    allowedCollections: a2o.meta?.one_allowed_collections ?? [],
+    // Singleton collections are never block targets (native list-m2a filters them out, Codex-8 #2)
+    allowedCollections: (a2o.meta?.one_allowed_collections ?? []).filter(
+      (name) => collectionsStore?.getCollection?.(name)?.meta?.singleton !== true,
+    ),
     deselectAction: o2m.meta?.one_deselect_action === 'delete' ? 'delete' : 'nullify',
   };
+}
+
+/**
+ * Collection a relational field of an object points to, as the relations store tells it (mirrors
+ * Directus' VersionsService.getRelatedCollection): the related collection of an m2o, the collection
+ * an a2o names in the object's collection field, the many side of an o2m. Null for a field without a
+ * relation and for an a2o whose collection the object does not name.
+ */
+export function relatedCollectionOf(
+  relationsStore: RelationsStoreLike,
+  collection: string,
+  field: string,
+  object: Record<string, unknown>,
+): string | null {
+  const relations = relationsStore.getRelationsForField(collection, field) ?? [];
+  const own = relations.find((relation) => relation.collection === collection && relation.field === field);
+  if (own) {
+    if (own.related_collection) return own.related_collection;
+    const collectionField = own.meta?.one_collection_field;
+    const named = collectionField ? object[collectionField] : undefined;
+    return typeof named === 'string' ? named : null;
+  }
+  const o2m = relations.find((relation) => relation.related_collection === collection && relation.meta?.one_field === field);
+  return o2m?.collection ?? null;
+}
+
+/** relatedCollectionOf bound to a relations store; undefined for a store that cannot list relations */
+export function relatedCollectionResolver(
+  relationsStore: Partial<RelationsStoreLike> | null | undefined,
+): ((collection: string, field: string, object: Record<string, unknown>) => string | null) | undefined {
+  if (typeof relationsStore?.getRelationsForField !== 'function') return undefined;
+  const store = relationsStore as RelationsStoreLike;
+  return (collection, field, object) => relatedCollectionOf(store, collection, field, object);
 }
 
 /**
@@ -102,12 +143,22 @@ export function toInternalRow(
     : ((related as PrimaryKey | null | undefined) ?? null);
   const sortValue = relation.sortField ? raw[relation.sortField] : null;
 
+  const handled = new Set([
+    relation.junctionPrimaryKeyField,
+    relation.foreignKeyField,
+    relation.collectionField,
+    relation.junctionField,
+    ...(relation.sortField ? [relation.sortField] : []),
+  ]);
+  const junction = Object.fromEntries(Object.entries(raw).filter(([field]) => !handled.has(field)));
+
   return {
     id: raw[relation.junctionPrimaryKeyField] as PrimaryKey,
     collection,
     item,
     sort: typeof sortValue === 'number' ? sortValue : null,
     itemKey,
+    ...(Object.keys(junction).length > 0 ? { junction } : {}),
   };
 }
 
@@ -119,6 +170,8 @@ export function buildJunctionQueryFields(relation: M2ARelationConfig, readableCo
   for (const collection of readableCollections) {
     fields.push(`${relation.junctionField}:${collection}.*`);
   }
+  // The junction's own fields (what Directus lets this user read), to tell a legacy value from the loaded one
+  fields.push('*');
 
   return fields;
 }

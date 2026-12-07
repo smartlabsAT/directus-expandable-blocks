@@ -83,9 +83,9 @@
             <v-form
               v-if="!isDeleted"
               :initial-values="itemData"
-              :fields="fields"
+              :fields="formFields"
               :model-value="itemData"
-              :primary-key="itemData.id"
+              :primary-key="primaryKey"
               :disabled="disabled || canUpdate === false"
               :badge="null"
               :autofocus="false"
@@ -105,6 +105,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
+import { asReadOnlyField } from '../utils/field-permissions';
 import type { ItemRecord, JunctionRecord } from '../types';
 import type { InlineValidationError } from '../composables/useBlockValidation';
 
@@ -138,6 +140,10 @@ interface Props {
   } | null;
   /** Required-field errors of this block, shown at its fields */
   validationErrors?: InlineValidationError[];
+  /** Primary key field of the block's collection (default `id`) */
+  primaryKeyField?: string;
+  /** The block's item will be created on save, so its key may still be filled in (default: stored item) */
+  isNew?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -145,6 +151,20 @@ const props = defineProps<Props>();
 // The related item record; while `item` is only a primary key (or empty) the junction row is edited.
 const itemData = computed<ItemRecord | JunctionRecord>(() =>
   typeof props.item.item === 'object' && props.item.item !== null ? props.item.item : props.item
+);
+
+const keyField = computed(() => props.primaryKeyField ?? DEFAULT_PRIMARY_KEY_FIELD);
+
+/** Primary key of the edited item, whatever its field is called */
+const primaryKey = computed(() => (itemData.value as Record<string, unknown>)[keyField.value] as string | number | undefined);
+
+/**
+ * The form's fields. The key of a stored item is read-only: Directus' form locks only generated keys
+ * (auto-increment, uuid), and a manual key typed in here could not rename the item - the change set
+ * addresses the item by its key, so the edit is never saved (see buildM2AChanges).
+ */
+const formFields = computed(() =>
+  props.isNew ? props.fields : props.fields.map((field) => (field.field === keyField.value ? asReadOnlyField(field) : field))
 );
 
 defineEmits<{

@@ -110,21 +110,31 @@
                 </div>
               </label>
               
-              <label class="action-option" :class="{ selected: deleteContent, disabled: isVersion }">
+              <label class="action-option" :class="{ selected: deleteContent, disabled: !canDeletePermanently }">
                 <input
                   type="radio"
                   v-model="deleteContent"
                   :value="true"
-                  :disabled="isVersion"
+                  :disabled="!canDeletePermanently"
                 />
                 <div class="option-content">
                   <v-icon name="delete" color="danger" />
                   <div>
                     <strong>Delete permanently</strong>
                     <p>Deletes the item immediately (not undoable, independent of Save)</p>
-                    <p v-if="isVersion" class="option-hint">
+                    <p v-if="isVersion || permanentDeleteBlocker === 'version'" class="option-hint">
                       Not available while editing a draft or version: it would delete the item from the live
                       content immediately. Unassign it here instead.
+                    </p>
+                    <p v-else-if="permanentDeleteBlocker === 'unsaved-changes'" class="option-hint">
+                      Not available while this field holds changes that are not saved yet: saving them could
+                      create the item again. Save or discard them first, or unassign it here instead.
+                    </p>
+                    <p v-else-if="permanentDeleteBlocker" class="option-hint">
+                      Not available for this block. Unassign it here instead.
+                    </p>
+                    <p v-else class="option-hint">
+                      Save or discard other unsaved changes of this item first - they can recreate the deleted item.
                     </p>
                   </div>
                 </div>
@@ -259,6 +269,7 @@ import { ref, computed, watch } from 'vue';
 import { isSameUsageLocation } from '../services/RelationChecker';
 import type { ItemUsageInfo, ItemUsageLocation, UsageUncheckedReason } from '../services/RelationChecker';
 import type { JunctionRecord } from '../types';
+import type { PermanentDeleteBlocker } from '../composables/useBlockActions';
 import { getAdminItemUrl } from '../utils/url-safety';
 
 /** Consequence shown with every "cannot verify usage" explanation. */
@@ -295,6 +306,11 @@ interface Props {
   allowForceDelete?: boolean;
   /** Editing a content version or draft: permanent delete would bypass it and is not offered */
   isVersion?: boolean;
+  /**
+   * Why permanent delete is not available for the block - the answer the delete handler checks
+   * (R32, see useBlockActions.permanentDeleteBlocker); null when it is
+   */
+  permanentDeleteBlocker?: PermanentDeleteBlocker | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -307,7 +323,8 @@ const props = withDefaults(defineProps<Props>(), {
   currentPageId: null,
   currentPageCollection: null,
   allowForceDelete: false,
-  isVersion: false
+  isVersion: false,
+  permanentDeleteBlocker: null
 });
 
 const emit = defineEmits<{
@@ -317,10 +334,19 @@ const emit = defineEmits<{
   'cancel': [];
 }>();
 
+/** "Delete permanently" is offered exactly when the delete handler would run it (R32) */
+const canDeletePermanently = computed(() => !props.isVersion && !props.permanentDeleteBlocker);
+
 // Local state
 const deleteContent = ref(false);
 const acknowledgeRisk = ref(false);
 const acknowledgedLocations = ref<Set<string>>(new Set());
+
+// A change of the field (or a version) while the dialog is open can take "Delete permanently" away: the
+// choice goes back to "Unassign", so the button never names an action that would not run (R32)
+watch(canDeletePermanently, (allowed) => {
+  if (!allowed) deleteContent.value = false;
+});
 
 // Reset state when dialog opens
 watch(() => props.modelValue, (isOpen) => {
@@ -458,7 +484,7 @@ function handleCancel() {
 
 function handleConfirm() {
   emit('confirm', {
-    deleteContent: deleteContent.value && !props.isVersion,
+    deleteContent: deleteContent.value && canDeletePermanently.value,
     otherUsages: otherUsageCount.value
   });
 }

@@ -1,6 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ref } from 'vue';
 import { useBlockActions } from '@/composables/useBlockActions';
+import { useBlockState } from '@/composables/useBlockState';
+import { applyM2AValue } from '@/utils/m2a-changes';
 import { getActualItem } from '@/utils/helpers';
 import { RelationChecker } from '@/services/RelationChecker';
 
@@ -121,6 +123,7 @@ describe('useBlockActions', () => {
         discardBlock: vi.fn(),
         getBaselineRow: vi.fn((id) => ({ id, collection: 'content_text', item: { id: Number(id), title: `Block ${id}` }, sort: Number(id), itemKey: Number(id) })),
         getLinkBaseline: vi.fn(),
+        hasClearTarget: vi.fn(() => true),
         setBaseline: vi.fn(),
         rememberLinkBaseline: vi.fn(),
         emitCurrentState: vi.fn(),
@@ -274,6 +277,59 @@ describe('useBlockActions', () => {
     });
   });
 
+  describe('ids of added rows never equal a saved junction key or a shown row (C1)', () => {
+    const NOW = 1000;
+    const savedRow = (id: string) => ({ id, collection: 'content_text', item: { id: 9, title: 'Saved' }, sort: 3, itemKey: 9 });
+
+    beforeEach(() => {
+      vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('gives a new block an id no loaded row has', () => {
+      ctx.state.baseline = ref(new Map([[`new_${NOW}`, savedRow(`new_${NOW}`)]]));
+      ctx.state.items.value.push({ id: `new_${NOW}`, collection: 'content_text', item: { id: 9, title: 'Saved' } });
+      const actions = useBlockActions(ctx);
+
+      actions.addNewItem('content_text');
+
+      const ids = ctx.state.items.value.map((row) => String(row.id));
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids[3]).toMatch(/^new_/);
+      expect(ctx.state.expandedItems.value).toEqual([ids[3]]);
+    });
+
+    it('gives a copy an id no loaded or shown row has', async () => {
+      mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'Block 1 (Copy)' }, skipped: [] });
+      ctx.state.baseline = ref(new Map([[`dup_${NOW}`, savedRow(`dup_${NOW}`)]]));
+      ctx.state.items.value.push({ id: `dup_${NOW}`, collection: 'content_text', item: { id: 9, title: 'Saved' } });
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      const ids = ctx.state.items.value.map((row) => String(row.id));
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids[1]).toMatch(/^dup_/);
+      expect(ctx.state.expandedItems.value).toEqual([ids[1]]);
+    });
+
+    it('gives linked existing items ids no loaded or shown row has', () => {
+      ctx.state.baseline = ref(new Map([[`existing_${NOW}_0`, savedRow(`existing_${NOW}_0`)]]));
+      ctx.state.items.value.push({ id: `existing_${NOW}_0`, collection: 'content_text', item: { id: 9, title: 'Saved' } });
+      const actions = useBlockActions(ctx);
+
+      actions.addExistingItems('content_text', [{ id: 20, title: 'Twenty' }, { id: 21, title: 'Twenty-one' }]);
+
+      const ids = ctx.state.items.value.map((row) => String(row.id));
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.slice(3)).toEqual([expect.stringMatching(/^existing_/), expect.stringMatching(/^existing_/)]);
+      expect(ctx.stateFns.rememberLinkBaseline.mock.calls.map(([id]) => id)).toEqual(ids.slice(3));
+    });
+  });
+
   describe('duplicateItem', () => {
     it('copies a saved block with its relations as new rows instead of moving them (B1)', async () => {
       const copied = { title: 'Block 1 (Copy)', translations: [{ languages_code: 'de', title: 'Block 1 DE' }] };
@@ -291,6 +347,20 @@ describe('useBlockActions', () => {
       expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('duplicateItem');
     });
 
+    it('duplicates no block of a collection the relation does not allow (internal review minor 1)', async () => {
+      ctx.state.items = ref([{ id: 5, collection: 'archive', item: { id: 9, title: 'Archived' } }]);
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      expect(ctx.state.items.value).toHaveLength(1);
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning)
+        .toHaveBeenCalledWith('Collection not available', expect.any(String));
+    });
+
     it('passes unsaved edits of the block to the copy', async () => {
       mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'Edited (Copy)' }, skipped: [] });
       ctx.state.items.value[0].item = { id: 1, title: 'Edited' };
@@ -299,6 +369,34 @@ describe('useBlockActions', () => {
       await actions.duplicateItem(ctx.state.items.value[0], 0);
 
       expect(mockBuildItemCopy).toHaveBeenCalledWith(expect.any(Object), 'content_text', 1, { title: 'Edited' });
+    });
+
+    it('diffs a block a staged value pointed to another item against that item, not the loaded one (I6)', async () => {
+      mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'Block 1 (Copy)' }, skipped: [] });
+      // Row 1 was loaded with item 1 ("Block 1"); a staged value points it to item 22 ("Ziel") and
+      // stages the title "Block 1" for it
+      ctx.stateFns.getLinkBaseline = vi.fn((rowId) => (rowId === '1' ? { id: 22, title: 'Ziel' } : undefined));
+      ctx.state.items.value[0].item = { id: 22, title: 'Block 1' };
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      expect(mockBuildItemCopy).toHaveBeenCalledWith(expect.any(Object), 'content_text', 22, { title: 'Block 1' });
+    });
+
+    it.each([
+      ['a new block with a typed key', { id: 'new_1', collection: 'content_text', item: { id: 'typed-key', title: 'Draft' } }],
+      ['a staged link whose item could not be loaded (R10)', { id: 'new_staged_0', collection: 'content_text', item: { id: 'newSlug', title: 'Draft' } }],
+    ])('copies %s from its local data, never from the item its key names', async (_case, row) => {
+      ctx.deps.api.get = vi.fn();
+      ctx.state.items.value.push(row);
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(row, 2);
+
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.deps.api.get).not.toHaveBeenCalled();
+      expect(ctx.state.items.value[3].item).toEqual({ title: 'Draft (Copy)' });
     });
 
     it('copies an unsaved block from its local data', async () => {
@@ -526,6 +624,67 @@ describe('useBlockActions', () => {
     });
   });
 
+  describe('blocks whose item after saving is unclear (R13)', () => {
+    /** Row 1 points to another target once saved (e.g. `{ id: 1, collection: 'content_image' }` staged) */
+    const clearUnlessRow1 = (row: { id: unknown }) => String(row.id) !== '1';
+
+    beforeEach(() => {
+      ctx.stateFns.hasClearTarget.mockImplementation(clearUnlessRow1);
+      ctx.ui.isVersion = ref(false);
+      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+    });
+
+    it('never deletes the item the block shows', async () => {
+      const actions = useBlockActions(ctx);
+      const row = ctx.state.items.value[0];
+
+      await actions.deleteItemWithConfirmation(row, 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toContain(row);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it('still unassigns it', async () => {
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: false });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual(['2']);
+    });
+
+    it('checks no usage of the item the block shows', async () => {
+      const actions = useBlockActions(ctx);
+
+      const usage = await actions.checkItemUsage(ctx.state.items.value[0]);
+
+      expect(mockRelationCheckerUsage).not.toHaveBeenCalled();
+      expect(usage.hasUncheckedUsage).toBe(true);
+    });
+
+    it('does not copy it', async () => {
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it('leaves blocks with a clear item as they were', async () => {
+      mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'Block 2 (Copy)' }, skipped: [] });
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(ctx.state.items.value[1], 1);
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[1], 1, { deleteContent: true });
+
+      expect(mockBuildItemCopy).toHaveBeenCalledTimes(1);
+      expect(ctx.deps.api.delete).toHaveBeenCalledWith('/items/content_text/2');
+    });
+  });
+
   describe('deleteItemWithConfirmation', () => {
     const forbidden = () => Object.assign(new Error('Forbidden'), {
       response: { status: 403, data: { errors: [{ message: 'You do not have permission' }] } }
@@ -544,6 +703,8 @@ describe('useBlockActions', () => {
       ];
       ctx.ui.isVersion = ref(false);
       ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      // The blocks above come from a collection the relation allows (never another one, Codex-6 #1)
+      ctx.data.relation.value = { ...ctx.data.relation.value, allowedCollections: ['headline', 'content_text', 'content_image'] };
     });
 
     it('aborts permanent delete when deleting the content fails', async () => {
@@ -568,6 +729,18 @@ describe('useBlockActions', () => {
       expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('deletePermanently');
     });
 
+    it('tells the block state which item was deleted - only once it was (Codex-5 #4)', async () => {
+      ctx.stateFns.dropDeletedItem = vi.fn();
+      ctx.deps.api.delete.mockRejectedValueOnce(forbidden());
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+      expect(ctx.stateFns.dropDeletedItem).not.toHaveBeenCalled();
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+      expect(ctx.stateFns.dropDeletedItem).toHaveBeenCalledWith('headline', 11);
+    });
+
     it('says how many other places now show a deleted reference', async () => {
       const actions = useBlockActions(ctx);
 
@@ -581,6 +754,99 @@ describe('useBlockActions', () => {
 
     it('refuses permanent delete inside a version', async () => {
       ctx.ui.isVersion = ref(true);
+      const actions = useBlockActions(ctx);
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+    });
+
+    it('refuses permanent delete while the field holds unsaved changes - a staged value included (Codex-6 #2-#4, Codex-7 #1, R32)', async () => {
+      ctx.stateFns.hasUnsavedChanges = vi.fn(() => true);
+      const actions = useBlockActions(ctx);
+
+      expect(actions.permanentDeleteBlocker(ctx.state.items.value[0])).toBe('unsaved-changes');
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it('names why "Delete permanently" is not available for a block - the dialog offers it by the same answer (R32)', () => {
+      ctx.stateFns.hasUnsavedChanges = vi.fn(() => false);
+      const actions = useBlockActions(ctx);
+      const [first] = ctx.state.items.value;
+
+      expect(actions.permanentDeleteBlocker(first)).toBeNull();
+      // A block no longer shown, and blocks as shown now: a collection the relation does not allow, no stored item
+      expect(actions.permanentDeleteBlocker({ id: 9, collection: 'headline', item: { id: 19 } })).toBe('not-deletable');
+      const [, second] = ctx.state.items.value;
+      ctx.state.items.value = [{ ...first, collection: 'archive' }, { ...second, item: null }];
+      expect(actions.permanentDeleteBlocker(first)).toBe('not-deletable');
+      expect(actions.permanentDeleteBlocker(second)).toBe('not-deletable');
+      ctx.state.items.value = [first, second];
+      ctx.permissions = { canDeleteItem: vi.fn(() => false) };
+      expect(actions.permanentDeleteBlocker(first)).toBe('not-deletable');
+      ctx.ui.isVersion = ref(true);
+      expect(actions.permanentDeleteBlocker(first)).toBe('version');
+    });
+
+    describe('a change while the DELETE was pending (R32)', () => {
+      let finishDelete: (value: unknown) => void = () => {};
+      beforeEach(() => {
+        ctx.stateFns.dropDeletedItem = vi.fn();
+        ctx.stateFns.reload = vi.fn().mockResolvedValue(undefined);
+        ctx.state.reloadGeneration = ref(0);
+        ctx.deps.props.value = { create: [], update: [], delete: [] };
+        ctx.deps.api.delete.mockReturnValueOnce(new Promise((resolve) => { finishDelete = resolve; }));
+      });
+
+      /** Deletes the first block's item and applies `change` while the DELETE is pending */
+      async function deleteWhile(change: () => void): Promise<void> {
+        const actions = useBlockActions(ctx);
+        const done = actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+        change();
+        finishDelete({});
+        await done;
+      }
+
+      it.each([
+        ['another value of the same parent arrived (Codex-6 #5)', () => {
+          ctx.deps.props.value = { create: [], update: [{ id: 1, collection: 'headline', item: { id: 11, title: 'external' } }], delete: [] };
+        }],
+        ['the parent form changed the value in place (Codex-7 #4)', () => {
+          (ctx.deps.props.value as { update: unknown[] }).update.push({ id: 1, collection: 'headline', item: { id: 11, title: 'in place' } });
+        }],
+        ['another parent item was loaded (Codex-7 #3)', () => { ctx.deps.props.primaryKey = 2; }],
+        ['the list was loaded again', () => { ctx.state.reloadGeneration.value += 1; }],
+      ])('emits nothing, marks nothing, warns and reloads the blocks when %s', async (_case, change) => {
+        const listBefore = ctx.state.items.value;
+
+        await deleteWhile(change);
+
+        expect(ctx.deps.api.delete).toHaveBeenCalledWith('/items/headline/11');
+        expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+        expect(ctx.stateFns.dropDeletedItem).not.toHaveBeenCalled();
+        expect(ctx.state.items.value).toBe(listBefore);
+        expect((await notifications()).notifyWarning)
+          .toHaveBeenCalledWith('Item deleted', 'The item was deleted. The blocks were reloaded - check the list before saving.');
+        expect(ctx.stateFns.reload).toHaveBeenCalledWith(ctx.deps.props.value);
+      });
+
+      it('emits the junction removal and marks the other blocks of the item when nothing changed', async () => {
+        await deleteWhile(() => {});
+
+        expect(ctx.stateFns.dropDeletedItem).toHaveBeenCalledWith('headline', 11);
+        expect(ctx.state.items.value.map((row) => row.id)).toEqual([2]);
+        expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('deletePermanently');
+        expect(ctx.stateFns.reload).not.toHaveBeenCalled();
+      });
+    });
+
+    it('never deletes an item of a collection outside the relation (Codex-6 #1)', async () => {
+      ctx.data.relation.value = { ...ctx.data.relation.value, allowedCollections: ['content_text', 'content_image'] };
       const actions = useBlockActions(ctx);
 
       await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
@@ -610,7 +876,7 @@ describe('useBlockActions', () => {
       await done;
 
       expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
-      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Item deleted', expect.stringContaining('Remove All Deleted References'));
+      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Item deleted', expect.stringContaining('The blocks were reloaded'));
     });
 
     it('unassign never calls the API', async () => {
@@ -631,6 +897,230 @@ describe('useBlockActions', () => {
       await actions.deleteItemWithConfirmation(first, 0, { deleteContent: false });
 
       expect(ctx.state.items.value.map((row) => row.id)).toEqual([2]);
+    });
+  });
+
+  describe('actions prepared for a block that changed meanwhile (R16)', () => {
+    /** Notification helpers created by the composable under test */
+    async function notifications() {
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      return createNotificationHelpers.mock.results.at(-1).value;
+    }
+    const replaceRow = (index: number, row: Record<string, unknown>) => {
+      const next = [...ctx.state.items.value];
+      next[index] = row;
+      ctx.state.items.value = next;
+    };
+
+    beforeEach(() => {
+      ctx.ui.isVersion = ref(false);
+      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+    });
+
+    it.each([
+      ['points to another target once saved', () => {
+        // e.g. `{ id: '1', collection: 'content_image' }` staged by an external value meanwhile
+        ctx.stateFns.hasClearTarget.mockImplementation((row) => !row.$junction);
+        replaceRow(0, { ...ctx.state.items.value[0], $junction: { collection: 'content_image' } });
+      }],
+      ['shows another item now', () => replaceRow(0, { id: '1', collection: 'content_text', item: { id: 22, title: 'Text 22' } })],
+      ['shows an item of another collection now', () => replaceRow(0, { id: '1', collection: 'content_image', item: { id: 1, title: 'Image 1' } })],
+      ['is gone', () => { ctx.state.items.value = [ctx.state.items.value[1]]; }],
+    ])('deletes nothing when the block the dialog was opened for %s', async (_case, change) => {
+      const actions = useBlockActions(ctx);
+      const prepared = ctx.state.items.value[0];
+      change();
+      const listBefore = ctx.state.items.value;
+
+      await actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toBe(listBefore);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Block changed', expect.any(String));
+    });
+
+    it('deletes the item of a block that was only loaded again meanwhile', async () => {
+      const actions = useBlockActions(ctx);
+      const prepared = ctx.state.items.value[0];
+      replaceRow(0, JSON.parse(JSON.stringify(prepared)));
+
+      await actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: true });
+
+      expect(ctx.deps.api.delete).toHaveBeenCalledWith('/items/content_text/1');
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual(['2']);
+    });
+
+    it('inserts no copy of a block that shows another item once the copy is built', async () => {
+      let resolveCopy: (value: unknown) => void = () => {};
+      mockBuildItemCopy.mockReturnValueOnce(new Promise((resolve) => { resolveCopy = resolve; }));
+      const actions = useBlockActions(ctx);
+
+      const done = actions.duplicateItem(ctx.state.items.value[1], 1);
+      replaceRow(1, { id: '2', collection: 'content_text', item: { id: 22, title: 'Text 22' } });
+      resolveCopy({ item: { title: 'Block 2 (Copy)' }, skipped: [] });
+      await done;
+
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual(['1', '2']);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Block changed', expect.any(String));
+    });
+  });
+
+  describe('actions awaiting a request refuse after the parent item, the version or the load changed (G1 P2 #2, #3)', () => {
+    /** Notification helpers created by the composable under test */
+    async function notifications() {
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      return createNotificationHelpers.mock.results.at(-1).value;
+    }
+    const replaceRow = (index: number, row: Record<string, unknown>) => {
+      const next = [...ctx.state.items.value];
+      next[index] = row;
+      ctx.state.items.value = next;
+    };
+    const scopeChanges: [string, () => void][] = [
+      ['the parent item changed', () => { ctx.deps.props.primaryKey = 56; }],
+      ['the version changed', () => { ctx.ui.versionKey.value = 'B'; }],
+      ['the list was loaded again', () => { ctx.state.reloadGeneration.value += 1; }],
+    ];
+
+    beforeEach(() => {
+      ctx.deps.props.primaryKey = 55;
+      ctx.ui.versionKey = ref('A');
+      ctx.ui.isVersion = ref(false); // a version would not delete the item at all
+      ctx.state.reloadGeneration = ref(0);
+      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+    });
+
+    it.each(scopeChanges)('inserts no duplicate when %s while the copy was built (#3)', async (_case, change) => {
+      let resolveCopy: (value: unknown) => void = () => {};
+      mockBuildItemCopy.mockReturnValueOnce(new Promise((resolve) => { resolveCopy = resolve; }));
+      const actions = useBlockActions(ctx);
+
+      const done = actions.duplicateItem(ctx.state.items.value[0], 0);
+      change();
+      resolveCopy({ item: { title: 'A draft (Copy)' }, skipped: [] });
+      await done;
+
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual(['1', '2']);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Blocks were reloaded', expect.any(String));
+    });
+
+    it.each(scopeChanges)('adds no copies when %s while they were built (#3)', async (_case, change) => {
+      let resolveCopy: (value: unknown) => void = () => {};
+      mockBuildItemCopy.mockReturnValueOnce(new Promise((resolve) => { resolveCopy = resolve; }));
+      const actions = useBlockActions(ctx);
+
+      const done = actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+      change();
+      resolveCopy({ item: { title: 'A (Copy)' }, skipped: [] });
+      await done;
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it.each(scopeChanges.slice(0, 2))('links nothing when %s while the drawer was open (#3)', async (_case, change) => {
+      const actions = useBlockActions(ctx);
+      const scope = actions.captureScope();
+
+      change();
+      actions.addExistingItems('content_text', [{ id: 99, title: 'New' }], scope);
+      await actions.addAsNewItems('content_text', [{ id: 98, title: 'New' }], scope);
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    it('still links when the scope captured with the drawer is unchanged', () => {
+      const actions = useBlockActions(ctx);
+      const scope = actions.captureScope();
+
+      actions.addExistingItems('content_text', [{ id: 99, title: 'New' }], scope);
+
+      expect(ctx.state.items.value).toHaveLength(3);
+    });
+
+    it('does not unassign a block the dialog was opened for once it points to another item (#2)', async () => {
+      const actions = useBlockActions(ctx);
+      const prepared = ctx.state.items.value[0];
+      replaceRow(0, { id: '1', collection: 'content_text', item: { id: 22, title: 'Text 22' } });
+      const listBefore = ctx.state.items.value;
+
+      await actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: false });
+
+      expect(ctx.state.items.value).toBe(listBefore);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Block changed', expect.any(String));
+    });
+
+    it('still unassigns a block that was only loaded again meanwhile', async () => {
+      const actions = useBlockActions(ctx);
+      const prepared = ctx.state.items.value[0];
+      replaceRow(0, JSON.parse(JSON.stringify(prepared)));
+      ctx.state.reloadGeneration.value += 1;
+
+      await actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: false });
+
+      expect(ctx.state.items.value.map((row) => row.id)).toEqual(['2']);
+    });
+
+    it('does not unassign when the dialog was opened for another parent item (#3)', async () => {
+      const actions = useBlockActions(ctx);
+      const scope = actions.captureScope();
+      ctx.deps.props.primaryKey = 56;
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: false, scope });
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+    });
+
+    describe('while DELETE of the item is pending', () => {
+      let resolveDelete: (value?: unknown) => void;
+      beforeEach(() => {
+        ctx.deps.api.delete.mockReturnValueOnce(new Promise((resolve) => { resolveDelete = resolve; }));
+      });
+
+      it('does not remove a block that was pointed to another item meanwhile (#2)', async () => {
+        const actions = useBlockActions(ctx);
+        const prepared = ctx.state.items.value[0];
+
+        const done = actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: true });
+        replaceRow(0, { id: '1', collection: 'content_text', item: { id: 22, title: 'Text 22' } });
+        resolveDelete();
+        await done;
+
+        expect(ctx.deps.api.delete).toHaveBeenCalledWith('/items/content_text/1');
+        expect(ctx.state.items.value.map((row) => row.id)).toEqual(['1', '2']);
+        expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+        expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Item deleted', expect.any(String));
+      });
+
+      it.each(scopeChanges)('emits no removal when %s meanwhile (#3)', async (_case, change) => {
+        const actions = useBlockActions(ctx);
+
+        const done = actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+        change();
+        resolveDelete();
+        await done;
+
+        expect(ctx.state.items.value).toHaveLength(2);
+        expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      });
+
+      it('removes the block when nothing changed', async () => {
+        const actions = useBlockActions(ctx);
+
+        const done = actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
+        resolveDelete();
+        await done;
+
+        expect(ctx.state.items.value.map((row) => row.id)).toEqual(['2']);
+        expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('deletePermanently');
+      });
     });
   });
 
@@ -704,8 +1194,11 @@ describe('useBlockActions', () => {
     it('emits changes after sort', () => {
       const actions = useBlockActions(ctx);
 
+      ctx.stateFns.recordRowOrder = vi.fn();
+
       actions.onSort();
 
+      expect(ctx.stateFns.recordRowOrder).toHaveBeenCalledBefore(ctx.stateFns.emitCurrentState as ReturnType<typeof vi.fn>);
       expect(ctx.stateFns.emitCurrentState).toHaveBeenCalled();
     });
   });
@@ -745,6 +1238,98 @@ describe('useBlockActions', () => {
       ]);
 
       expect(ctx.state.items.value).toHaveLength(1);
+    });
+
+    it('checks duplicates against the target a staged value points a block to, not the item it shows (#9)', () => {
+      ctx.state.items = ref([
+        { id: 10, collection: 'content_text', item: { id: 42, title: 'Shown' } }
+      ]);
+      ctx.deps.props.primaryKey = 123;
+      // Saved, row 10 points to item 77: 42 is no longer linked by it, 77 is
+      ctx.stateFns.effectiveTargetOf = vi.fn(() => ({ collection: 'content_text', key: '77' }));
+      const actions = useBlockActions(ctx);
+
+      actions.addExistingItems('content_text', [{ id: 42, title: 'Shown' }, { id: 77, title: 'Target' }]);
+
+      expect(ctx.state.items.value.map((row) => row.item?.id)).toEqual([42, 42]);
+      expect(ctx.state.items.value[1].item.title).toBe('Shown');
+    });
+
+    it('refuses an item that sequential staged updates point a block to, whatever the block shows (Codex-5 #9, R27)', () => {
+      // The relation allows "manual": only such blocks can be added (Codex-7 #6)
+      const relation = { ...ctx.data.relation.value, allowedCollections: ['content_text', 'content_image', 'manual'] };
+      ctx.data.relation.value = relation;
+      const loaded = [{ id: 7, collection: 'content_text', item: { id: 11, title: 'Text 11' }, sort: 1, itemKey: 11 }];
+      const changesCtx = { relation, canUpdateCollection: () => true, getItemPrimaryKeyField: () => 'id' };
+      const state = useBlockState({
+        emit: vi.fn(), relation: ref(relation), isVersion: ref(false), canUpdateCollection: () => true, getItemPrimaryKeyField: () => 'id',
+      });
+      // Applied one after the other: image/22, then the collection only -> manual/22 (not manual/11)
+      const value = { create: [], update: [{ id: 7, collection: 'content_image', item: 22 }, { id: 7, collection: 'manual' }], delete: [] };
+      state.setBaseline(loaded, applyM2AValue(new Map([['7', loaded[0]]]), value, changesCtx), value);
+      ctx.state.items = state.items;
+      ctx.state.baseline = state.baseline;
+      // The real block state answers which item a block points to; emitting stays mocked
+      ctx.stateFns = { ...ctx.stateFns, ...state, emitCurrentState: ctx.stateFns.emitCurrentState };
+      const actions = useBlockActions(ctx);
+
+      actions.addExistingItems('manual', [{ id: 22, title: 'Manual 22' }]);
+      actions.addExistingItems('manual', [{ id: 11, title: 'Manual 11' }]);
+
+      expect(ctx.state.items.value.map((row) => `${row.collection}/${row.item?.id}`)).toEqual(['content_text/11', 'manual/11']);
+    });
+
+    describe('duplicate check against the real block state (R30 #5)', () => {
+      function realState(loaded: Array<Record<string, unknown>>) {
+        const relation = ctx.data.relation.value;
+        const state = useBlockState({
+          emit: vi.fn(), relation: ref(relation), isVersion: ref(false), canUpdateCollection: () => true, getItemPrimaryKeyField: () => 'id',
+        });
+        state.setBaseline(loaded as never, null, null);
+        ctx.state.items = state.items;
+        ctx.state.baseline = state.baseline;
+        ctx.deps.props.primaryKey = 123;
+        ctx.deps.props.disabled = false;
+        ctx.stateFns = { ...ctx.stateFns, ...state, emitCurrentState: ctx.stateFns.emitCurrentState };
+        return state;
+      }
+
+      it('counts a row whose item is unreadable (no item, only its key) as linked', () => {
+        realState([{ id: 7, collection: 'content_text', item: null, sort: 1, itemKey: 11 }]);
+        const actions = useBlockActions(ctx);
+
+        actions.addExistingItems('content_text', [{ id: 11, title: 'Hidden' }]);
+
+        expect(ctx.state.items.value).toHaveLength(1);
+      });
+
+      it('does not count a new block with a typed primary key as linked', () => {
+        const state = realState([{ id: 7, collection: 'content_text', item: { id: 12, title: 'Text 12' }, sort: 1, itemKey: 12 }]);
+        state.items.value = [...state.items.value, { id: 'new_1', collection: 'content_text', item: { id: 44, title: 'Typed key' } }];
+        const actions = useBlockActions(ctx);
+
+        actions.addExistingItems('content_text', [{ id: 44, title: 'Existing 44' }]);
+
+        expect(ctx.state.items.value.map((row) => row.item?.id)).toEqual([12, 44, 44]);
+      });
+    });
+
+    it('adds no block of a collection the relation does not allow - linked, copied or new (Codex-7 #6)', async () => {
+      ctx.deps.props.primaryKey = 123;
+      const actions = useBlockActions(ctx);
+
+      actions.addExistingItems('archive', [{ id: 22, title: 'Archive 22' }]);
+      await actions.addAsNewItems('archive', [{ id: 23, title: 'Archive 23' }]);
+      actions.addNewItem('archive');
+
+      expect(ctx.state.items.value.map((row) => row.collection)).toEqual(['content_text', 'content_text']);
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      // The user is told each time (internal review minor 4)
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      const { notifyWarning } = createNotificationHelpers.mock.results.at(-1)!.value;
+      expect(notifyWarning).toHaveBeenCalledTimes(3);
+      expect(notifyWarning).toHaveBeenCalledWith('Collection not available', expect.any(String));
     });
 
     it('allows linking the same item to different collections', () => {

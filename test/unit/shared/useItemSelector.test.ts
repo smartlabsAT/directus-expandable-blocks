@@ -310,4 +310,171 @@ describe('useItemSelector (Shared)', () => {
     expect(itemSelector.selectedLanguage.value).toBe('en-US');
     expect(itemSelector.config.collectionIcons).toEqual({});
   });
+  describe('responses of an older request or another collection (Codex-6 #6)', () => {
+    /** An API client whose searches resolve when the test says so, one deferred result per call */
+    function deferredClient() {
+      const searches: { collection: string; options: any; resolve: (result: unknown) => void; reject: (error: unknown) => void }[] = [];
+      const metadata: { collection: string; resolve: (result: unknown) => void }[] = [];
+      const client = {
+        getCollectionMetadata: vi.fn((collection: string) => new Promise((resolve) => { metadata.push({ collection, resolve }); })),
+        searchItems: vi.fn((collection: string, options: any) => new Promise((resolve, reject) => {
+          searches.push({ collection, options, resolve, reject });
+        })),
+        loadItemsWithRelations: vi.fn().mockResolvedValue([])
+      };
+      return { client, searches, metadata };
+    }
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it('shows only the items of the drawer that is open when an old search of another drawer answers last', async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, searches, metadata } = deferredClient();
+        const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+
+        // The text drawer opens and loads its items
+        const openedText = selector.open('text');
+        metadata[0].resolve({ fields: [] });
+        await vi.advanceTimersByTimeAsync(0);
+        searches[0].resolve({ data: [{ id: 1 }], meta: { filter_count: 1 } });
+        await openedText;
+        // A search starts, the drawer is closed while it runs, and the image drawer opens
+        selector.handleSearch('foo');
+        await vi.advanceTimersByTimeAsync(300);
+        expect(searches[1].collection).toBe('text');
+        selector.close();
+        const openedImage = selector.open('image');
+        metadata[1].resolve({ fields: [] });
+        await vi.advanceTimersByTimeAsync(0);
+        // The image items arrive first, the old text search afterwards
+        searches[2].resolve({ data: [{ id: 30 }], meta: { filter_count: 1 } });
+        await openedImage;
+        searches[1].resolve({ data: [{ id: 11 }], meta: { filter_count: 1 } });
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(selector.selectedCollection.value).toBe('image');
+        expect(selector.availableItems.value).toEqual([{ id: 30 }]);
+        expect(selector.totalItems.value).toBe(1);
+        expect(selector.loading.value).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the newer result of the same drawer when an older search answers last, also when it fails', async () => {
+      const { client, searches, metadata } = deferredClient();
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+      const opened = selector.open('text');
+      metadata[0].resolve({ fields: [] });
+      await flush();
+      const first = selector.loadItems();
+      const second = selector.loadItems();
+
+      searches[2].resolve({ data: [{ id: 2 }], meta: { filter_count: 1 } });
+      await second;
+      searches[1].reject(new Error('stale failure'));
+      searches[0].resolve({ data: [{ id: 1 }], meta: { filter_count: 1 } });
+      await Promise.all([first, opened]);
+
+      expect(selector.availableItems.value).toEqual([{ id: 2 }]);
+      expect(selector.apiError.value).toBeNull();
+    });
+
+    it('ignores the fields of another collection whose metadata answers last', async () => {
+      const { client, metadata } = deferredClient();
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+
+      const openedText = selector.open('text');
+      selector.close();
+      const openedImage = selector.open('image');
+      metadata[1].resolve({ fields: [{ field: 'caption', type: 'string', meta: {} }] });
+      await flush();
+      metadata[0].resolve({ fields: [{ field: 'body', type: 'text', meta: {} }], translations: { translationsCollection: 'text_translations', languageField: 'languages_code', translatableFields: ['body'] } });
+      await flush();
+      void openedText;
+      void openedImage;
+
+      expect(selector.availableFields.value.map((field) => field.field)).toEqual(['caption']);
+      expect(selector.translationInfo.value).toBeNull();
+    });
+
+    it('never reopens a closed drawer when the metadata of an older open answers last (Codex-7 #10)', async () => {
+      const { client, metadata, searches } = deferredClient();
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+
+      // The text drawer waits for its metadata; the image drawer opens, loads and is closed again
+      const openedText = selector.open('text');
+      const openedImage = selector.open('image');
+      metadata[1].resolve({ fields: [] });
+      await flush();
+      searches.forEach((search) => search.resolve({ data: [{ id: 30 }], meta: { filter_count: 1 } }));
+      await openedImage;
+      selector.close();
+      const searchesBefore = searches.length;
+
+      metadata[0].resolve({ fields: [{ field: 'body', type: 'text', meta: {} }] });
+      await flush();
+
+      expect(selector.isOpen.value).toBe(false);
+      expect(searches).toHaveLength(searchesBefore);
+      expect(selector.availableItems.value).toEqual([{ id: 30 }]);
+      searches.forEach((search) => search.resolve({ data: [], meta: { filter_count: 0 } }));
+      await openedText;
+    });
+
+    it('stays closed when it was closed while its metadata loaded (Codex-7 #10)', async () => {
+      const { client, metadata, searches } = deferredClient();
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+
+      const opened = selector.open('text');
+      selector.close();
+      metadata[0].resolve({ fields: [] });
+      await flush();
+
+      expect(selector.isOpen.value).toBe(false);
+      expect(searches).toHaveLength(0);
+      searches.forEach((search) => search.resolve({ data: [], meta: { filter_count: 0 } }));
+      await opened;
+    });
+
+    it('drops the translations of the collection opened before also when the metadata of the next one fails', async () => {
+      const { client, metadata, searches } = deferredClient();
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+      void selector.open('text');
+      metadata[0].resolve({ fields: [], translations: { translationsCollection: 'text_translations', languageField: 'languages_code', translatableFields: ['body'] } });
+      await flush();
+      expect(selector.translationInfo.value).not.toBeNull();
+      searches.forEach((search) => search.resolve({ data: [], meta: { filter_count: 0 } }));
+      selector.close();
+
+      client.getCollectionMetadata.mockRejectedValueOnce(new Error('forbidden'));
+      void selector.open('image');
+      await flush();
+
+      expect(selector.translationInfo.value).toBeNull();
+    });
+
+    it('drops the translations of the collection opened before', async () => {
+      const { client, metadata, searches } = deferredClient();
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+      const openedText = selector.open('text');
+      metadata[0].resolve({ fields: [], translations: { translationsCollection: 'text_translations', languageField: 'languages_code', translatableFields: ['body'] } });
+      await flush();
+      searches.forEach((search) => search.resolve({ data: [], meta: { filter_count: 0 } }));
+      await flush();
+      searches.forEach((search) => search.resolve({ data: [], meta: { filter_count: 0 } }));
+      await openedText;
+      selector.close();
+
+      const openedImage = selector.open('image');
+      metadata[1].resolve({ fields: [] });
+      await flush();
+      const imageSearch = searches.find((search) => search.collection === 'image')!;
+      imageSearch.resolve({ data: [], meta: { filter_count: 0 } });
+      await openedImage;
+
+      expect(selector.translationInfo.value).toBeNull();
+      expect(imageSearch.options.fields).toEqual(['*']);
+    });
+  });
 });

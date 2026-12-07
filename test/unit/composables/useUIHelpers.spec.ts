@@ -320,6 +320,7 @@ describe('useUIHelpers', () => {
   describe('Field permissions', () => {
     it('hides unreadable fields and shows fields the user may not write read-only (native rules)', () => {
       const getFieldPermissions = vi.fn(() => ({ readable: ['title', 'content'], writable: ['title'] }));
+      ctx.stateFns.isNewItem.mockImplementation((row) => /^(new_|existing_)/.test(String(row.id)));
       const helpers = useUIHelpers({ ...ctx, permissions: { getFieldPermissions } } as unknown as ExpandableBlocksContext);
 
       const fields = helpers.getFieldsForItem({ id: 1, collection: 'content_text', item: { id: 101 } });
@@ -330,6 +331,7 @@ describe('useUIHelpers', () => {
 
     it('asks for the create permission for a block that will be created', () => {
       const getFieldPermissions = vi.fn(() => ({ readable: null, writable: null }));
+      ctx.stateFns.isNewItem.mockImplementation((row) => /^(new_|existing_)/.test(String(row.id)));
       const helpers = useUIHelpers({ ...ctx, permissions: { getFieldPermissions } } as unknown as ExpandableBlocksContext);
 
       helpers.getFieldsForItem({ id: 'new_1', collection: 'content_text', item: {} });

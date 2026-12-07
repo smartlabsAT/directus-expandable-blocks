@@ -35,12 +35,15 @@ export function canReadField(permissions: FieldPermissions | undefined, field: s
   return !permissions?.readable || permissions.readable.includes(field);
 }
 
+/** A copy of the field that the form shows read-only (the field itself is not changed) */
+export function asReadOnlyField<T extends { meta?: object | null }>(field: T): T {
+  return { ...field, meta: { ...field.meta, readonly: true } };
+}
+
 /** The field as a form shows it: read-only when the user may not write it */
 export function withWriteAccess<T extends { field: string; meta?: object | null }>(
   field: T,
   permissions: FieldPermissions | undefined,
 ): T {
-  return permissions?.writable && !permissions.writable.includes(field.field)
-    ? { ...field, meta: { ...field.meta, readonly: true } }
-    : field;
+  return permissions?.writable && !permissions.writable.includes(field.field) ? asReadOnlyField(field) : field;
 }

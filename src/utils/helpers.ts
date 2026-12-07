@@ -65,6 +65,7 @@ export function extractItemTitle(item: ItemRecord | JunctionRecord): string {
   if (!titleFieldExists) {
     const id = (itemData as any).id;
     // For new items without ID, return empty string
+    // The id is the one of the content item (not the junction key), so a linked item shows its number
     if (!id || isTemporaryId(id)) {
       return '';
     }
@@ -105,7 +106,9 @@ export function getActualItemId(item: JunctionRecord): string | number {
 }
 
 /**
- * Check if item is new (not saved to database)
+ * Check if item is new (not saved to database), judged by the prefix of its id. This is only a
+ * heuristic for callers without the loaded list; the interface itself uses
+ * `useBlockState().isNewItem`, which asks the baseline.
  */
 export function isNewItem(item: JunctionRecord): boolean {
   return isTemporaryId(item.id);
@@ -116,12 +119,14 @@ export function isNewItem(item: JunctionRecord): boolean {
  * Returns null for unsaved junction rows, deleted items (`item === null`) and rows
  * without a collection - unlike getActualItemId(), it never falls back to the junction id.
  * @param primaryKeyField - Primary key field of the linked item's collection
+ * @param isNewRow - Whether the row is unsaved (`useBlockState().isNewItem`); defaults to the id prefix heuristic
  */
 export function getLinkedItemRef(
   item: JunctionRecord,
-  primaryKeyField = 'id'
+  primaryKeyField = 'id',
+  isNewRow: (row: JunctionRecord) => boolean = isNewItem
 ): { collection: string; id: string | number } | null {
-  if (!item || !item.collection || isNewItem(item)) {
+  if (!item || !item.collection || isNewRow(item)) {
     return null;
   }
   const linked = item.item;

@@ -32,8 +32,9 @@
         </v-list-item-content>
       </v-list-item>
 
+      <!-- A block the user cannot see can still carry a staged change to discard (G1-3 #8) -->
       <v-list-item
-        v-if="!isDeleted && !restricted"
+        v-if="!isDeleted && (!restricted || isDirty)"
         clickable
         :disabled="!isDirty"
         @click="$emit('discard-changes')"
@@ -87,7 +88,7 @@ interface Props {
   isDirty: boolean;
   isDeleted?: boolean;
   isNew?: boolean;
-  /** The user cannot see the block's item: only unassigning it is offered */
+  /** The user cannot see the block's item: only unassigning it - and discarding a staged change - is offered */
   restricted?: boolean;
   /** The list is disabled (read-only field or reloading) */
   disabled?: boolean;

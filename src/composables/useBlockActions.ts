@@ -3,15 +3,44 @@ import { logAction, logDebug, logWarn, logEvent, logError } from '../utils/logge
 import { isItemObject, isValidPrimaryKey, isValidCollection, isExistingLink } from '../utils/validation';
 import { getUserFriendlyErrorMessage } from '../utils/error-helpers';
 import { createNotificationHelpers } from '../utils/notifications';
-import { setLoadingState, clearLoadingState } from '../utils/state-helpers';
+import { deepClone, deepEqual, setLoadingState, clearLoadingState } from '../utils/state-helpers';
 import { RelationChecker, createUncheckedUsageInfo } from '../services/RelationChecker';
 import { createApiClient } from '../services/api-client';
 import { buildItemCopy, buildLocalItemCopy, type ItemCopyDeps } from '../services/item-copy';
-import { diffItemFields } from '../utils/m2a-changes';
+import { diffItemFields, isAllowedCollection, keyString, rowIdsInUse, uniqueRowId } from '../utils/m2a-changes';
+import { isSameTarget, type ItemTarget } from '../utils/m2a-patch';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { ItemUsageInfo } from '../services/RelationChecker';
 import type { JunctionRecord, ItemRecord, PrimaryKey } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
+
+/**
+ * What an action that awaits a request (or stays open in a dialog or drawer) was started for: the
+ * parent item, the content version and the load of the list. When one of them differs once the action
+ * continues, its result belongs to something else and is not applied (G1 P2 #3).
+ */
+export interface ActionScope {
+  primaryKey: string;
+  versionKey: string | null;
+  generation: number;
+  /** The item the block an action was prepared for pointed to then (R27; see captureScope) */
+  target?: ItemTarget;
+}
+
+/**
+ * Why "Delete permanently" is not available for a block (R32), null when it is:
+ * - `version`: a content version or draft is edited - the item would be deleted from the live content at once;
+ * - `not-deletable`: the user may not delete the item, the item the block points to once saved is unclear
+ *   (R13) or of a collection the relation does not allow (Codex-6 #1), the block has no stored item or is
+ *   no longer shown;
+ * - `unsaved-changes`: the field holds changes not saved yet, a staged value included - a write of the
+ *   field, also a nested one, could create the item again on save.
+ * The delete dialog offers it by the same answer the handler checks (never offered, then refused).
+ */
+export type PermanentDeleteBlocker = 'version' | 'not-deletable' | 'unsaved-changes';
+
+/** Shown after a permanent delete whose field changed meanwhile: nothing was emitted, the blocks are loaded again */
+const DELETED_WHILE_CHANGED = 'The item was deleted. The blocks were reloaded - check the list before saving.';
 
 /**
  * Composable for managing all block actions in the expandable blocks extension
@@ -60,13 +89,138 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   }
 
   /**
-   * After an awaited copy: when the list was reloaded meanwhile (or became read-only), the result
-   * is not inserted - the reload would replace it - and the user is asked to repeat the action
+   * The parent item, version and load an action starts in (see ActionScope)
+   * @param row - The block the action is prepared for: the item it points to is kept (R27)
    */
-  function stillEditable(action: string): boolean {
-    if (!isLocked()) return true;
+  function captureScope(row?: JunctionRecord): ActionScope {
+    return {
+      primaryKey: String(props.primaryKey),
+      versionKey: ctx.ui.versionKey?.value ?? null,
+      generation: ctx.state.reloadGeneration?.value ?? 0,
+      ...(row ? { target: targetOf(row) } : {})
+    };
+  }
+
+  /**
+   * Whether the scope is still the current one. A scope that stayed open in a dialog or drawer is
+   * compared without the load: a load of the same parent item and version replaced nothing it relies on
+   * (the block it was opened for is checked on its own, see stillPreparedFor).
+   */
+  function scopeUnchanged(scope: ActionScope, options: { includeLoad: boolean }): boolean {
+    const now = captureScope();
+    return (
+      now.primaryKey === scope.primaryKey &&
+      now.versionKey === scope.versionKey &&
+      (!options.includeLoad || now.generation === scope.generation)
+    );
+  }
+
+  /**
+   * After an awaited request: when the list was reloaded meanwhile (or became read-only), or another
+   * parent item or version was loaded, the result is not applied - it would land in the wrong place or
+   * be replaced by the reload - and the user is asked to repeat the action
+   * @param scope - Captured before the request was sent
+   */
+  function stillEditable(action: string, scope?: ActionScope): boolean {
+    if (!isLocked() && (!scope || scopeUnchanged(scope, { includeLoad: true }))) return true;
     notifyWarning('Blocks were reloaded', `Please ${action} again.`);
     return false;
+  }
+
+  /** Same parent item and version as a scope that stayed open in a dialog or drawer, else the user is told */
+  function stillSameParent(scope: ActionScope | undefined, action: string): boolean {
+    if (!scope || scopeUnchanged(scope, { includeLoad: false })) return true;
+    logWarn('Another parent item or version was loaded before the action ran - nothing done', { action });
+    notifyWarning('Blocks were reloaded', `Please ${action} again.`);
+    return false;
+  }
+
+  /**
+   * Whether it is clear which item a block points to once saved (R13): copying, deleting and checking
+   * the usage of its item need it. A context without the check (partial test contexts) means the shown item.
+   */
+  function hasClearTarget(item: JunctionRecord): boolean {
+    return ctx.stateFns.hasClearTarget?.(item) ?? true;
+  }
+
+  /** Key of the item a block shows: its item object's primary key, or the bare key it carries */
+  function shownItemKey(row: JunctionRecord): string | null {
+    const related = row.item as unknown;
+    return keyString(isItemObject(related) ? (related as ItemRecord)[getItemPrimaryKeyField(row.collection)] : related);
+  }
+
+  /**
+   * The item a block points to once saved (R27). A context without the block state's answer (partial
+   * test contexts) means the item the block shows.
+   */
+  function targetOf(row: JunctionRecord): ItemTarget {
+    return ctx.stateFns.effectiveTargetOf?.(row) ?? { collection: row.collection ?? null, key: shownItemKey(row) };
+  }
+
+  /** What an action prepared for a block checks before it runs (see preparedRow) */
+  interface PreparedCheck {
+    /** The action needs a clear item (R13): every action except unassigning */
+    needsClearTarget: boolean;
+    /** The item the block pointed to when the action was prepared (R27); absent: the item it showed then */
+    target?: ItemTarget;
+  }
+
+  /**
+   * The block as it is now when it still points to the item it was prepared for - and, unless the action
+   * only unassigns it, with a clear item (R13) - else null
+   */
+  function preparedRow(prepared: JunctionRecord, options: PreparedCheck = { needsClearTarget: true }): JunctionRecord | null {
+    const rowId = getItemId(prepared);
+    const current = items.value.find((row) => getItemId(row) === rowId);
+    if (!current || (options.needsClearTarget && !hasClearTarget(current))) return null;
+    const unchanged = options.target
+      ? isSameTarget(targetOf(current), options.target)
+      : current.collection === prepared.collection && shownItemKey(current) === shownItemKey(prepared);
+    return unchanged ? current : null;
+  }
+
+  /**
+   * The block an action was prepared for, as it is when the action runs (R16): a delete confirmed in
+   * the dialog or a copy that had to be loaded first. The list may have been reloaded meanwhile - by a
+   * save, a version switch or a pasted value. Returns null, after telling the user, unless the block
+   * is still shown with a clear item (R13) and still points to the item the action was prepared for -
+   * once saved, not as shown (R27).
+   * @param action - What the user is asked to do again, e.g. "delete the item"
+   */
+  function stillPreparedFor(
+    prepared: JunctionRecord,
+    action: string,
+    options: PreparedCheck = { needsClearTarget: true }
+  ): JunctionRecord | null {
+    const rowId = getItemId(prepared);
+    const current = preparedRow(prepared, options);
+    if (current) return current;
+
+    logWarn('Block changed before the action ran - nothing done', { rowId, action, stillShown: items.value.some((row) => getItemId(row) === rowId) });
+    notifyWarning('Block changed', `The block changed meanwhile. Please ${action} again.`);
+    return null;
+  }
+
+  /** A block whose item no longer exists: it can only be unassigned (optional check: partial test contexts) */
+  function isDeletedReference(row: JunctionRecord): boolean {
+    return ctx.permissions?.isDeletedItem?.(row) === true;
+  }
+
+  /**
+   * Whether the relation allows blocks of a collection: native list-m2a never offers others, and a block
+   * of another collection is an invalid item (Codex-7 #6). The user is told when not; no relation: none.
+   */
+  function allowsBlocksOf(collection: string): boolean {
+    const relation = ctx.data.relation.value;
+    if (relation && isAllowedCollection(relation, collection)) return true;
+    logWarn('The relation does not allow blocks of this collection - nothing added', { collection });
+    notifyWarning('Collection not available', 'Blocks of this collection cannot be added to this field.');
+    return false;
+  }
+
+  /** Ids a new row must not take: keys of the loaded junction rows and ids of the shown rows */
+  function takenRowIds(): Set<string> {
+    return rowIdsInUse(ctx.state.baseline?.value ?? new Map(), items.value);
   }
 
   // Create notification helpers bound to the notifications store
@@ -106,6 +260,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       logWarn('updateItem: Invalid index', { index });
       return;
     }
+    if (isDeletedReference(currentItem)) {
+      logWarn('updateItem: the block references a deleted item - nothing to edit', { index });
+      return;
+    }
     
     const itemId = getItemId(currentItem);
     
@@ -131,7 +289,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Add a new block of the specified collection type
    */
   function addNewItem(collection: string): void {
-    if (isLocked()) return;
+    if (isLocked() || !allowsBlocksOf(collection)) return;
     
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
@@ -142,7 +300,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     // defaults and the database applies them. Sending them could include fields outside the
     // user's create permission, which fails the whole save.
     const newItem: JunctionRecord = {
-      id: 'new_' + Date.now(), // Temporary ID for new items
+      id: uniqueRowId(`new_${Date.now()}`, takenRowIds()), // Temporary ID for new items
       collection: collection,
       item: {} as ItemRecord
     };
@@ -213,8 +371,15 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       return;
     }
 
+    // Which item would be copied is unclear while a staged value points the block elsewhere (R13)
+    if (!hasClearTarget(item)) {
+      notifyWarning('Duplicate not available', 'Save or discard the changes of this block first.');
+      return;
+    }
+
     const dupKey = `dup_${Date.now()}`;
     const sourceRowId = getItemId(item);
+    const preparedTarget = targetOf(item);
     const actualItem = getActualItem(item);
     const collection = getItemCollection(item);
 
@@ -223,16 +388,24 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       return;
     }
 
+    // A loaded block of a collection the relation no longer allows is an invalid target: never copied into a create
+    if (!allowsBlocksOf(collection)) return;
+
+    const scope = captureScope();
     setLoadingState(loading, dupKey);
 
     try {
       let itemCopy: ItemRecord;
       const sourceKey = isItemObject(actualItem) ? (actualItem as ItemRecord)[getItemPrimaryKeyField(collection)] : undefined;
+      // A block whose item will be created (also with a typed key, or a staged link turned into a new
+      // item) has no stored item to load: its key may name another item, or none at all
+      const willBeCreated = ctx.stateFns.isNewItem(item) && !isExistingLink(item.id);
 
-      if (sourceKey !== undefined && sourceKey !== null && sourceKey !== '') {
+      if (!willBeCreated && sourceKey !== undefined && sourceKey !== null && sourceKey !== '') {
         // Stored item - saved in this list or linked from the selector or a version: copy it incl.
-        // its relations as new rows, plus the edits made here since it was loaded or linked
-        const original = ctx.stateFns.getBaselineRow(sourceRowId)?.item ?? ctx.stateFns.getLinkBaseline(sourceRowId) ?? {};
+        // its relations as new rows, plus the edits made here since it was loaded or linked. A row
+        // a staged value pointed to another item is diffed against that item, not the loaded one.
+        const original = ctx.stateFns.getLinkBaseline(sourceRowId) ?? ctx.stateFns.getBaselineRow(sourceRowId)?.item ?? {};
         const { item: copied, skipped } = await buildItemCopy(
           copyDeps(),
           collection,
@@ -245,11 +418,13 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         // Item that exists only here: copied from its data, never with keys of existing related rows
         itemCopy = buildLocalItemCopy(copyDeps(), collection, actualItem as ItemRecord) as ItemRecord;
       }
-      if (!stillEditable('duplicate the block')) return;
+      if (!stillEditable('duplicate the block', scope)) return;
+      if (!stillPreparedFor(item, 'duplicate the block', { needsClearTarget: true, target: preparedTarget })) return;
 
-      // Create new junction record with temporary ID (no API calls)
+      // Create new junction record with temporary ID (no API calls), unique in the list as it is now
+      const rowId = uniqueRowId(dupKey, takenRowIds());
       const newItem: JunctionRecord = {
-        id: dupKey,
+        id: rowId,
         collection: collection,
         item: itemCopy
       };
@@ -261,7 +436,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       items.value = updatedItems;
 
       // Auto-expand the duplicated item
-      expandedItems.value.push(dupKey);
+      expandedItems.value.push(rowId);
 
       // Emit changes
       emitCurrentState('duplicateItem');
@@ -280,7 +455,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Update item status
    */
   async function updateItemStatus(item: JunctionRecord, index: number, newStatus: string): Promise<void> {
-    if (isLocked()) return;
+    if (isLocked() || isDeletedReference(item)) return;
     
     try {
       // The status is staged like any field edit: new blocks (no key yet) and collections with
@@ -345,16 +520,18 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       processItem?: (item: ItemRecord) => ItemRecord;
     }
   ): JunctionRecord[] {
+    const taken = takenRowIds();
     return selectedItems.map((selectedItem, index) => {
       // Process item if needed (e.g., for copying)
       const itemToAdd = options.processItem ? options.processItem(selectedItem) : selectedItem;
-      
+
       // Create new junction entry
       const newItem: JunctionRecord = {
-        id: `${options.idPrefix}${Date.now()}_${index}`,
+        id: uniqueRowId(`${options.idPrefix}${Date.now()}_${index}`, taken),
         collection: collection,
         item: itemToAdd
       };
+      taken.add(String(newItem.id));
       
       if (isExistingLink(newItem.id)) {
         rememberLinkBaseline(String(newItem.id), itemToAdd);
@@ -390,7 +567,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    */
   function onSort(): void {
     if (isLocked()) return;
-    
+
+    // Native sortItems updates every row in display order, which later edits are ordered after (R30 #2)
+    ctx.stateFns.recordRowOrder?.();
     // Emit changes (sort values are planned from the list order)
     emitCurrentState('onSort');
   }
@@ -399,9 +578,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Add existing items from another collection
    * @param collection - The collection name
    * @param selectedItems - Array of full item objects to add
+   * @param scope - Parent item and version the selector was opened in (see captureScope)
    */
-  function addExistingItems(collection: string, selectedItems: ItemRecord[]): void {
-    if (isLocked()) return;
+  function addExistingItems(collection: string, selectedItems: ItemRecord[], scope?: ActionScope): void {
+    if (isLocked() || !stillSameParent(scope, 'add the items') || !allowsBlocksOf(collection)) return;
 
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
@@ -412,19 +592,14 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       return;
     }
 
-    // Filter out items already linked in this record for the same collection
+    // Filter out items already linked in this record for the same collection. A block counts with the
+    // item it points to once saved, not with the item it shows (#9, R27).
     const pkField = getItemPrimaryKeyField(collection);
-    const alreadyLinkedIds = new Set(
-      items.value
-        .filter(i => i.collection === collection && i.item)
-        .map(i => {
-          const itemData = i.item;
-          return typeof itemData === 'object' && itemData !== null
-            ? String((itemData as ItemRecord)[pkField])
-            : String(itemData);
-        })
-        .filter(Boolean)
-    );
+    const alreadyLinkedIds = new Set<string>();
+    for (const row of items.value) {
+      const target = targetOf(row);
+      if (target.collection === collection && target.key !== null) alreadyLinkedIds.add(target.key);
+    }
 
     const uniqueItems = selectedItems.filter(item => !alreadyLinkedIds.has(String(item[pkField])));
     const skipped = selectedItems.length - uniqueItems.length;
@@ -469,9 +644,11 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Add items as new copies (duplicates)
    * @param collection - The collection name
    * @param selectedItems - Array of full item objects to copy
+   * @param openedIn - Parent item and version the selector was opened in (see captureScope)
    */
-  async function addAsNewItems(collection: string, selectedItems: ItemRecord[]): Promise<void> {
-    if (isLocked()) return;
+  async function addAsNewItems(collection: string, selectedItems: ItemRecord[], openedIn?: ActionScope): Promise<void> {
+    if (isLocked() || !stillSameParent(openedIn, 'add the copies') || !allowsBlocksOf(collection)) return;
+    const scope = captureScope();
 
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
@@ -503,7 +680,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       notifyError('Error', 'Failed to copy the selected items');
       return;
     }
-    if (!stillEditable('add the copies')) return;
+    if (!stillEditable('add the copies', scope)) return;
     notifySkippedRelations([...skipped]);
 
     // Create junction entries for the prepared copies
@@ -534,6 +711,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * confirm button and without any explanation).
    */
   async function checkItemUsage(item: JunctionRecord): Promise<ItemUsageInfo> {
+    // The item the block shows is not the one it points to once saved (R13): nothing to check
+    if (!hasClearTarget(item)) return createUncheckedUsageInfo('missing-reference');
+
     try {
       const actualItem = getActualItem(item);
       const collection = getItemCollection(item);
@@ -563,31 +743,52 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     }
   }
 
-  /**
-   * Delete the block's item through the API (on its own, before anything else changes).
-   * Returns false - after telling the user why - when the item was not deleted.
-   */
-  async function deleteRelatedItem(item: JunctionRecord, rowId: string): Promise<boolean> {
-    // A content version or draft would still delete the item from the live content immediately
-    if (ctx.ui.isVersion.value || !ctx.permissions?.canDeleteItem(item)) {
-      notifyWarning('Delete not available', 'Unassign the block instead.');
-      return false;
-    }
+  /** Key of the stored item a block shows (null: none, e.g. a deleted reference or a new block) */
+  function storedItemKey(row: JunctionRecord): PrimaryKey | null {
+    const key = isItemObject(row.item) ? (row.item as ItemRecord)[getItemPrimaryKeyField(row.collection)] : null;
+    return key === null || key === undefined || key === '' ? null : (key as PrimaryKey);
+  }
 
-    const key = isItemObject(item.item) ? (item.item as ItemRecord)[getItemPrimaryKeyField(item.collection)] : null;
-    if (key === null || key === undefined) {
-      notifyWarning('Delete not available', 'This block has no stored item to delete. Unassign it instead.');
-      return false;
+  /**
+   * Why "Delete permanently" is not available for a block, or null when it is (see PermanentDeleteBlocker).
+   * The block is checked as it is shown now. A context without the field check (partial test contexts)
+   * means a clean field.
+   */
+  function permanentDeleteBlocker(row: JunctionRecord): PermanentDeleteBlocker | null {
+    if (ctx.ui.isVersion.value) return 'version';
+    const rowId = getItemId(row);
+    const current = items.value.find((shown) => getItemId(shown) === rowId);
+    const relation = ctx.data.relation.value;
+    if (!current || !ctx.permissions?.canDeleteItem(current) || !hasClearTarget(current) ||
+        !relation || !isAllowedCollection(relation, current.collection) || storedItemKey(current) === null) {
+      return 'not-deletable';
+    }
+    return ctx.stateFns.hasUnsavedChanges?.() === true ? 'unsaved-changes' : null;
+  }
+
+  /**
+   * Delete the block's item through the API (on its own, before anything else changes), only when
+   * "Delete permanently" is available for it (see permanentDeleteBlocker).
+   * Returns the key of the deleted item, or null - after telling the user why - when none was deleted.
+   */
+  async function deleteRelatedItem(item: JunctionRecord, rowId: string): Promise<PrimaryKey | null> {
+    const blocker = permanentDeleteBlocker(item);
+    const key = storedItemKey(item);
+    if (blocker !== null || key === null) {
+      notifyWarning('Delete not available', blocker === 'unsaved-changes'
+        ? 'This field holds changes that are not saved yet. Save or discard them first, or unassign the block instead.'
+        : 'Unassign the block instead.');
+      return null;
     }
 
     setLoadingState(loading, rowId);
     try {
-      await apiClient.deleteItem(item.collection, key as PrimaryKey);
-      return true;
+      await apiClient.deleteItem(item.collection, key);
+      return key;
     } catch (error) {
       logError('Failed to delete item permanently', error, { collection: item.collection, key });
       notifyError('Delete failed', getUserFriendlyErrorMessage(error, 'delete'));
-      return false;
+      return null;
     } finally {
       clearLoadingState(loading, rowId);
     }
@@ -596,25 +797,53 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   /**
    * Remove a block confirmed in the delete dialog. "Unassign" is staged like every other change.
    * "Delete permanently" cannot be staged - a change set only covers the junction rows - so the
-   * item is deleted right away; only when that succeeded is the block removed (staged as well).
+   * item is deleted right away, on a clean field only (R32); only when that succeeded is the removal of
+   * the block emitted - and only when nothing changed meanwhile (see below).
+   * The item deleted is the one the dialog was opened for: when the block changed since, nothing
+   * is deleted (R16).
    * @param _index - Position when the dialog opened; the block is matched by id because the list
    *   may have changed since
    * @param options.otherUsages - Places other than this item that still use the block's item
+   * @param options.scope - Parent item and version the dialog was opened in (see captureScope)
    */
   async function deleteItemWithConfirmation(
     item: JunctionRecord,
     _index: number,
-    options: { deleteContent: boolean; otherUsages?: number }
+    options: { deleteContent: boolean; otherUsages?: number; scope?: ActionScope }
   ): Promise<void> {
-    if (isLocked()) return;
+    if (isLocked() || !stillSameParent(options.scope, options.deleteContent ? 'delete the item' : 'unassign the block')) return;
 
     const rowId = getItemId(item);
-    if (options.deleteContent && !(await deleteRelatedItem(item, rowId))) return;
-    if (options.deleteContent && isLocked()) {
-      // Reloaded (or read-only) meanwhile: the row may be gone or replaced, so nothing is staged
-      logAction('Item deleted permanently', { collection: item.collection, rowId, stagedRemoval: false });
-      notifyWarning('Item deleted', 'The blocks were reloaded meanwhile. Unassign its block or use "Remove All Deleted References", then save.');
-      return;
+    const scope = captureScope();
+    // Both ways act on the block the dialog was opened for (R16), pointing to the item it pointed to then
+    // (R27): unassigning it after an external value pointed it to another item would remove that assignment
+    const current = stillPreparedFor(item, options.deleteContent ? 'delete the item' : 'unassign the block', {
+      needsClearTarget: options.deleteContent,
+      target: options.scope?.target
+    });
+    if (!current) return;
+    if (options.deleteContent) {
+      const confirmedTarget = targetOf(current);
+      // The field value when the delete was confirmed, as a copy: the parent form may also change the
+      // value object in place while the item is deleted (Codex-7 #4)
+      const confirmedValue = deepClone(props.value);
+      const deletedKey = await deleteRelatedItem(current, rowId);
+      if (deletedKey === null) return;
+      // The confirmed delete stands. Only when nothing changed meanwhile - the parent item, the version,
+      // the load of the list and the field value - is the field still clean and its block's removal the
+      // only change; otherwise nothing is emitted or marked in a state that may belong to another item or
+      // value (Codex-7 #3), and the blocks are loaded again to show what is left
+      const unchanged = !isLocked() && scopeUnchanged(scope, { includeLoad: true }) &&
+        deepEqual(props.value, confirmedValue) &&
+        preparedRow(item, { needsClearTarget: true, target: confirmedTarget }) !== null;
+      if (!unchanged) {
+        logAction('Item deleted permanently', { collection: item.collection, rowId, stagedRemoval: false });
+        notifyWarning('Item deleted', DELETED_WHILE_CHANGED);
+        void ctx.stateFns.reload?.(props.value);
+        return;
+      }
+      // Every other block pointing to the item now shows a deleted reference (R28, display only)
+      ctx.stateFns.dropDeletedItem?.(current.collection, deletedKey);
     }
 
     removeRow(rowId);
@@ -635,6 +864,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   return {
     // UI Actions
     toggleExpand,
+    captureScope,
     
     // CRUD Operations
     addNewItem,
@@ -646,6 +876,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     duplicateItem,
     discardChanges,
     deleteItemWithConfirmation,
+    permanentDeleteBlocker,
     
     // Status & State
     updateItemStatus,

@@ -2,6 +2,7 @@ import type { Ref, ComputedRef } from 'vue';
 import type {
   BaselineRow,
   JunctionRecord,
+  PrimaryKey,
   CollectionInfo,
   ItemRecord,
   UseExpandableBlocksProps,
@@ -11,6 +12,7 @@ import type {
 import type { M2AHelper } from '../utils/m2a-helper';
 import type { M2ARelationConfig } from '../utils/m2a-relation';
 import type { AppliedValue } from '../utils/m2a-changes';
+import type { ItemTarget } from '../utils/m2a-patch';
 import type { M2AFieldValue } from '../composables/useBlockState';
 
 /**
@@ -22,6 +24,8 @@ export interface BlockStateContext {
   loading: Ref<Record<string | number, boolean>>;
   /** True while the baseline is (re)loaded from the API */
   isReloading: Ref<boolean>;
+  /** Counts the loads that replaced the list (optional: partial test contexts) */
+  reloadGeneration?: Ref<number>;
   /** The last load failed; editing stays locked until a load succeeds */
   loadFailed: Ref<boolean>;
   /** Junction rows as last loaded from the API (never mutated) */
@@ -36,6 +40,19 @@ export interface BlockStateFunctions {
   isNewItem: (item: JunctionRecord) => boolean;
   isBlockDirty: (blockId: string) => boolean;
   discardBlock: (blockId: string) => void;
+  /** Whether it is clear which item the block points to once saved (content actions need it) */
+  hasClearTarget: (item: JunctionRecord) => boolean;
+  /** The item a block points to once saved (R27; optional: partial test contexts use the shown item) */
+  effectiveTargetOf?: (item: JunctionRecord) => ItemTarget;
+  /** An item was deleted permanently: other blocks pointing to it show a deleted reference (R28; optional in partial contexts) */
+  dropDeletedItem?: (collection: string, key: PrimaryKey) => void;
+  /**
+   * Whether the field holds anything not saved yet - a staged value included: "Delete permanently" is
+   * only offered on a clean field (R32; optional in partial contexts)
+   */
+  hasUnsavedChanges?: () => boolean;
+  /** Load the blocks again with the given field value (optional in partial contexts) */
+  reload?: (value: unknown) => Promise<void>;
   getBaselineRow: (blockId: string) => BaselineRow | undefined;
   /** Item data an existing item had when it was linked (from the selector or a version) */
   getLinkBaseline: (rowId: string) => ItemRecord | undefined;
@@ -43,6 +60,8 @@ export interface BlockStateFunctions {
   rememberLinkBaseline: (rowId: string, item: ItemRecord) => void;
   /** Emit the staged changes of the current block list */
   emitCurrentState: (source: string) => void;
+  /** A drag: record an operation for every row in display order, like native sortItems (optional in partial contexts) */
+  recordRowOrder?: () => void;
   isOwnValue: (value: unknown) => boolean;
   rememberValue: (value: unknown) => void;
 }

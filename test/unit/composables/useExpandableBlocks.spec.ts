@@ -19,6 +19,9 @@ const { blockStateMock } = vi.hoisted(() => ({
       getItemId: vi.fn((item: { id: unknown }) => item.id),
       isNewItem: vi.fn((item: { id: unknown }) => typeof item.id === 'string' && item.id.startsWith('new_')),
       isBlockDirty: vi.fn(() => false),
+      changesTarget: vi.fn(() => false),
+      showsDeletedItem: vi.fn(() => false),
+      hasClearTarget: vi.fn(() => true),
       discardBlock: vi.fn(),
       getBaselineRow: vi.fn(),
       setBaseline: vi.fn(),
@@ -452,7 +455,66 @@ describe('useExpandableBlocks', () => {
       useExpandableBlocks(props, emit);
       const options = useBlockState.mock.calls.at(-1)?.[0];
 
-      expect(options?.getAutoFields?.()).toEqual(new Set(['date_updated']));
+      expect(options?.getAutoFields?.('headline')).toEqual(new Set(['date_updated']));
+      expect(options?.getAutoFields?.('other')).toEqual(new Set());
+    });
+  });
+
+  describe('Version stamps of nested items (R25, R30 #8)', () => {
+    it('hands the block state a resolver built from the relations store', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      const relationsOf = (collection: string, field: string) =>
+        collection === 'content_text' && field === 'translations'
+          ? [{ collection: 'content_text_translations', field: 'content_text_id', related_collection: 'content_text', meta: { one_field: 'translations' } }]
+          : [];
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({ getFieldsForCollection: () => [] }),
+        useRelationsStore: () => ({ getRelationsForField: relationsOf }),
+        useCollectionsStore: () => ({}),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+      });
+
+      useExpandableBlocks(props, emit);
+      const options = useBlockState.mock.calls.at(-1)?.[0];
+
+      expect(options?.getRelatedCollection?.('content_text', 'translations', {})).toBe('content_text_translations');
+      expect(options?.getRelatedCollection?.('content_text', 'title', {})).toBeNull();
+    });
+
+    it('hands the block state the Directus version from the server store, read when asked (R29 narrowed, Codex-6 #7)', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      const info: { version?: string } = {};
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({ getFieldsForCollection: () => [] }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({}),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+        useServerStore: () => ({ info }),
+      });
+
+      useExpandableBlocks(props, emit);
+      const options = useBlockState.mock.calls.at(-1)?.[0];
+
+      expect(options?.hostVersion?.()).toBeUndefined();
+      info.version = '12.7.0';
+      expect(options?.hostVersion?.()).toBe('12.7.0');
+    });
+
+    it('reports no Directus version without a server store', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({ getFieldsForCollection: () => [] }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({}),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+      });
+
+      useExpandableBlocks(props, emit);
+
+      expect(useBlockState.mock.calls.at(-1)?.[0]?.hostVersion?.()).toBeUndefined();
     });
   });
 
@@ -568,6 +630,34 @@ describe('useExpandableBlocks', () => {
       expect(composable.canEditStatus({ id: 'new_1', collection: 'headline', item: {} })).toBe(true);
       statusMeta.readonly = true;
       expect(composable.canEditStatus({ id: 'new_1', collection: 'headline', item: {} })).toBe(false);
+    });
+
+    it('keeps a block whose item after saving is unclear read-only, its status included (G1-3 #2)', async () => {
+      const { useStores } = vi.mocked(await import('@directus/extensions-sdk'));
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({
+          getFieldsForCollection: () => [],
+          getField: (_c: string, field: string) => (field === 'status' ? { field: 'status', meta: {} } : null)
+        }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({ getCollection: () => null }),
+        useNotificationsStore: () => ({ add: vi.fn() }),
+        usePermissionsStore: () => ({ hasPermission: () => true, getPermission: () => ({ access: 'full', fields: ['*'] }) }),
+        useUserStore: () => ({ isAdmin: false })
+      });
+      const vue = await import('vue');
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      // Block 7 is linked to an item that could not be loaded
+      useBlockState.mockReturnValueOnce(blockStateMock(vue, { hasClearTarget: vi.fn((item: { id: unknown }) => item.id !== 7) }));
+
+      const composable = useExpandableBlocks(props, emit);
+      const unclear = { id: 7, collection: 'headline', item: { id: 99 } };
+      const clear = { id: 8, collection: 'headline', item: { id: 12 } };
+
+      expect(composable.canEditItem(unclear)).toBe(false);
+      expect(composable.canEditStatus(unclear)).toBe(false);
+      expect(composable.canEditItem(clear)).toBe(true);
+      expect(composable.canEditStatus(clear)).toBe(true);
     });
 
     it('does not restrict fields for admins', async () => {
@@ -694,6 +784,21 @@ describe('useExpandableBlocks', () => {
       expect(deps.isNewItem({ id: 'existing_1', collection: 'headline', item: {} })).toBe(false);
       expect(deps.isNewItem({ id: 'new_1', collection: 'headline', item: {} })).toBe(true);
       expect(deps.getOriginalItem('existing_1')).toEqual({ id: 5, headline: 'Linked' });
+    });
+
+    it('diffs a block a staged value pointed to another item against that item, not the loaded one (I7)', async () => {
+      const vue = await import('vue');
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
+      useBlockState.mockReturnValueOnce(blockStateMock(vue, {
+        getBaselineRow: vi.fn(() => ({ id: 7, collection: 'text', item: { id: 11, title: 'Filled' }, sort: 1, itemKey: 11 })),
+        linkBaselines: vue.ref(new Map([['7', { id: 11, title: null }]]))
+      }));
+
+      useExpandableBlocks(props, emit);
+
+      const deps = useBlockValidation.mock.calls.at(-1)![0];
+      expect(deps.getOriginalItem('7')).toEqual({ id: 11, title: null });
     });
 
     it('reports validation errors only while the field is editable', async () => {

@@ -53,4 +53,6 @@ export interface BaselineRow {
   sort: number | null;
   /** Raw related key stored on the junction row (also known when the item is not readable) */
   itemKey: PrimaryKey | null;
+  /** Other fields of the junction row (not set when it has none): what a legacy array's values are compared with */
+  junction?: Record<string, unknown>;
 }

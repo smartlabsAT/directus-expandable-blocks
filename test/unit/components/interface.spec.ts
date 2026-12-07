@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { mount, flushPromises } from '@vue/test-utils';
+import { nextTick, ref } from 'vue';
 import InterfaceComponent from '@/interface.vue';
 
 // Mock child components
@@ -126,6 +126,9 @@ const mockExpandableBlocks = {
   updateItem: vi.fn(),
   addNewItem: vi.fn(),
   deleteItemWithConfirmation: vi.fn(),
+  hasClearTarget: vi.fn(() => true),
+  permanentDeleteBlocker: vi.fn(() => null),
+  captureScope: vi.fn(() => ({ primaryKey: '1', versionKey: null, generation: 0 })),
   checkItemUsage: vi.fn().mockResolvedValue({
     totalCount: 0,
     currentPageUsage: false,
@@ -288,6 +291,20 @@ describe('interface.vue', () => {
       expect(deleteDialog.exists()).toBe(true);
     });
 
+    it('checks whether "Delete permanently" is available once per change, not on every render (internal review minor 2)', async () => {
+      mockExpandableBlocks.itemToDelete.value = { item: { id: '1', collection: 'test', item: {} }, index: 0 };
+      const wrapper = createWrapper();
+      await nextTick();
+      const initialCalls = mockExpandableBlocks.permanentDeleteBlocker.mock.calls.length;
+      expect(initialCalls).toBeGreaterThan(0);
+
+      await wrapper.setProps({ disabled: true });
+      await wrapper.setProps({ disabled: false });
+
+      expect(mockExpandableBlocks.permanentDeleteBlocker.mock.calls.length).toBe(initialCalls);
+      mockExpandableBlocks.itemToDelete.value = null;
+    });
+
     it('handles delete confirmation correctly', async () => {
       const wrapper = createWrapper();
       
@@ -389,6 +406,22 @@ describe('interface.vue', () => {
       // we check that the deleteDialog becomes visible after the event
       await wrapper.vm.$nextTick();
       // The dialog should be shown after usage check
+    });
+
+    it('opens no delete dialog and checks no usage for a block whose item after saving is unclear (R13)', async () => {
+      const wrapper = createWrapper();
+      const blockList = wrapper.findComponent({ name: 'block-list' });
+      const item = { id: '7', collection: 'content_text', item: { id: 11 } };
+      mockExpandableBlocks.hasClearTarget.mockReturnValueOnce(false);
+      mockExpandableBlocks.itemToDelete.value = null;
+
+      await blockList.vm.$emit('delete', item, 0);
+      await flushPromises();
+
+      expect(mockExpandableBlocks.hasClearTarget).toHaveBeenCalledWith(item);
+      expect(mockExpandableBlocks.checkItemUsage).not.toHaveBeenCalled();
+      expect(mockExpandableBlocks.deleteDialog.value).toBe(false);
+      expect(mockExpandableBlocks.itemToDelete.value).toBeNull();
     });
 
     it('calls onSort when block-list emits sort', async () => {

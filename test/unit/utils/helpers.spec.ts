@@ -74,6 +74,14 @@ describe('helpers', () => {
       expect(extractItemTitle(item)).toBe('#1');
     });
 
+    it('shows the item number of a staged link or a persisted row, nothing for a new block', () => {
+      const noTitle = (id: number | string) => ({ id, content: 'x' });
+      expect(extractItemTitle({ id: 'existing_staged_0', collection: 'content_text', item: noTitle(123) })).toBe('#123');
+      expect(extractItemTitle({ id: 'new_x', collection: 'content_text', item: noTitle(123) })).toBe('#123');
+      expect(extractItemTitle({ id: 'new_1', collection: 'content_text', item: { content: 'x' } as any })).toBe('');
+      expect(extractItemTitle({ id: 'new_1', collection: 'content_text', item: noTitle('new_item_1') })).toBe('');
+    });
+
     it('extracts title from junction record with nested item', () => {
       const junction = {
         id: 1,

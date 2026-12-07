@@ -328,6 +328,48 @@ describe('DeleteConfirmationDialog', () => {
       expect(wrapper.text()).toContain('Not available while editing a draft or version');
     });
 
+    it.each([
+      ['unsaved-changes', 'Not available while this field holds changes that are not saved yet'],
+      ['not-deletable', 'Not available for this block. Unassign it here instead.'],
+      ['version', 'Not available while editing a draft or version']
+    ])('offers only "Unassign" when the handler names %s, explains why and never confirms a delete (R32)', async (blocker, reason) => {
+      const wrapper = createWrapper({
+        usageInfo: { ...mockUsageInfo, totalCount: 1, canDelete: true },
+        item: mockItem,
+        permanentDeleteBlocker: blocker
+      });
+
+      expect(wrapper.findAll('input[type="radio"]')[1].attributes('disabled')).toBeDefined();
+      expect(wrapper.text()).toContain(reason);
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      await wrapper.findAll('.v-button')[1].trigger('click');
+      expect(wrapper.emitted('confirm')?.[0]).toEqual([{ deleteContent: false, otherUsages: 0 }]);
+    });
+
+    it('switches back to "Unassign" when "Delete permanently" becomes unavailable while it is chosen (R32)', async () => {
+      const wrapper = createWrapper({ usageInfo: { ...mockUsageInfo, totalCount: 1, canDelete: true }, item: mockItem });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      expect(wrapper.findAll('.v-button')[1].text()).not.toBe('Unassign');
+
+      await wrapper.setProps({ permanentDeleteBlocker: 'unsaved-changes' });
+
+      expect(wrapper.findAll('.v-button')[1].text()).toBe('Unassign');
+      expect((wrapper.findAll('input[type="radio"]')[0].element as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('warns that unsaved changes of other fields can recreate the item whenever "Delete permanently" is available (Codex-8 #3)', () => {
+      const note = 'Save or discard other unsaved changes of this item first - they can recreate the deleted item.';
+      const available = createWrapper({ usageInfo: { ...mockUsageInfo, totalCount: 1, canDelete: true }, item: mockItem });
+      expect(available.text()).toContain(note);
+
+      const blocked = createWrapper({
+        usageInfo: { ...mockUsageInfo, totalCount: 1, canDelete: true },
+        item: mockItem,
+        permanentDeleteBlocker: 'not-deletable'
+      });
+      expect(blocked.text()).not.toContain(note);
+    });
+
     it('states that deleting permanently is immediate and independent of Save', () => {
       const wrapper = createWrapper({ usageInfo: { ...mockUsageInfo, totalCount: 1, canDelete: true }, item: mockItem });
 

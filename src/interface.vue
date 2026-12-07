@@ -97,7 +97,7 @@
         :allow-duplicate="mergedOptions?.allowDuplicateExisting !== false"
         :sort-field="itemSelector.sortField.value"
         :sort-direction="itemSelector.sortDirection.value"
-        @close="itemSelector.close"
+        @close="closeSelector"
         @confirm="handleItemSelection"
         @confirm-copy="handleItemSelectionAsCopy"
         @search="itemSelector.handleSearch"
@@ -121,6 +121,7 @@
       :current-page-collection="collection"
       :allow-force-delete="mergedOptions?.allowForceDelete || false"
       :is-version="isVersion"
+      :permanent-delete-blocker="deleteBlocker"
       @confirm="handleDeleteConfirm"
       @cancel="handleDeleteCancel"
     />
@@ -129,7 +130,7 @@
 </template>
 
 <script setup lang="ts">
-import {toRefs, ref, onMounted, onUnmounted, watch} from 'vue';
+import {toRefs, ref, computed, onMounted, onUnmounted, watch} from 'vue';
 import { debounce } from 'lodash-es';
 import {useExpandableBlocks} from './composables/useExpandableBlocks';
 import {useItemSelector} from './composables/useItemSelector';
@@ -140,6 +141,7 @@ import AddBlockButton from './components/AddBlockButton.vue';
 import ItemSelectorDrawer from './components/ItemSelectorDrawer.vue';
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog.vue';
 import type {UseExpandableBlocksProps} from './composables/useExpandableBlocks';
+import type { ActionScope } from './composables/useBlockActions';
 import type { ItemUsageInfo } from './services/RelationChecker';
 import { logDebug } from './utils/logger-wrapper';
 
@@ -201,6 +203,7 @@ const {
   toggleExpand,
   updateItem,
   addNewItem,
+  captureScope,
   addExistingItems,
   addAsNewItems,
   unlinkItem,
@@ -211,6 +214,8 @@ const {
   onSort,
   checkItemUsage,
   deleteItemWithConfirmation,
+  hasClearTarget,
+  permanentDeleteBlocker,
   hasStatusField: _hasStatusField,
   getItemStatus: _getItemStatus,
   getStatusLabel: _getStatusLabel,
@@ -230,6 +235,9 @@ const {
   canDuplicate
 } = expandableBlocks;
 
+// Whether "Delete permanently" is available: re-evaluated on real changes only, not on every render
+const deleteBlocker = computed(() => (itemToDelete.value ? permanentDeleteBlocker(itemToDelete.value.item) : null));
+
 // Initialize API
 const api = useApi();
 
@@ -244,9 +252,13 @@ const itemSelector = useItemSelector(
   mergedOptions.value
 );
 
+// Parent item and version the selector drawer was opened in: its result is not applied to another one
+let selectorScope: ActionScope | undefined;
+
 // Override the open function to include user preferences
 const originalOpen = itemSelector.open;
 itemSelector.open = async (collection: string) => {
+  selectorScope = captureScope();
   // Get user preferences for the collection
   const userPrefs = {
     selectedLanguage: userPresets.getSelectedLanguage(collection),
@@ -261,35 +273,58 @@ itemSelector.open = async (collection: string) => {
   await originalOpen(collection, userPrefs);
 };
 
+/** Closes the drawer; a confirm that still arrives afterwards has no scope and is refused */
+function closeSelector() {
+  selectorScope = undefined;
+  itemSelector.close();
+}
+
 // Handle item selection from drawer
 function handleItemSelection(selectedItems: any[]) {
+  if (!selectorScope) {
+    logDebug('Item selection refused: the drawer is not open', {});
+    closeSelector();
+    return;
+  }
   if (selectedItems.length > 0 && itemSelector.selectedCollection.value) {
     // Use the addExistingItems function from the composable
-    addExistingItems(itemSelector.selectedCollection.value, selectedItems);
+    addExistingItems(itemSelector.selectedCollection.value, selectedItems, selectorScope);
   }
-  itemSelector.close();
+  closeSelector();
 }
 
 // Handle item selection as copy from drawer
 function handleItemSelectionAsCopy(selectedItems: any[]) {
+  if (!selectorScope) {
+    logDebug('Item selection refused: the drawer is not open', {});
+    closeSelector();
+    return;
+  }
   if (selectedItems.length > 0 && itemSelector.selectedCollection.value) {
     // Use the addAsNewItems function from the composable
-    addAsNewItems(itemSelector.selectedCollection.value, selectedItems);
+    addAsNewItems(itemSelector.selectedCollection.value, selectedItems, selectorScope);
   }
-  itemSelector.close();
+  closeSelector();
 }
 
 // Delete dialog state
+let deleteScope: ActionScope | undefined;
 const deleteUsageInfo = ref<ItemUsageInfo | null>(null);
 const deleteUsageLoading = ref(false);
 const deleteUsageError = ref<string | null>(null);
 
 // Check item usage BEFORE opening delete dialog
 async function handleShowDeleteDialog(item: any, index: number) {
+  // The item the block shows is not the one it points to once saved (R13): only unassign is possible
+  if (!hasClearTarget(item)) {
+    logDebug('Delete dialog not opened: the item of the block is unclear', { index });
+    return;
+  }
   logDebug('Preparing to show delete dialog', { item, index });
   
-  // Set the item to delete
+  // Set the item to delete; the scope keeps the item the block points to now (R27)
   itemToDelete.value = { item, index };
+  deleteScope = captureScope(item);
   
   // Load usage info first
   deleteUsageLoading.value = true;
@@ -316,17 +351,19 @@ async function handleShowDeleteDialog(item: any, index: number) {
 
 // Handle delete confirmation
 async function handleDeleteConfirm(options: { deleteContent: boolean; otherUsages: number }) {
-  if (!itemToDelete.value) return;
+  // Fail closed: without the scope of the open dialog (closed or cancelled meanwhile) nothing is done
+  if (!itemToDelete.value || !deleteScope) return;
   
   deleteDialog.value = false;
   
   await deleteItemWithConfirmation(
     itemToDelete.value.item,
     itemToDelete.value.index,
-    options
+    { ...options, scope: deleteScope }
   );
   
   // Reset state
+  deleteScope = undefined;
   itemToDelete.value = null;
   deleteUsageInfo.value = null;
   deleteUsageError.value = null;
@@ -334,6 +371,7 @@ async function handleDeleteConfirm(options: { deleteContent: boolean; otherUsage
 
 // Handle delete cancel
 function handleDeleteCancel() {
+  deleteScope = undefined;
   deleteDialog.value = false;
   itemToDelete.value = null;
   deleteUsageInfo.value = null;

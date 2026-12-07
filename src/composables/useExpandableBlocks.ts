@@ -6,7 +6,7 @@ import type { M2ARelationConfig } from '../utils/m2a-relation';
 import { deepEqual, getLinkedItemRef } from '../utils/helpers';
 import { isExistingLink } from '../utils/validation';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
-import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
+import { DEFAULT_PRIMARY_KEY_FIELD, relatedCollectionResolver } from '../utils/m2a-relation';
 import { createRowAccess } from '../utils/collection-access';
 import { resolveFieldPermissions } from '../utils/field-permissions';
 import { collectAutoFields } from '../utils/m2a-changes';
@@ -58,6 +58,8 @@ export function useExpandableBlocks(
   const notificationsStore = useNotificationsStore() as DirectusNotificationsStore;
   const permissionsStore = usePermissionsStore ? usePermissionsStore() : null;
   const userStore = useUserStore ? (useUserStore() as DirectusUserStore) : null;
+  // The server store reports the host's Directus version (hydrated by the app before any interface mounts)
+  const serverStore = stores.useServerStore ? (stores.useServerStore() as { info?: { version?: string } }) : null;
 
   // Initialize M2A Helper and the shared (session-wide) usage service
   const m2aHelper = new M2AHelper(api, stores);
@@ -150,8 +152,9 @@ export function useExpandableBlocks(
     return items.value.length < maxBlocks;
   });
 
-  /** Fields Directus fills itself on save, in every collection the user can read */
-  const autoFields = computed(() => collectAutoFields(Array.isArray(fieldsStore.fields) ? fieldsStore.fields : []));
+  /** Fields Directus fills itself on save in a collection */
+  const getAutoFields = (collection: string): ReadonlySet<string> =>
+    collectAutoFields(Array.isArray(fieldsStore.fields) ? fieldsStore.fields.filter((field) => field.collection === collection) : []);
 
   // Initialize block state
   const blockState = useBlockState({
@@ -160,35 +163,58 @@ export function useExpandableBlocks(
     isVersion,
     canUpdateCollection: (collection: string) => canUpdateCollection(collection),
     getItemPrimaryKeyField,
-    getAutoFields: () => autoFields.value,
+    getAutoFields,
+    getRelatedCollection: relatedCollectionResolver(relationsStore),
+    hostVersion: () => serverStore?.info?.version,
   });
   const {
     items,
     expandedItems,
     loading,
     isReloading,
+    reloadGeneration,
     loadFailed,
     baseline,
     linkBaselines,
     isBlockDirty,
+    changesTarget,
     discardBlock,
+    dropDeletedItem,
+    showsDeletedItem,
+    hasUnsavedChanges,
+    hasClearTarget,
+    effectiveTargetOf,
     getBaselineRow,
     getLinkBaseline,
     setBaseline,
     rememberLinkBaseline,
     emitCurrentState,
+    recordRowOrder,
     isOwnValue,
     rememberValue,
     getItemId,
     isNewItem
   } = blockState;
 
+  /**
+   * References to items that no longer exist (see createRowAccess). A block a staged value points to
+   * a target - another item, a new one, another collection, several entries - is none, whatever it was
+   * loaded with: what it references once saved follows that value (G1-2 #2). A block pointing to an
+   * item deleted permanently here since the last load is one, whatever the user may read (R28).
+   */
+  function isDeletedItem(row: JunctionRecord): boolean {
+    return showsDeletedItem(row) || (rowAccess.isDeletedItem(row) && !changesTarget(row));
+  }
+
+  /** Rows whose usage is not shown: unsaved rows and rows whose item after saving is unclear (R13) */
+  const hasNoUsage = (row: JunctionRecord): boolean => isNewItem(row) || !hasClearTarget(row);
+
   /** Persisted content items linked by the blocks (unique; unsaved and deleted rows excluded). */
   const usageRefs = computed<ItemRef[]>(() => {
     const seen = new Set<string>();
     const refs: ItemRef[] = [];
     for (const item of items.value) {
-      const ref = getLinkedItemRef(item, getItemPrimaryKeyField(item.collection));
+      const ref = getLinkedItemRef(item, getItemPrimaryKeyField(item.collection), hasNoUsage);
       if (!ref) continue;
       const key = usageKey(ref);
       if (seen.has(key)) continue;
@@ -208,6 +234,7 @@ export function useExpandableBlocks(
       expandedItems,
       loading,
       isReloading,
+      reloadGeneration,
       loadFailed,
       baseline
     },
@@ -216,11 +243,17 @@ export function useExpandableBlocks(
       isNewItem,
       isBlockDirty,
       discardBlock,
+      dropDeletedItem,
+      hasUnsavedChanges,
+      reload: reloadBlocks,
+      hasClearTarget,
+      effectiveTargetOf,
       getBaselineRow,
       getLinkBaseline,
       setBaseline,
       rememberLinkBaseline,
       emitCurrentState,
+      recordRowOrder,
       isOwnValue,
       rememberValue
     },
@@ -264,22 +297,29 @@ export function useExpandableBlocks(
       canReadCollection,
       canUpdateCollection,
       getFieldPermissions,
-      ...rowAccess
+      ...rowAccess,
+      isDeletedItem
     }
   };
 
   // Initialize composables with context
   const blockActions = useBlockActions(ctx);
   const m2aData = useM2AData(ctx);
-  // Every external value change reloads the blocks; usage is refreshed as well because a save or a
-  // version switch changes which items are linked (not awaited: no watcher waits for usage requests)
+
+  /**
+   * Load the blocks again with a field value. Usage is refreshed as well because a save or a version
+   * switch changes which items are linked (not awaited: nothing waits for usage requests).
+   */
+  async function reloadBlocks(value: unknown): Promise<void> {
+    await m2aData.reload(value);
+    void refreshBlockUsageData();
+  }
+
+  // Every external value change reloads the blocks
   const watchers = useBlockWatchers({
     props,
     state: { isOwnValue, rememberValue },
-    reload: async (value: unknown) => {
-      await m2aData.reload(value);
-      void refreshBlockUsageData();
-    }
+    reload: reloadBlocks
   });
   const uiHelpers = useUIHelpers(ctx);
 
@@ -289,7 +329,7 @@ export function useExpandableBlocks(
   watchers.setupWatchers();
 
   /** References to items that no longer exist (rows the user merely cannot see are not counted) */
-  const deletedItemsCount = computed(() => items.value.filter((item) => rowAccess.isDeletedItem(item)).length);
+  const deletedItemsCount = computed(() => items.value.filter((item) => isDeletedItem(item)).length);
 
   // Required fields (#89): reported to Directus' nested validation, which blocks the parent's save
   const validation = useBlockValidation({
@@ -298,7 +338,8 @@ export function useExpandableBlocks(
     getItemId,
     // Linked existing items are not created, so they need not submit every required field
     isNewItem: (row) => isNewItem(row) && !isExistingLink(row.id),
-    getOriginalItem: (rowId) => getBaselineRow(rowId)?.item ?? linkBaselines.value.get(rowId) ?? null,
+    // A row a staged value pointed to another item is compared with that item, not the loaded one
+    getOriginalItem: (rowId) => linkBaselines.value.get(rowId) ?? getBaselineRow(rowId)?.item ?? null,
     getFieldsForItem: (row) => uiHelpers.getFieldsForItem(row),
     getItemTitle: (row) => uiHelpers.getItemTitle(row),
     isEnabled: () => !props.disabled,
@@ -416,10 +457,16 @@ export function useExpandableBlocks(
 
   /**
    * Whether the user may fill in a block's fields: a block whose item will be created needs the
-   * create permission, an existing item - also one linked from the selector - the update permission
+   * create permission, an existing item - also one linked from the selector - the update permission.
+   * A block whose item after saving is unclear (see hasClearTarget) is read-only: a staged value points
+   * it to a target it cannot show (R5, R8, R9, passed on as staged) or to an item that could not be
+   * loaded (G1-3 #2).
    */
   function canEditItem(item: JunctionRecord): boolean {
     if (!item.collection) return true;
+    // A block state without the check (partial test contexts, R14) means the shown item; production
+    // always provides it
+    if (typeof hasClearTarget === 'function' && !hasClearTarget(item)) return false;
     const willBeCreated = isNewItem(item) && !isExistingLink(item.id);
     return willBeCreated ? canCreateCollection(item.collection) : canUpdateCollection(item.collection);
   }
@@ -578,7 +625,7 @@ export function useExpandableBlocks(
    * Get usage data for a specific block
    */
   function getBlockUsageData(item: JunctionRecord): BlockUsageInfo | null {
-    const ref = item && typeof item === 'object' ? getLinkedItemRef(item, getItemPrimaryKeyField(item.collection)) : null;
+    const ref = item && typeof item === 'object' ? getLinkedItemRef(item, getItemPrimaryKeyField(item.collection), hasNoUsage) : null;
     if (!ref) {
       return null;
     }
@@ -624,6 +671,7 @@ export function useExpandableBlocks(
     getItemId,
     isNewItem,
     isBlockDirty,
+    hasClearTarget,
     loadBlockUsageData,
     refreshBlockUsageData,
     getBlockUsageData,
@@ -637,10 +685,12 @@ export function useExpandableBlocks(
     canCreateItem,
     canEditStatus,
     getFieldPermissions,
+    getItemPrimaryKeyField,
     
     // Actions from blockActions
     toggleExpand: blockActions.toggleExpand,
     addNewItem: blockActions.addNewItem,
+    captureScope: blockActions.captureScope,
     addExistingItems: blockActions.addExistingItems,
     addAsNewItems: blockActions.addAsNewItems,
     updateItem: blockActions.updateItem,
@@ -652,6 +702,7 @@ export function useExpandableBlocks(
     onSort: blockActions.onSort,
     checkItemUsage: blockActions.checkItemUsage,
     deleteItemWithConfirmation: blockActions.deleteItemWithConfirmation,
+    permanentDeleteBlocker: blockActions.permanentDeleteBlocker,
     
     // UI helpers
     ...uiHelpers,

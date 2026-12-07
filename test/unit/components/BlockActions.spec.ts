@@ -78,6 +78,17 @@ describe('BlockActions.vue', () => {
       expect(labels[0]).toContain('Unassign');
     });
 
+    it('also offers Discard for a row the user cannot see once it has a staged change (G1-3 #8)', async () => {
+      const wrapper = createWrapper({ allowDuplicate: true, allowDelete: true, restricted: true, isDirty: true });
+
+      await wrapper.find('button').trigger('click');
+
+      const labels = wrapper.findAll('li').map((item) => item.text());
+      expect(labels).toHaveLength(2);
+      expect(labels[0]).toContain('Discard Changes');
+      expect(labels[1]).toContain('Unassign');
+    });
+
     it('disables the menu button while disabled', () => {
       const wrapper = createWrapper({ disabled: true });
 
