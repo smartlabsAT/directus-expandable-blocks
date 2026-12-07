@@ -180,22 +180,25 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   git-ignored `dist/` and pushed automatically) are gone. Releases are packed from a clean
   worktree of the tag - see "Releasing" in the README.
 - **Dependencies**: major and minor updates across the toolchain
-  - @directus/extensions-sdk 17.1.4 → 18.0.2, @directus/types 15.0.3 → 16.1.0
-  - @testing-library/jest-dom 6.9.1 → 7.0.0, @types/node 22.19.15 → 26.1.2
-  - vite 8.0.14 → 8.2.0, vitest / @vitest/coverage-v8 / @vitest/ui 4.1.7 → 4.1.10
-  - vue 3.5.35 → 3.5.44 (clears the `pnpm audit --prod` advisories, see Security),
-    @vitejs/plugin-vue 6.0.7 → 6.0.8, @vue/test-utils 2.4.10 → 2.4.11
-  - sass 1.100.0 → 1.102.0, happy-dom 20.9.0 → 20.11.1
-  - eslint 10.4.0 → 10.8.0, eslint-plugin-vue 10.9.1 → 10.10.0,
-    vue-eslint-parser 10.4.0 → 10.4.1
-  - @typescript-eslint/eslint-plugin, @typescript-eslint/parser 8.60.0 → 8.65.0
-  - @playwright/test 1.60.0 → 1.62.1
-  - New runtime dependency **dompurify** 3.4.17 (rich-text sanitizing, see Security)
+  - @directus/extensions-sdk 17.1.4 → 18.1.2, @directus/types 15.0.3 → 16.2.0
+  - @testing-library/jest-dom 6.9.1 → 7.0.1, @types/node 22.19.15 → 26.6.11
+  - vite 8.0.14 → 8.4.1, vitest / @vitest/coverage-v8 / @vitest/ui 4.1.7 → 4.1.12
+  - vue 3.5.35 → 3.5.47 (clears the `pnpm audit --prod` advisories, see Security),
+    @vitejs/plugin-vue 6.0.7 → 6.1.1, @vue/test-utils 2.4.10 → 2.6.0
+  - sass 1.100.0 → 1.108.2, happy-dom 20.9.0 → 20.14.6, postcss 8.5.25 → 8.5.34
+  - eslint 10.4.0 → 10.16.0, eslint-plugin-vue 10.9.1 → 10.13.0,
+    vue-eslint-parser 10.4.0 → 10.5.1
+  - @typescript-eslint/eslint-plugin, @typescript-eslint/parser 8.60.0 → 8.74.0
+  - @playwright/test 1.60.0 → 1.65.2
+  - New runtime dependency **dompurify** 3.5.1 (rich-text sanitizing, see Security)
   - New devDependencies: **jsdom** 29.1.1 (DOMPurify does not support happy-dom, so the
-    sanitizer tests run under jsdom), **vue-tsc** 3.3.13, **postcss** 8.5 (style scope check)
+    sanitizer tests run under jsdom), **vue-tsc** 3.4.0, **postcss** 8.5 (style scope check)
     and **vue-router** 4.6 (types and tests only - at runtime the extension uses the router
     Directus shares with extensions)
   - Held back deliberately:
+    - **Major updates of the test and build toolchain** (vitest 5, happy-dom 21, jsdom 31,
+      @directus/types 19, @testing-library/jest-dom 8, dotenv 18, vue-router 5) are left
+      for a release of their own; none of them is part of the published bundle.
     - **TypeScript 7.0.2** breaks the toolchain - `@vue/compiler-sfc` fails with
       "Failed to resolve extends base type", ESLint fails to load and one test file
       fails. Stays on 6.0.3 until the Vue tooling catches up.
@@ -226,8 +229,9 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   cells in the item selector ("Add Existing") used a block-list filter that let
   `javascript:` links, `<iframe srcdoc>`, forms with password inputs and `position:fixed`
   overlays through, and any editor can store such HTML for an administrator to open. The
-  popover now uses DOMPurify - the sanitizer the Directus app itself uses (Directus 12.5.1
-  ships the same 3.4.17) - with a strict allow-list: no forms, embeds, SVG or MathML, no
+  popover now uses DOMPurify - the sanitizer the Directus app itself uses - in version 3.5.1
+  (Directus 12.5.1 ships 3.4.17; 3.5.1 also fixes two `SAFE_FOR_TEMPLATES` advisories, an
+  option this sanitizer does not use) with a strict allow-list: no forms, embeds, SVG or MathML, no
   `style`, `class`, `id` or event attributes, only http(s), mailto and relative URLs, and
   every link opens in a new tab with `rel="noopener noreferrer"`. Adds about 30 KB (12 KB
   gzipped) to the bundle.
@@ -251,10 +255,11 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - `.npmrc` is now git-ignored. It holds the npm publish token and was previously only
   uncommitted by luck.
 - `pnpm audit --prod` reports no advisories. The remaining `pnpm audit` findings are all in
-  devDependencies (`@directus/extensions-sdk`, vite, vitest, the ESLint tooling, happy-dom):
-  they are part of the build and test toolchain and are never contained in the published
-  `dist/` bundle, so installations of this extension are not exposed. Forcing versions via
-  overrides was considered and rejected as the greater risk.
+  devDependencies (happy-dom, zod through `@directus/types`, glob and minimatch through
+  `@vue/test-utils`) and need major updates: they are part of the build and test toolchain
+  and are never contained in the published `dist/` bundle, so installations of this
+  extension are not exposed. Forcing versions via overrides was considered and rejected as
+  the greater risk.
 
 ### Known issues
 - **Required fields in content versions and drafts**: inside a version (Directus 11) or a
