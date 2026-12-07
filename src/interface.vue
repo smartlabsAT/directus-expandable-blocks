@@ -1,8 +1,12 @@
 <template>
   <div class="expandable-blocks">
-    <!-- Unresolvable relation: never guess junction names, stay read-only -->
+    <!--
+      Unresolvable relation: never guess junction names, stay read-only. Besides a wrong setup,
+      Directus hides a Many-to-Any relation from roles that cannot read all of its collections.
+    -->
     <v-notice v-if="relationUnavailable" type="danger" icon="error" class="relation-unavailable-notice">
-      This field is not a Many-to-Any relation. Expandable Blocks cannot edit it.
+      The Many-to-Any relation is not configured correctly or you don't have permission to access
+      all of its collections. Expandable Blocks cannot edit this field.
     </v-notice>
 
     <template v-else>

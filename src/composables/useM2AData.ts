@@ -174,7 +174,11 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     relationUnavailable.value = relation.value === null;
 
     if (!relation.value) {
-      logger.error('Field is not a resolvable M2A relation', { collection: props.collection, field: props.field });
+      // Directus also hides the relation from roles that cannot read every allowed collection
+      logger.error('M2A relation is not configured or not readable for this role', {
+        collection: props.collection,
+        field: props.field,
+      });
     }
   }
 

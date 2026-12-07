@@ -88,6 +88,7 @@ const mockExpandableBlocks = {
   itemToDelete: ref(null),
   deletedItemsCount: ref(0),
   loadFailed: ref(false),
+  relationUnavailable: ref(false),
   mergedOptions: ref({
     compactMode: false,
     isAllowedDuplicate: true,
@@ -200,6 +201,7 @@ describe('interface.vue', () => {
     mockExpandableBlocks.deleteDialog.value = false;
     mockExpandableBlocks.canAddMoreBlocks.value = true;
     mockExpandableBlocks.loadFailed.value = false;
+    mockExpandableBlocks.relationUnavailable.value = false;
   });
 
   describe('Rendering', () => {
@@ -260,6 +262,20 @@ describe('interface.vue', () => {
       expect(wrapper.find('.load-failed-notice').text()).toContain('Blocks could not be loaded');
       expect(wrapper.findComponent({ name: 'block-list' }).props('disabled')).toBe(true);
       expect(wrapper.findComponent({ name: 'add-block-button' }).props('disabled')).toBe(true);
+    });
+  });
+
+  describe('Unresolvable relation', () => {
+    it('names missing permissions as a cause, as Directus hides the relation from such roles', () => {
+      mockExpandableBlocks.relationUnavailable.value = true;
+
+      const wrapper = createWrapper();
+      const notice = wrapper.find('.relation-unavailable-notice');
+
+      expect(notice.text()).toContain('not configured correctly');
+      expect(notice.text()).toContain("you don't have permission");
+      expect(notice.text()).not.toContain('is not a Many-to-Any relation');
+      expect(wrapper.find('.block-list').exists()).toBe(false);
     });
   });
 

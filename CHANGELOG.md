@@ -45,7 +45,7 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   only some fields, overwrote other editors' changes with stale values and cut relational
   lists at the API's query limit. Only changed fields are sent.
 - **Junction names were guessed**: the junction collection, its fields and the sort field are
-  read from the relation; a field that is not a Many-to-Any relation shows a notice instead of
+  read from the relation; a field whose relation cannot be read shows a notice instead of
   writing to a guessed collection.
 - **Content versions and drafts**: their staged blocks were not shown and the next edit
   replaced them. The interface shows a version's or draft's changes, keeps the parts it does
@@ -268,6 +268,11 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   only when the item itself is saved. Directus' own translations interface behaves the same.
 - **Nested Expandable Blocks fields**: the required-field errors of an Expandable Blocks field
   inside a block count only while that block is expanded.
+- **Roles need read access to every block collection of the field**: Directus hides a
+  Many-to-Any relation from a role that cannot read all of the collections it allows, so the
+  field cannot be edited by that role - Directus' own Many-to-Any interface fails the same way.
+  The notice now names missing permissions as a cause; before it claimed that the field was
+  not a Many-to-Any relation.
 
 ## [1.3.6] - 2026-05-27
 
