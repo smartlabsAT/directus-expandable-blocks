@@ -473,19 +473,22 @@ describe('UsageService', () => {
       }
     });
 
-    it('never asks for versions of directus_* collections (they have none), but reaches through them', async () => {
+    it('never asks for versions of directus_* collections and never goes up through them (controller ruling)', async () => {
       const relations = [
         ...m2aRelations('sections', 'blocks', COLLECTIONS),
-        // directus_users shows the sections a user owns; articles name their author
+        // directus_users shows the sections a user owns, directus_files the blocks a file is used in
         { ...m2oRelation('sections', 'owner', 'directus_users'), meta: { one_field: 'sections', junction_field: null } },
-        m2oRelation('articles', 'author', 'directus_users')
+        { ...m2oRelation('content_text', 'image', 'directus_files'), meta: { one_field: 'text_blocks', junction_field: null } },
+        // Every other collection names its author or a file: they do not reach the block
+        m2oRelation('articles', 'author', 'directus_users'),
+        m2oRelation('products', 'photo', 'directus_files')
       ];
       const { fake, service } = serviceFor({ relations });
 
       await service.fetchUsage([block], { force: true, versions: true });
 
       const { collection } = filterOf(fake.versionGets()[0].config) as { collection: { _in: string[] } };
-      expect([...collection._in].sort()).toEqual(['articles', 'sections', 'sections_blocks']);
+      expect([...collection._in].sort()).toEqual(['sections', 'sections_blocks']);
     });
 
     it('stays verified without saved versions, and never asks for them without the option (badges)', async () => {

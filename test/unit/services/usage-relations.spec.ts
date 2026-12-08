@@ -244,6 +244,18 @@ describe('usage relations', () => {
       expect(sorted(collectionsReaching(relations, [BLOCK]))).toEqual(['expandable', 'expandable_children', 'pages', 'pages_content']);
     });
 
+    it('names a directus_* collection that reaches the item, but never goes up through it (controller ruling)', () => {
+      const relations = [
+        ...m2a('pages', 'content', [BLOCK]),
+        m2o(BLOCK, 'image', 'directus_files', 'blocks'),
+        m2o('pages', 'owner', 'directus_users', 'pages'),
+        m2o('products', 'photo', 'directus_files'),
+        m2o('articles', 'author', 'directus_users')
+      ];
+
+      expect(sorted(collectionsReaching(relations, [BLOCK]))).toEqual(['directus_files', 'directus_users', 'pages', 'pages_content']);
+    });
+
     it('reaches nothing for a collection that no relation references', () => {
       expect(collectionsReaching([m2o('articles', 'author', 'users')], [BLOCK])).toEqual([]);
     });

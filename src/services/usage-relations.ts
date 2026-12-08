@@ -308,6 +308,9 @@ function holdersOf(relations: readonly RelationLike[], collection: string): stri
  * version of any of them can hold a nested change that uses the item: Directus stores the change of a
  * section's blocks made in a campaign's form on the campaign's version. Every relation counts here, also the
  * ones the usage leaves out (R53). The given collections are part of it only when they reach themselves.
+ * A directus_* collection is named when it reaches the item but never followed further up: system
+ * collections hold no content versions of block content, and almost every collection reaches
+ * directus_users or directus_files (controller ruling).
  */
 export function collectionsReaching(relations: readonly RelationLike[], collections: Iterable<string>): string[] {
   const reached = new Set<string>();
@@ -316,7 +319,7 @@ export function collectionsReaching(relations: readonly RelationLike[], collecti
     for (const holder of holdersOf(relations, next)) {
       if (reached.has(holder)) continue;
       reached.add(holder);
-      queue.push(holder);
+      if (!isSystemCollection(holder)) queue.push(holder);
     }
   }
   return [...reached];
