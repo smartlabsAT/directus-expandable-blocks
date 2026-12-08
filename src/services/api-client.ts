@@ -7,7 +7,11 @@
 
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { createApiAvailabilityChecker } from './api-availability-checker';
+import { getUsageService, usageKey } from './usage-service';
 import type { ApiAvailabilityChecker, FeatureSet } from './api-availability-checker';
+// Request paths are built with encodedPath before retryRequest, so an unsafe segment fails without retries
+import { encodedPath } from '../utils/url-safety';
+import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 import type {
   IDirectusApiClient,
   ApiClientConfig,
@@ -48,48 +52,15 @@ export class DirectusApiClient implements IDirectusApiClient {
   }
 
   /**
-   * Search items in a collection using external API when available, fallback to native
+   * Search items in a collection using the native Directus API
    */
   async searchItems<T = any>(
     collection: string,
     options: SearchOptions = {}
   ): Promise<SearchResult<T>> {
     try {
-      // Check if external API is available for enhanced search
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
-      
-      if (hasCustomApi && options.search) {
-        // Use external API for better search performance
-        try {
-          const payload = {
-            search: options.search,
-            filter: options.filter,
-            limit: options.limit || 50,
-            offset: options.offset || (options.page && options.limit ? (options.page - 1) * options.limit : 0),
-            sort: options.sort,
-            fields: options.fields
-          };
-          
-          const response = await this.retryRequest(() =>
-            this.api.post(`/expandable-blocks-api/${collection}/search`, payload)
-          );
-          
-          const result: SearchResult<T> = {
-            data: response.data.data || [],
-            meta: response.data.meta || {
-              filter_count: response.data.data?.length || 0,
-              total_count: response.data.total || response.data.data?.length || 0
-            }
-          };
-          
-          return result;
-        } catch {
-          // Silently fall back to native API
-          // This is expected when the external API is not available
-        }
-      }
-      
-      // Fallback to native Directus API
+      // Always use the native Directus API: expandable-blocks-api only provides /health and
+      // POST /:collection/detail, so probing a /search route just produced a 404 per search.
       const params: Record<string, any> = {};
       
       if (options.search) {
@@ -125,8 +96,9 @@ export class DirectusApiClient implements IDirectusApiClient {
       // Add meta for counts
       params.meta = 'filter_count,total_count';
       
+      const itemsPath = encodedPath`/items/${collection}`;
       const response = await this.retryRequest(() => 
-        this.api.get(`/items/${collection}`, { params })
+        this.api.get(itemsPath, { params })
       );
       
       const result: SearchResult<T> = {
@@ -149,7 +121,8 @@ export class DirectusApiClient implements IDirectusApiClient {
   async loadItemsWithRelations<T = any>(
     collection: string,
     ids: (string | number)[],
-    fields?: string[]
+    fields?: string[],
+    primaryKeyField: string = DEFAULT_PRIMARY_KEY_FIELD
   ): Promise<T[]> {
     if (ids.length === 0) {
       return [];
@@ -157,7 +130,9 @@ export class DirectusApiClient implements IDirectusApiClient {
 
     try {
       // Check if external API is available for enhanced data loading
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
+      // (its detail endpoint looks items up by `id` only, so other primary keys use the native API)
+      const hasCustomApi = primaryKeyField === DEFAULT_PRIMARY_KEY_FIELD
+        && await this.availabilityChecker.checkCustomApiAvailable();
       
       if (hasCustomApi) {
         // Use external API for enhanced data with usage information
@@ -167,8 +142,9 @@ export class DirectusApiClient implements IDirectusApiClient {
             fields: fields || ['*.*']
           };
           
+          const detailPath = encodedPath`/expandable-blocks-api/${collection}/detail`;
           const response = await this.retryRequest(() =>
-            this.api.post(`/expandable-blocks-api/${collection}/detail`, payload)
+            this.api.post(detailPath, payload)
           );
           
           const items = response.data.data || [];
@@ -193,7 +169,7 @@ export class DirectusApiClient implements IDirectusApiClient {
       // Fallback to native Directus API
       const params: Record<string, any> = {
         filter: {
-          id: {
+          [primaryKeyField]: {
             _in: ids
           }
         }
@@ -206,8 +182,9 @@ export class DirectusApiClient implements IDirectusApiClient {
         params.fields = '*.*';
       }
       
+      const itemsPath = encodedPath`/items/${collection}`;
       const response = await this.retryRequest(() =>
-        this.api.get(`/items/${collection}`, { params })
+        this.api.get(itemsPath, { params })
       );
       
       const items = response.data.data || [];
@@ -239,8 +216,9 @@ export class DirectusApiClient implements IDirectusApiClient {
         params.fields = '*.*';
       }
       
+      const itemPath = encodedPath`/items/${collection}/${id}`;
       const response = await this.retryRequest(() =>
-        this.api.get(`/items/${collection}/${id}`, { params })
+        this.api.get(itemPath, { params })
       );
       
       const item = response.data.data;
@@ -261,29 +239,8 @@ export class DirectusApiClient implements IDirectusApiClient {
     collection: string
   ): Promise<CollectionMetadata> {
     try {
-      // Check if external API is available for enhanced metadata
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
-      
-      if (hasCustomApi) {
-        // Try to get enhanced metadata from external API
-        try {
-          const response = await this.retryRequest(() =>
-            this.api.get(`/expandable-blocks-api/${collection}/metadata`)
-          );
-          
-          if (response.data) {
-            // If external API returns the old format with displayableFields, use it
-            if (response.data.displayableFields && response.data.displayableFields.length > 0) {
-              return response.data;
-            }
-          }
-        } catch {
-          // Silently fall back to native API
-          // This is expected when the external API is not available
-        }
-      }
-      
-      // Fallback to native Directus API
+      // Metadata always comes from the native Directus API: expandable-blocks-api has no
+      // /metadata route (only /health and POST /:collection/detail), the probe was a 404.
       // Fetch fields and relations in parallel
       const [fields, relations] = await Promise.all([
         this.getFieldsInfo(collection),
@@ -327,14 +284,7 @@ export class DirectusApiClient implements IDirectusApiClient {
     collection: string
   ): Promise<FieldInfo[]> {
     try {
-      const response = await this.retryRequest(() =>
-        this.api.get(`/fields/${collection}`)
-      );
-      
-      const fields = response.data.data || [];
-      
-      return fields;
-      
+      return await this.fetchFields(collection);
     } catch (error) {
       logError('Failed to get fields info', error, { collection });
       this.handleError(error as ApiError);
@@ -388,7 +338,8 @@ export class DirectusApiClient implements IDirectusApiClient {
       if (action === 'read') {
         // Try to read with limit 0 to check permission
         try {
-          await this.api.get(`/items/${collection}`, {
+          const itemsPath = encodedPath`/items/${collection}`;
+          await this.api.get(itemsPath, {
             params: { limit: 0, meta: 'total_count' }
           });
           allowed = true;
@@ -436,44 +387,32 @@ export class DirectusApiClient implements IDirectusApiClient {
   }
 
   /**
-   * Get usage information for an item (requires external API)
+   * Get usage information for an item, read through every relation of the data model that can reference
+   * it (the shared usage service; its data model is given by the interface). Returns null when usage cannot
+   * be verified (no data model known, a request rate-limited, forbidden or failing) - never a fake "not used"
+   * result.
    */
   async getItemUsage(
     collection: string,
     id: string | number
   ): Promise<ItemUsageResult | null> {
-    try {
-      // This feature requires the external API
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
-      
-      if (!hasCustomApi) {
-        return null;
-      }
-      
-      // Usage data now comes from the /detail endpoint via loadItemsWithRelations
-      const items = await this.loadItemsWithRelations(collection, [id]);
-      const item = items?.[0];
-      
-      // Check if we got an item back from the API
-      if (item) {
-        // Even if usage_locations or usage_summary are missing/empty, 
-        // we should still return a result (the API supports usage tracking)
-        return {
-          locations: item.usage_locations || [],
-          total_count: item.usage_summary?.total_count || 0,
-          can_delete: item.usage_summary?.can_delete !== false, // Default to true if not explicitly false
-          usage_locations: item.usage_locations || [],
-          usage_summary: item.usage_summary || {}
-        };
-      }
-      
-      return null;
-      
-    } catch {
-      // This is expected when the API is not available
-      logDebug('Item usage check failed (API may not be available)', { collection, id });
+    const entries = await getUsageService(this.api).fetchUsage([{ collection, id }], { force: true });
+    const entry = entries.get(usageKey({ collection, id }));
+
+    if (!entry || entry.status !== 'verified') {
+      logDebug('Item usage could not be verified', { collection, id, reason: entry?.status === 'unverified' ? entry.reason : undefined });
       return null;
     }
+
+    // Copies: the entry is shared with the session cache
+    const locations = entry.locations.map((location) => ({ ...location }));
+    return {
+      locations,
+      total_count: entry.summary.total_count || 0,
+      can_delete: entry.summary.can_delete !== false, // Default to true if not explicitly false
+      usage_locations: locations.map((location) => ({ ...location })),
+      usage_summary: { ...entry.summary }
+    };
   }
 
   /**
@@ -495,11 +434,12 @@ export class DirectusApiClient implements IDirectusApiClient {
         filtering: true,
         sorting: true,
         pagination: true,
-        relationChecking: false,
-        usageTracking: false,
-        deleteProtection: false,
+        // Usage is checked natively (Task 14)
+        relationChecking: true,
+        usageTracking: true,
+        deleteProtection: true,
         cascadeDelete: false,
-        usageSummary: false,
+        usageSummary: true,
         hasCustomApi: false,
         hasNativeApi: true
       };
@@ -513,9 +453,8 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async isFeatureAvailable(feature: keyof FeatureSet): Promise<boolean> {
     if (!this.config.checkApiAvailability) {
-      // Assume basic features are available
-      const basicFeatures = ['basicCRUD', 'search', 'filtering', 'sorting', 'pagination', 'hasNativeApi'];
-      return basicFeatures.includes(feature);
+      // Without availability checks the answer is the assumed feature set (getAvailableFeatures)
+      return (await this.getAvailableFeatures())[feature] === true;
     }
     
     return this.availabilityChecker.isFeatureAvailable(feature);
@@ -526,8 +465,10 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async createItem<T = any>(collection: string, data: Partial<T>): Promise<T> {
     try {
-      const response = await this.retryRequest(() =>
-        this.api.post(`/items/${collection}`, data)
+      const itemsPath = encodedPath`/items/${collection}`;
+      // Sent once (see sendOnce): a create that reached the server and lost its answer would be repeated
+      const response = await this.sendOnce(() =>
+        this.api.post(itemsPath, data)
       );
       
       return response.data.data;
@@ -543,8 +484,11 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async updateItem<T = any>(collection: string, id: string | number, data: Partial<T>): Promise<T> {
     try {
-      const response = await this.retryRequest(() =>
-        this.api.patch(`/items/${collection}/${id}`, data)
+      const itemPath = encodedPath`/items/${collection}/${id}`;
+      // Sent once (see sendOnce): the payload may hold relational changes ({ create: [...] }) - an update that
+      // reached the server and lost its answer would create the related items again
+      const response = await this.sendOnce(() =>
+        this.api.patch(itemPath, data)
       );
       
       return response.data.data;
@@ -560,8 +504,11 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async deleteItem(collection: string, id: string | number): Promise<void> {
     try {
-      await this.retryRequest(() =>
-        this.api.delete(`/items/${collection}/${id}`)
+      const itemPath = encodedPath`/items/${collection}/${id}`;
+      // Sent once (see sendOnce): the delete was confirmed for the usage checked right before it; a later
+      // attempt would act on usage nobody checked (G3 fix 2 #4)
+      await this.sendOnce(() =>
+        this.api.delete(itemPath)
       );
     } catch (error) {
       logError('Failed to delete item', error, { collection, id });
@@ -618,7 +565,7 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async createPreset(data: any): Promise<any> {
     try {
-      const response = await this.retryRequest(() =>
+      const response = await this.sendOnce(() =>
         this.api.post('/presets', data)
       );
       
@@ -635,8 +582,9 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async updatePreset(id: string | number, data: any): Promise<any> {
     try {
+      const presetPath = encodedPath`/presets/${id}`;
       const response = await this.retryRequest(() =>
-        this.api.patch(`/presets/${id}`, data)
+        this.api.patch(presetPath, data)
       );
       
       return response.data.data;
@@ -651,9 +599,21 @@ export class DirectusApiClient implements IDirectusApiClient {
    * Private helper methods
    */
 
+  /**
+   * GET /fields/:collection without logging - for optional probes whose failure is expected.
+   */
+  private async fetchFields(collection: string): Promise<FieldInfo[]> {
+    const fieldsPath = encodedPath`/fields/${collection}`;
+    const response = await this.retryRequest(() =>
+      this.api.get(fieldsPath)
+    );
+    return response.data.data || [];
+  }
+
   private async getCollectionInfo(collection: string): Promise<any> {
     try {
-      const response = await this.api.get(`/collections/${collection}`);
+      const collectionPath = encodedPath`/collections/${collection}`;
+      const response = await this.api.get(collectionPath);
       return response.data.data;
     } catch (error) {
       logWarn('Failed to get collection info', { collection, error });
@@ -661,18 +621,16 @@ export class DirectusApiClient implements IDirectusApiClient {
     }
   }
 
-  private async getTranslationInfo(
+  /**
+   * Reads the fields of a `{collection}_translations` table and derives the translation
+   * info from it. Failures are expected (restricted setups) and only logged at debug level.
+   */
+  private async probeTranslationTable(
     collection: string,
-    fields: FieldInfo[],
-    relations: RelationInfo[]
+    translationTable: string
   ): Promise<TranslationInfo | undefined> {
-    // First, try the simple approach: check if a translation table exists
-    // Most common pattern is {collection}_translations
-    const possibleTranslationTable = `${collection}_translations`;
-    
     try {
-      // Try to get fields from the translation table directly
-      const translationFields = await this.getFieldsInfo(possibleTranslationTable);
+      const translationFields = await this.fetchFields(translationTable);
       
       if (translationFields && translationFields.length > 0) {
         // Find language field
@@ -694,15 +652,44 @@ export class DirectusApiClient implements IDirectusApiClient {
             .map(f => f.field);
           
           return {
-            translationsCollection: possibleTranslationTable,
+            translationsCollection: translationTable,
             languageField: languageField.field,
             translatableFields,
             languageCodeField: languageField.field
           };
         }
       }
-    } catch {
-      // Table doesn't exist or we can't access it, continue with relation-based detection
+    } catch (error) {
+      // Continue quietly with relation-based detection
+      logDebug('Translation table probe failed, using relation-based detection', {
+        collection: translationTable,
+        status: (error as ApiError)?.response?.status
+      });
+    }
+    
+    return undefined;
+  }
+
+  private async getTranslationInfo(
+    collection: string,
+    fields: FieldInfo[],
+    relations: RelationInfo[]
+  ): Promise<TranslationInfo | undefined> {
+    // First, try the simple approach: check if a translation table exists
+    // Most common pattern is {collection}_translations
+    const possibleTranslationTable = `${collection}_translations`;
+    // Only probe a table the user can see: Directus filters the relations list by read
+    // permission, so a translations table missing from it either does not exist or is not
+    // readable, and GET /fields/<table> would just answer 403.
+    const isTranslationTableReadable = relations.some(r =>
+      r.collection === possibleTranslationTable || r.related_collection === possibleTranslationTable
+    );
+    
+    if (isTranslationTableReadable) {
+      const directTranslationInfo = await this.probeTranslationTable(collection, possibleTranslationTable);
+      if (directTranslationInfo) {
+        return directTranslationInfo;
+      }
     }
     
     // Look for translations relation - be more flexible in detection
@@ -775,8 +762,18 @@ export class DirectusApiClient implements IDirectusApiClient {
       return undefined;
     }
     
-    // Get translation fields
-    const translationFields = await this.getFieldsInfo(translationsCollection);
+    // Get translation fields. Translations are optional for the selector: when they cannot
+    // be read, continue without them instead of failing the whole metadata load.
+    let translationFields: FieldInfo[];
+    try {
+      translationFields = await this.fetchFields(translationsCollection);
+    } catch (error) {
+      logDebug('Translation fields not readable, continuing without translations', {
+        collection: translationsCollection,
+        status: (error as ApiError)?.response?.status
+      });
+      return undefined;
+    }
     
     // Find language field
     const languageField = translationFields.find(f => 
@@ -832,6 +829,16 @@ export class DirectusApiClient implements IDirectusApiClient {
       
       throw error;
     }
+  }
+
+  /**
+   * Sends a write that must not be repeated on its own - a delete, a create or an item update (whose payload
+   * may create related items) - exactly once. Its failure is reported and the user starts over (for a delete:
+   * with a new usage check). Reads and preset updates, which can be sent again without changing their
+   * result, go through retryRequest.
+   */
+  private sendOnce<T>(request: () => Promise<T>): Promise<T> {
+    return request();
   }
 
   private defaultRetryCondition(error: any): boolean {

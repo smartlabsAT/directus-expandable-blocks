@@ -1,5 +1,27 @@
 <template>
   <div class="expandable-blocks">
+    <!--
+      Unresolvable relation: never guess junction names, stay read-only. Besides a wrong setup,
+      Directus hides a Many-to-Any relation from roles that cannot read all of its collections.
+    -->
+    <v-notice v-if="relationUnavailable" type="danger" icon="error" class="relation-unavailable-notice">
+      The Many-to-Any relation is not configured correctly or you don't have permission to access
+      all of its collections. Expandable Blocks cannot edit this field.
+    </v-notice>
+
+    <template v-else>
+    <!-- The last load failed: the list may be stale, so editing stays locked -->
+    <v-notice v-if="loadFailed && versionLocked" type="warning" icon="lock" class="load-failed-notice">
+      This list cannot be edited in this content version: its stored blocks cannot be matched. Edit it on the
+      main version or ask an administrator.
+    </v-notice>
+    <v-notice v-else-if="loadFailed && listTruncated" type="warning" icon="lock" class="load-failed-notice">
+      {{ TRUNCATED_LIST_TEXT }}
+    </v-notice>
+    <v-notice v-else-if="loadFailed" type="danger" icon="error" class="load-failed-notice">
+      Blocks could not be loaded. Reload the page - nothing was changed.
+    </v-notice>
+
     <!-- Deleted Items Notice -->
     <v-notice
       v-if="deletedItemsCount > 0"
@@ -9,12 +31,13 @@
     >
       <div class="deleted-items-content">
         <span>
-          {{ deletedItemsCount }} {{ deletedItemsCount === 1 ? 'reference' : 'references' }} to deleted items found.
-          These items no longer exist but are still linked to this record.
+          {{ deletedItemsCount }} {{ deletedItemsCount === 1 ? 'reference' : 'references' }} to deleted items.
+          Remove them from this list (applied when you save).
         </span>
         <v-button
           small
           kind="danger"
+          :disabled="disabled || isReloading || loadFailed"
           @click="removeAllDeletedItems"
         >
           Remove All Deleted References
@@ -27,8 +50,8 @@
         :expanded-items="expandedItems"
         :loading="loading"
         :sortable="sortable && canSort"
-        :disabled="disabled"
-        :compact-mode="mergedOptions?.compactMode"
+        :disabled="disabled || isReloading || loadFailed"
+        :compact-mode="mergedOptions?.compactMode ?? false"
         :show-item-id="shouldShowItemId"
         :show-collection-name="shouldShowCollectionName"
         :allow-duplicate="mergedOptions?.isAllowedDuplicate !== false && canDuplicate"
@@ -47,7 +70,7 @@
     />
 
     <add-block-button
-        :disabled="disabled || !canAddBlocks"
+        :disabled="disabled || isReloading || loadFailed || !canAddBlocks"
         :collections="allowedCollectionsWithPermissions"
         :collections-for-existing="allowedCollectionsForExistingWithPermissions"
         :can-add="canAddMoreBlocks && canAddBlocks"
@@ -61,8 +84,8 @@
     <ItemSelectorDrawer
         :open="itemSelector.isOpen.value"
         :collection="itemSelector.selectedCollection.value"
-        :collection-name="itemSelector.selectedCollectionName.value"
-        :collection-icon="itemSelector.selectedCollectionIcon.value"
+        :collection-name="itemSelector.selectedCollectionName.value ?? undefined"
+        :collection-icon="itemSelector.selectedCollectionIcon.value ?? undefined"
         :items="itemSelector.availableItems.value"
         :loading="itemSelector.loading.value"
         :loading-details="itemSelector.loadingDetails.value"
@@ -78,10 +101,10 @@
         :is-field-translatable="itemSelector.isFieldTranslatable"
         :api-error="itemSelector.apiError.value"
         :allow-link="mergedOptions?.allowLinkExisting !== false"
-        :allow-duplicate="mergedOptions?.allowDuplicateExisting !== false"
+        :allow-duplicate="mergedOptions?.allowDuplicateExisting !== false && canCreateSelected"
         :sort-field="itemSelector.sortField.value"
         :sort-direction="itemSelector.sortDirection.value"
-        @close="itemSelector.close"
+        @close="closeSelector"
         @confirm="handleItemSelection"
         @confirm-copy="handleItemSelectionAsCopy"
         @search="itemSelector.handleSearch"
@@ -89,11 +112,13 @@
         @update:selected-language="(lang) => itemSelector.selectedLanguage.value = lang"
         @update:sort="(field, direction) => itemSelector.updateSort(field, direction)"
         @update:items-per-page="(value) => itemSelector.updateItemsPerPage(value)"
+        @item-saved="({ collection: savedCollection, key }) => notifyItemSaved(api, savedCollection, key)"
     />
 
     <!-- Enhanced Delete Confirmation Dialog -->
     <DeleteConfirmationDialog
-      v-model="deleteDialog"
+      :model-value="deleteDialog"
+      @update:model-value="handleDeleteDialogToggle"
       :item="itemToDelete?.item || null"
       :item-title="itemToDelete ? getItemTitle(itemToDelete.item) : 'Untitled'"
       :item-icon="itemToDelete ? (getCollectionIcon(itemToDelete.item) || 'box') : 'box'"
@@ -101,16 +126,21 @@
       :usage-info="deleteUsageInfo"
       :loading="deleteUsageLoading"
       :error="deleteUsageError || null"
-      :current-page-id="primaryKey || null"
+      :current-page-id="primaryKey ?? null"
+      :current-page-collection="collection"
       :allow-force-delete="mergedOptions?.allowForceDelete || false"
+      :is-version="isVersion"
+      :permanent-delete-blocker="deleteBlocker"
+      :recheck="deleteRecheck"
       @confirm="handleDeleteConfirm"
       @cancel="handleDeleteCancel"
     />
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import {toRefs, inject, ref, onMounted, onUnmounted, watch} from 'vue';
+import {toRefs, ref, computed, onMounted, onUnmounted, watch} from 'vue';
 import { debounce } from 'lodash-es';
 import {useExpandableBlocks} from './composables/useExpandableBlocks';
 import {useItemSelector} from './composables/useItemSelector';
@@ -121,7 +151,12 @@ import AddBlockButton from './components/AddBlockButton.vue';
 import ItemSelectorDrawer from './components/ItemSelectorDrawer.vue';
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog.vue';
 import type {UseExpandableBlocksProps} from './composables/useExpandableBlocks';
+import { TRUNCATED_LIST_TEXT } from './composables/useM2AData';
+import type { ActionScope } from './composables/useBlockActions';
+import { isSameUsage, type ItemUsageInfo, type UsageRecheck } from './services/RelationChecker';
+import type { JunctionRecord } from './types';
 import { logDebug } from './utils/logger-wrapper';
+import { notifyItemSaved } from './services/item-saves';
 
 interface Props extends UseExpandableBlocksProps {
 }
@@ -129,9 +164,6 @@ interface Props extends UseExpandableBlocksProps {
 const props = defineProps<Props>();
 const emit = defineEmits(['input']);
 
-// Get injected values from Directus
-const values = inject('values', ref({}));
-const initialValues = inject('initialValues', ref({}));
 
 // Get refs for reactive props
 const {value: _modelValue, collection: _collection, field: _field, primaryKey: _primaryKey, disabled, options: _options} = toRefs(props);
@@ -142,9 +174,7 @@ const isMounted = ref(false);
 // Initialize expandable blocks composable
 const expandableBlocks = useExpandableBlocks(
     props,
-    (event, value) => emit(event, value),
-    values,
-    initialValues
+    (event, value) => emit(event, value)
 );
 
 // Destructure everything we need
@@ -160,6 +190,12 @@ const {
   allowedCollections,
   allowedCollectionsForExisting: _allowedCollectionsForExisting,
   deletedItemsCount,
+  relationUnavailable,
+  isReloading,
+  loadFailed,
+  versionLocked,
+  listTruncated,
+  isVersion,
 
   // Computed
   sortable,
@@ -182,18 +218,20 @@ const {
   toggleExpand,
   updateItem,
   addNewItem,
+  captureScope,
   addExistingItems,
   addAsNewItems,
-  showDeleteDialog: _showDeleteDialog,
   unlinkItem,
-  confirmDeleteItem: _confirmDeleteItem,
   removeAllDeletedItems,
   duplicateItem,
   discardChanges,
   updateItemStatus,
   onSort,
   checkItemUsage,
+  loadUsageTitles,
   deleteItemWithConfirmation,
+  hasClearTarget,
+  permanentDeleteBlocker,
   hasStatusField: _hasStatusField,
   getItemStatus: _getItemStatus,
   getStatusLabel: _getStatusLabel,
@@ -201,6 +239,7 @@ const {
   getM2AFields: _getM2AFields,
   formatFieldName: _formatFieldName,
   loadBlockUsageData,
+  usageKeySignature,
   canReadItem: _canReadItem,
   canUpdateItem: _canUpdateItem,
   
@@ -209,8 +248,12 @@ const {
   canSort,
   canAddBlocks,
   canDelete,
-  canDuplicate
+  canDuplicate,
+  canCreateCollection
 } = expandableBlocks;
+
+// Whether "Delete permanently" is available: re-evaluated on real changes only, not on every render
+const deleteBlocker = computed(() => (itemToDelete.value ? permanentDeleteBlocker(itemToDelete.value.item) : null));
 
 // Initialize API
 const api = useApi();
@@ -220,11 +263,25 @@ const userPresets = useUserPresets();
 const userPresetsInitialized = ref(false);
 
 // Initialize item selector composable
-const itemSelector = useItemSelector(api, allowedCollections, mergedOptions.value);
+const itemSelector = useItemSelector(
+  api,
+  allowedCollections.value.map(({ collection }) => collection),
+  mergedOptions.value
+);
+
+// The drawer's copy button makes new items: it needs the create permission on the selected collection
+const canCreateSelected = computed(() => {
+  const collection = itemSelector.selectedCollection.value;
+  return !!collection && canCreateCollection(collection);
+});
+
+// Scope the selector drawer was opened in (parent item, version, load): its result is not applied to another one
+let selectorScope: ActionScope | undefined;
 
 // Override the open function to include user preferences
 const originalOpen = itemSelector.open;
 itemSelector.open = async (collection: string) => {
+  selectorScope = captureScope();
   // Get user preferences for the collection
   const userPrefs = {
     selectedLanguage: userPresets.getSelectedLanguage(collection),
@@ -239,95 +296,201 @@ itemSelector.open = async (collection: string) => {
   await originalOpen(collection, userPrefs);
 };
 
+/** Closes the drawer; a confirm that still arrives afterwards has no scope and is refused */
+function closeSelector() {
+  selectorScope = undefined;
+  itemSelector.close();
+}
+
 // Handle item selection from drawer
 function handleItemSelection(selectedItems: any[]) {
+  if (!selectorScope) {
+    logDebug('Item selection refused: the drawer is not open', {});
+    closeSelector();
+    return;
+  }
   if (selectedItems.length > 0 && itemSelector.selectedCollection.value) {
     // Use the addExistingItems function from the composable
-    addExistingItems(itemSelector.selectedCollection.value, selectedItems);
+    addExistingItems(itemSelector.selectedCollection.value, selectedItems, selectorScope);
   }
-  itemSelector.close();
+  closeSelector();
 }
 
 // Handle item selection as copy from drawer
 function handleItemSelectionAsCopy(selectedItems: any[]) {
+  if (!selectorScope) {
+    logDebug('Item selection refused: the drawer is not open', {});
+    closeSelector();
+    return;
+  }
   if (selectedItems.length > 0 && itemSelector.selectedCollection.value) {
     // Use the addAsNewItems function from the composable
-    addAsNewItems(itemSelector.selectedCollection.value, selectedItems);
+    addAsNewItems(itemSelector.selectedCollection.value, selectedItems, selectorScope);
   }
-  itemSelector.close();
+  closeSelector();
 }
 
 // Delete dialog state
-const deleteUsageInfo = ref(null);
+let deleteScope: ActionScope | undefined;
+const deleteUsageInfo = ref<ItemUsageInfo | null>(null);
 const deleteUsageLoading = ref(false);
 const deleteUsageError = ref<string | null>(null);
+/** Why the check made when "Delete permanently" was confirmed stopped the delete (R42); null: it did not */
+const deleteRecheck = ref<UsageRecheck | null>(null);
 
-// Check item usage BEFORE opening delete dialog
-async function handleShowDeleteDialog(item: any, index: number) {
-  logDebug('Preparing to show delete dialog', { item, index });
-  
-  // Set the item to delete
+/** Shown in the delete dialog when its usage check failed */
+const USAGE_CHECK_FAILED_MESSAGE = 'Failed to check item usage. Please try again.';
+
+/**
+ * Token of the latest usage check of the delete dialog (#3): every check takes a new one and closing the
+ * dialog invalidates it. An answer is applied only while its token is the latest and the dialog is open,
+ * so an older answer never changes the block, usage or loading state the dialog shows.
+ */
+let deleteUsageRequest = 0;
+
+/**
+ * "Delete Everywhere": opens the dialog at once while the usage of the block's item is checked. The dialog
+ * is modal, so the list cannot start another check meanwhile; one that still starts replaces this one.
+ */
+async function handleShowDeleteDialog(item: JunctionRecord, index: number) {
+  // The item the block shows is not the one it points to once saved (R13): only unassign is possible
+  if (!hasClearTarget(item)) {
+    logDebug('Delete dialog not opened: the item of the block is unclear', { index });
+    return;
+  }
+  logDebug('Opening delete dialog', { item, index });
+
+  const request = ++deleteUsageRequest;
+  // The scope keeps the item the block points to now (R27)
   itemToDelete.value = { item, index };
-  
-  // Load usage info first
-  deleteUsageLoading.value = true;
-  deleteUsageError.value = null;
+  deleteScope = captureScope(item);
   deleteUsageInfo.value = null;
-  
+  deleteUsageError.value = null;
+  deleteRecheck.value = null;
+  deleteUsageLoading.value = true;
+  deleteDialog.value = true;
+
+  const answer = await checkUsageOf(item);
+  if (request !== deleteUsageRequest || !deleteDialog.value) {
+    logDebug('Usage answer ignored: the delete dialog was closed or opened for another block', { index });
+    return;
+  }
+  showUsageAnswer(answer);
+  logDebug('Item usage check complete', { usageInfo: answer.usageInfo });
+}
+
+/** The answer of a usage check of the delete dialog: the usage, or the message of a failed check */
+interface UsageAnswer {
+  usageInfo: ItemUsageInfo | null;
+  error: string | null;
+}
+
+/** @param options.titles - Load the titles of the places (default true; see usageUnchangedSince) */
+async function checkUsageOf(item: JunctionRecord, options: { titles?: boolean } = {}): Promise<UsageAnswer> {
   try {
-    const usageInfo = await checkItemUsage(item);
-    deleteUsageInfo.value = usageInfo;
-    logDebug('Item usage check complete', { usageInfo });
-    
-    // Now show the dialog with the usage info already loaded
-    deleteDialog.value = true;
+    return { usageInfo: await checkItemUsage(item, options), error: null };
   } catch (error) {
-    deleteUsageError.value = 'Failed to check item usage. Please try again.';
     logDebug('Error checking item usage', { error });
-    
-    // Still show dialog even on error
-    deleteDialog.value = true;
-  } finally {
-    deleteUsageLoading.value = false;
+    return { usageInfo: null, error: USAGE_CHECK_FAILED_MESSAGE };
   }
 }
 
-// Handle delete confirmation
-async function handleDeleteConfirm(options: { deleteContent: boolean; selectedLocations: string[] }) {
-  if (!itemToDelete.value) return;
-  
+function showUsageAnswer(answer: UsageAnswer): void {
+  deleteUsageInfo.value = answer.usageInfo;
+  deleteUsageError.value = answer.error;
+  deleteUsageLoading.value = false;
+}
+
+/** Closes the delete dialog: its state is cleared and a usage answer still on its way is ignored (#3) */
+function closeDeleteDialog() {
+  deleteUsageRequest++;
+  deleteScope = undefined;
   deleteDialog.value = false;
-  
-  await deleteItemWithConfirmation(
-    itemToDelete.value.item,
-    itemToDelete.value.index,
-    options
-  );
-  
-  // Reset state
   itemToDelete.value = null;
   deleteUsageInfo.value = null;
   deleteUsageError.value = null;
+  deleteRecheck.value = null;
+  deleteUsageLoading.value = false;
+}
+
+// Handle delete confirmation
+async function handleDeleteConfirm(options: { deleteContent: boolean; otherUsages: number }) {
+  const target = itemToDelete.value;
+  const scope = deleteScope;
+  // Fail closed: without the scope of the open dialog (closed or cancelled meanwhile) nothing is done
+  if (!target || !scope) return;
+  // "Delete permanently" needs the usage answer for the block the dialog shows now (#3); unassigning
+  // does not depend on it
+  const shownUsage = deleteUsageInfo.value;
+  if (options.deleteContent && (deleteUsageLoading.value || !shownUsage)) {
+    logDebug('Permanent delete refused: the usage of the item is not checked yet', { index: target.index });
+    return;
+  }
+
+  if (options.deleteContent && shownUsage && !(await usageUnchangedSince(target.item, shownUsage))) return;
+
+  // Closed before the action runs: a dialog opened while it runs keeps its own state
+  closeDeleteDialog();
+  await deleteItemWithConfirmation(target.item, target.index, { ...options, scope });
+}
+
+/**
+ * "Delete permanently" was confirmed for the usage shown: the usage is checked again right before the item
+ * is deleted (R42) - it may have been linked elsewhere since. Only the same answer lets the delete run.
+ * Another one (or a failed check) is shown instead, to be checked and confirmed again; the dialog starts
+ * over (choices and acknowledgements reset). While the check runs the dialog shows it loading, so a second
+ * confirm is refused. Cancelling meanwhile deletes nothing.
+ */
+async function usageUnchangedSince(item: JunctionRecord, shownUsage: ItemUsageInfo): Promise<boolean> {
+  const request = ++deleteUsageRequest;
+  deleteUsageLoading.value = true;
+  // Titles do not count for the comparison: they are loaded only for an answer that is shown instead
+  const answer = await checkUsageOf(item, { titles: false });
+  const stillOpen = () => request === deleteUsageRequest && deleteDialog.value;
+  if (!stillOpen()) {
+    logDebug('Permanent delete not run: the delete dialog was closed or opened for another block meanwhile');
+    return false;
+  }
+  if (answer.usageInfo && isSameUsage(shownUsage, answer.usageInfo)) return true;
+
+  if (answer.usageInfo) {
+    answer.usageInfo = await loadUsageTitles(answer.usageInfo);
+    if (!stillOpen()) return false;
+  }
+
+  // A failed check is answered as unverified usage (checkItemUsage does not reject): it is told apart from a
+  // usage that changed, and deleting then needs the own-risk acknowledgement (Fix round 1 #3)
+  const recheck: UsageRecheck = answer.usageInfo && !answer.usageInfo.hasUncheckedUsage ? 'changed' : 'unverified';
+  logDebug('Permanent delete not run: the usage of the item is not the one shown', { recheck, usageInfo: answer.usageInfo });
+  deleteRecheck.value = recheck;
+  showUsageAnswer(answer);
+  return false;
 }
 
 // Handle delete cancel
 function handleDeleteCancel() {
-  deleteDialog.value = false;
-  itemToDelete.value = null;
-  deleteUsageInfo.value = null;
-  deleteUsageError.value = null;
+  closeDeleteDialog();
 }
 
-// Store debounced function for cleanup
-const debouncedLoadUsageData = debounce(async (newItems, oldItems) => {
-  // Only reload if there are actual items and the count changed
-  if (newItems && oldItems && newItems.length !== oldItems.length && isMounted.value) {
-    await loadBlockUsageData();
-  }
-}, 1000);
+/** The dialog closes itself (Cancel, Escape, a click outside it): handled like cancel */
+function handleDeleteDialogToggle(open: boolean) {
+  if (!open) closeDeleteDialog();
+}
 
-// Watch for changes in items to reload usage data
-const stopWatcher = watch(items, debouncedLoadUsageData);
+/** Coalesces bursts of block changes into one usage reload. */
+const USAGE_RELOAD_DEBOUNCE_MS = 1000;
+
+// Store debounced function for cleanup
+const debouncedLoadUsageData = debounce(() => {
+  if (isMounted.value) {
+    void loadBlockUsageData();
+  }
+}, USAGE_RELOAD_DEBOUNCE_MS);
+
+// Reload usage only when the set of linked items changes (not on reorder, edits or
+// status changes). loadBlockUsageData() skips sets it already loaded, e.g. the one
+// loaded by onMounted below.
+const stopWatcher = watch(usageKeySignature, () => debouncedLoadUsageData());
 
 // Initialize on mount
 onMounted(async () => {
@@ -352,6 +515,11 @@ onMounted(async () => {
 // Cleanup on unmount
 onUnmounted(() => {
   isMounted.value = false;
+
+  // Every pending dialog answer is void: no usage check of a dialog that is gone - in particular the check
+  // made when "Delete permanently" was confirmed - may still lead to a DELETE (G3 fix 2 #8)
+  closeDeleteDialog();
+  closeSelector();
   
   // Cancel any pending debounced calls
   debouncedLoadUsageData.cancel?.();
@@ -363,25 +531,42 @@ onUnmounted(() => {
 
 <style lang="scss" scoped>
 /*
- * Build-critical: this block MUST contain at least one literal CSS rule.
+ * Every rule of this extension is scoped to the SFC that renders the markup (Vue adds a
+ * data-v attribute), including slot content that core components teleport into
+ * #menu-outlet / #dialog-outlet. The extension ships no global CSS;
+ * config/scripts/css-guard.mjs fails the build on any unanchored selector.
  *
- * rollup-plugin-styler (used by the Directus extensions SDK build) decides whether a
- * style block still needs processing by trying to parse its content as JavaScript. A
- * block consisting solely of `@use` / `@import` parses cleanly as JS, so the plugin
- * treats it as already-processed and drops the whole stylesheet without failing the
- * build. Keeping a real rule here forces a parse error and the SCSS gets compiled.
- * See https://github.com/smartlabsAT/directus-expandable-blocks/issues/85
- *
- * Note: only C-style comments are allowed here - Vue's scoped-style transform parses
- * this block as plain CSS, where `//` is a syntax error. Rules from the @use'd file are
- * emitted globally (no data-v attribute), which is intentional: they style elements
- * rendered by child components.
+ * Only C-style comments are allowed in SFC style blocks: Vue's scoped-style transform
+ * runs on the raw SCSS source (before Sass), where `//` is a syntax error. A block must
+ * also contain at least one literal rule, otherwise rollup-plugin-styler drops it (#85).
  */
-@use './interface.scss';
+@use './styles/tokens' as *;
 
-/* Root container of this interface (also declared in interface.scss). */
+/* Root container of this interface */
 .expandable-blocks {
   display: flex;
   flex-direction: column;
+  gap: $spacing-sm;
+}
+
+/* Deleted items notice */
+.deleted-items-notice {
+  margin-bottom: $spacing-md;
+}
+
+.deleted-items-notice .deleted-items-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-md;
+}
+
+/* :deep() keeps matching the spans/buttons rendered inside the core v-button */
+.deleted-items-notice .deleted-items-content :deep(span) {
+  flex: 1;
+}
+
+.deleted-items-notice .deleted-items-content :deep(button) {
+  flex-shrink: 0;
 }
 </style>

@@ -2,6 +2,7 @@
   <v-menu
     placement="bottom-end"
     show-arrow
+    full-height
   >
     <template #activator="{ toggle }">
       <v-button
@@ -9,15 +10,16 @@
         x-small
         icon
         secondary
+        :disabled="disabled"
         @click.stop="toggle"
       >
         <v-icon name="more_vert" />
       </v-button>
     </template>
 
-    <v-list>
+    <v-list class="eb-block-actions-menu">
       <v-list-item
-        v-if="allowDuplicate && !isDeleted"
+        v-if="allowDuplicate && !isDeleted && !restricted"
         clickable
         @click="$emit('duplicate')"
       >
@@ -30,8 +32,9 @@
         </v-list-item-content>
       </v-list-item>
 
+      <!-- A block the user cannot see can still carry a staged change to discard (G1-3 #8) -->
       <v-list-item
-        v-if="!isDeleted"
+        v-if="!isDeleted && (!restricted || isDirty)"
         clickable
         :disabled="!isDirty"
         @click="$emit('discard-changes')"
@@ -58,10 +61,10 @@
         </v-list-item-content>
       </v-list-item>
 
-      <v-divider v-if="allowDelete && !isDeleted && !isNew" />
+      <v-divider v-if="allowDelete && !isDeleted && !isNew && !restricted" />
 
       <v-list-item
-        v-if="allowDelete && !isDeleted && !isNew"
+        v-if="allowDelete && !isDeleted && !isNew && !restricted"
         clickable
         class="danger"
         @click="$emit('delete')"
@@ -85,6 +88,10 @@ interface Props {
   isDirty: boolean;
   isDeleted?: boolean;
   isNew?: boolean;
+  /** The user cannot see the block's item: only unassigning it - and discarding a staged change - is offered */
+  restricted?: boolean;
+  /** The list is disabled (read-only field or reloading) */
+  disabled?: boolean;
 }
 
 defineProps<Props>();
@@ -98,6 +105,21 @@ defineEmits<{
 </script>
 
 <style scoped lang="scss">
+/*
+ * Menu item states (moved from the former global interface.scss). A clickable
+ * v-list-item renders as <button>, so `disabled` is a real attribute there.
+ */
+.eb-block-actions-menu .v-list-item[disabled] {
+  pointer-events: none;
+  background-color: var(--theme--background-subdued);
+}
+
+.eb-block-actions-menu .v-list-item.danger {
+  --v-list-item-color: var(--danger);
+  --v-list-item-color-hover: var(--danger);
+  --v-list-item-background-color-hover: var(--danger-10);
+}
+
 .action-description {
   font-size: 12px;
   color: var(--theme--foreground-subdued);

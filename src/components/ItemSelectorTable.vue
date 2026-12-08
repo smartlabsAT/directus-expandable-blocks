@@ -93,12 +93,12 @@
         <div class="table-cell actions-cell header-actions-cell"
              :class="{ 
                'is-sortable': props.showIds,
-               'is-sorted': props.sortField === 'id' 
+               'is-sorted': props.sortField === props.primaryKeyField 
              }"
-             @click="props.showIds && handleHeaderClick('id')">
+             @click="props.showIds && handleHeaderClick(props.primaryKeyField)">
           <span class="actions-header-content">
             <v-icon 
-                v-if="props.showIds && props.sortField === 'id'"
+                v-if="props.showIds && props.sortField === props.primaryKeyField"
                 :name="props.sortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward'" 
                 small
                 class="sort-icon"
@@ -115,7 +115,7 @@
     <div class="table-body">
       <div 
           v-for="item in items" 
-          :key="item.id || item"
+          :key="getItemKey(item)"
           class="table-row item-row"
           :class="{ 
             'is-selected': isSelected(item),
@@ -182,16 +182,16 @@
           <div class="action-buttons">
             <!-- Relations/Usage Indicator -->
             <UsagePopover
-              v-if="itemRelations && itemRelations[item.id]"
-              :item-relations="itemRelations[item.id]"
-              :item-id="item.id"
+              v-if="relationsOf(item)"
+              :item-relations="relationsOf(item)!"
+              :item-id="getItemKey(item)"
               @item-click="handleUsageItemClick"
             />
             
             <!-- ID Badge -->
-            <v-chip v-if="showIds && item.id" x-small label class="item-id-badge">
+            <v-chip v-if="showIds && getItemKey(item) != null" x-small label class="item-id-badge">
               <v-icon name="fingerprint" x-small />
-              {{ item.id }}
+              {{ getItemKey(item) }}
             </v-chip>
             
             <!-- Edit Button -->
@@ -233,6 +233,7 @@ import ColumnWidthPopover from './ColumnWidthPopover.vue';
 import { extractItemTitle, detectTitleField } from '../utils/helpers';
 import { createScopedLogger } from '../utils/logger-wrapper';
 import { calculateColumnWidth, getFieldTypeFromInfo } from '../utils/column-width-helpers';
+import { ownValue } from '../utils/keyed-records';
 
 // Create scoped logger
 const logger = createScopedLogger('ItemSelectorTable');
@@ -273,6 +274,8 @@ interface Props {
   userPresets?: any;
   sortField?: string | null;
   sortDirection?: 'asc' | 'desc';
+  /** Primary key field of the listed collection (rows are keyed and selected by it). */
+  primaryKeyField?: string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -280,7 +283,8 @@ const props = withDefaults(defineProps<Props>(), {
   hideEmptyFields: false,
   showLastUpdate: false,
   sortField: null,
-  sortDirection: 'asc'
+  sortDirection: 'asc',
+  primaryKeyField: 'id'
 });
 
 const emit = defineEmits<{
@@ -442,9 +446,13 @@ const gridTemplateColumns = computed(() => {
 });
 
 // Methods
+/** Primary key value of a row (rows that are bare keys are their own key). */
+function getItemKey(item: any): any {
+  return item?.[props.primaryKeyField] ?? item;
+}
+
 function isSelected(item: any): boolean {
-  const itemId = item.id || item;
-  return props.selectedItems.includes(itemId);
+  return props.selectedItems.includes(getItemKey(item));
 }
 
 function toggleSelection(item: any) {
@@ -455,8 +463,14 @@ function toggleAll(value: boolean) {
   emit('toggle-all', value);
 }
 
+/** Usage of a row: only an entry of its own counts, never an inherited property such as "constructor" (G4 #6) */
+function relationsOf(item: any): any[] | undefined {
+  const relations = ownValue(props.itemRelations, getItemKey(item));
+  return Array.isArray(relations) ? relations : undefined;
+}
+
 function hasRelations(item: any): boolean {
-  return !!(props.itemRelations && props.itemRelations[item.id]);
+  return relationsOf(item) !== undefined;
 }
 
 function getFieldLabel(field: string): string {
@@ -465,14 +479,8 @@ function getFieldLabel(field: string): string {
 }
 
 function getFieldInfo(field: string) {
-  // First check in available fields
-  const fieldFromAvailable = props.availableFields?.find(f => f.field === field);
-  
-  if (fieldFromAvailable) {
-    return fieldFromAvailable;
-  }
-
-  return null;
+  // Undefined (not null) when unknown, so the result fits optional `fieldInfo` props
+  return props.availableFields?.find(f => f.field === field);
 }
 
 function isFieldSortable(field: string): boolean {
@@ -672,24 +680,32 @@ function onBodyScroll() {
 }
 
 // Expose reset function for parent component
-({
-  resetAllColumnWidths
+defineExpose({
+  resetAllColumnWidths,
 });
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
 .item-selector-table-wrapper {
+  flex: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
   margin-top: 8px;
   position: relative;
+  background: var(--theme--background);
 }
 
-/* Fixed Header Container */
+/*
+ * Fixed Header Container. Sticks right below the drawer's sticky search info bar:
+ * both custom properties are provided by ItemSelectorDrawer (.drawer-collection-body)
+ * and default to 0 when the table is rendered elsewhere.
+ */
 .table-header-container {
   position: sticky;
-  top: 125px;
+  top: calc(var(--eb-drawer-sticky-top, 0px) + var(--eb-search-info-bar-block-size, 0px));
   z-index: 20;
   background: var(--theme--background);
   overflow-x: hidden; /* Will be synced with body scroll */
@@ -709,13 +725,19 @@ function onBodyScroll() {
   display: grid;
   grid-template-columns: v-bind(gridTemplateColumns);
   min-width: fit-content;
+  background: var(--theme--background);
+  border-bottom: 2px solid var(--theme--border-color);
+  box-shadow: 0 2px 4px -2px rgba(0, 0, 0, 0.1);
 }
 
 /* Table Body - Grid container for body */
 .table-body {
+  flex: 1;
   display: grid;
   grid-template-columns: v-bind(gridTemplateColumns);
   min-width: fit-content;
+  overflow: auto;
+  background: var(--theme--background);
 }
 
 .header-row {
@@ -803,11 +825,11 @@ function onBodyScroll() {
 
 /* Selected state */
 .item-row.is-selected > .table-cell {
-  background-color: var(--primary-10);
+  background-color: var(--theme--primary-background);
 }
 
 .item-row.is-selected:hover > .table-cell {
-  background-color: var(--primary-25);
+  background-color: $primary-tint-25;
 }
 
 /* Table Cells - Now direct grid items */
@@ -976,7 +998,7 @@ function onBodyScroll() {
 }
 
 .field-translation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   opacity: 0.7;
   flex-shrink: 0;
   display: inline-flex;
@@ -1029,7 +1051,7 @@ function onBodyScroll() {
 
 /* Sort Icon */
 .sort-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   position: relative;
   flex-shrink: 0;
   margin-right: 4px;
@@ -1124,9 +1146,10 @@ function onBodyScroll() {
   height: 8px;
   border-radius: 50%;
   background: var(--theme--foreground-subdued);
+  flex-shrink: 0;
   
   &.status-published {
-    background: var(--primary);
+    background: var(--theme--primary);
   }
   
   &.status-draft {
@@ -1179,7 +1202,7 @@ function onBodyScroll() {
 
 /* Column resizing feedback */
 .field-cell.is-resizing {
-  background-color: var(--primary-10) !important;
+  background-color: var(--theme--primary-background) !important;
   position: relative;
 }
 
@@ -1198,7 +1221,7 @@ function onBodyScroll() {
 
 /* Header cell resizing state */
 .header-row > .field-cell.is-resizing {
-  background-color: var(--primary-25) !important;
+  background-color: $primary-tint-25 !important;
 }
 
 /* Scrollbar styling for body container */

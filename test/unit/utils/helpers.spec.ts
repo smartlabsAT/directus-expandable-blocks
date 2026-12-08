@@ -3,8 +3,10 @@ import {
   buildM2AFieldsString,
   extractItemTitle,
   getActualItemId,
+  getLinkedItemRef,
   isNewItem,
   parseAllowedCollections,
+  remainingBlockCapacity,
   deepClone
 } from '@/utils/helpers';
 
@@ -68,9 +70,21 @@ describe('helpers', () => {
       expect(extractItemTitle(item)).toBe('Test Heading');
     });
 
+    it('returns "#0" for an item whose key is 0 and that has no title field', () => {
+      expect(extractItemTitle({ id: 0, content: 'x' } as never)).toBe('#0');
+    });
+
     it('returns "#1" when no title fields exist', () => {
       const item = { id: 1, content: 'Some content' };
       expect(extractItemTitle(item)).toBe('#1');
+    });
+
+    it('shows the item number of a staged link or a persisted row, nothing for a new block', () => {
+      const noTitle = (id: number | string) => ({ id, content: 'x' });
+      expect(extractItemTitle({ id: 'existing_staged_0', collection: 'content_text', item: noTitle(123) })).toBe('#123');
+      expect(extractItemTitle({ id: 'new_x', collection: 'content_text', item: noTitle(123) })).toBe('#123');
+      expect(extractItemTitle({ id: 'new_1', collection: 'content_text', item: { content: 'x' } as any })).toBe('');
+      expect(extractItemTitle({ id: 'new_1', collection: 'content_text', item: noTitle('new_item_1') })).toBe('');
     });
 
     it('extracts title from junction record with nested item', () => {
@@ -120,6 +134,11 @@ describe('helpers', () => {
         item: { id: 42, title: 'Test' }
       };
       expect(getActualItemId(junction)).toBe(42);
+    });
+
+    it('reads the given primary key field, not a business field named id (G4 fix 2 #11)', () => {
+      expect(getActualItemId({ id: 1, collection: 'hero_blocks', item: { slug: 'hero', id: 17 } }, 'slug')).toBe('hero');
+      expect(getActualItemId({ id: 1, collection: 'hero_blocks', item: { slug: 'hero' } }, 'slug')).toBe('hero');
     });
 
     it('returns junction ID when item is not an object', () => {
@@ -336,4 +355,44 @@ describe('helpers', () => {
     });
   });
 
+
+  describe('getLinkedItemRef', () => {
+    it('returns collection and content item id of a saved block', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: { id: 42 } }))
+        .toEqual({ collection: 'content_text', id: 42 });
+    });
+
+    it('accepts an unexpanded item id', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: 42 }))
+        .toEqual({ collection: 'content_text', id: 42 });
+    });
+
+    it('never falls back to the junction id for deleted items', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: null as any })).toBeNull();
+    });
+
+    it('reads the key of collections whose primary key is not called id', () => {
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: { uuid: 'a1', id: 'other' } as any }, 'uuid'))
+        .toEqual({ collection: 'content_text', id: 'a1' });
+    });
+
+    it('ignores unsaved junction rows and rows without collection', () => {
+      expect(getLinkedItemRef({ id: 'new_1', collection: 'content_text', item: { id: 42 } })).toBeNull();
+      expect(getLinkedItemRef({ id: 10, collection: '', item: { id: 42 } })).toBeNull();
+      expect(getLinkedItemRef({ id: 10, collection: 'content_text', item: { title: 'no id' } as any })).toBeNull();
+    });
+  });
+
+});
+
+describe('remainingBlockCapacity (maxBlocks)', () => {
+  it('is unlimited without a positive maxBlocks', () => {
+    for (const maxBlocks of [null, undefined, 0, -1]) expect(remainingBlockCapacity(maxBlocks, 5)).toBe(Infinity);
+  });
+
+  it('counts the blocks still allowed, never below zero', () => {
+    expect(remainingBlockCapacity(3, 1)).toBe(2);
+    expect(remainingBlockCapacity(3, 3)).toBe(0);
+    expect(remainingBlockCapacity(3, 4)).toBe(0);
+  });
 });

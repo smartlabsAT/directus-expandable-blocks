@@ -36,7 +36,8 @@ export const useStores = vi.fn(() => ({
         }
       ];
     }),
-    getField: vi.fn()
+    getField: vi.fn(),
+    getPrimaryKeyFieldForCollection: vi.fn(() => ({ field: 'id' }))
   }),
   useUserStore: () => ({
     currentUser: {
@@ -54,17 +55,28 @@ export const useStores = vi.fn(() => ({
     isAdmin: true
   }),
   useRelationsStore: () => ({
+    // Same shape as Directus' relations store for an m2a alias field: the o2m relation
+    // (junction -> parent) followed by the a2o relation (junction -> block items)
     getRelationsForField: vi.fn((collection: string, field: string) => {
-      return [{
-        collection: `${collection}_${field}`,
-        field: field,
-        related_collection: null,
-        meta: {
-          one_allowed_collections: ['content_text', 'content_image'],
-          junction_field: 'item',
-          sort_field: 'sort'
+      const junction = `${collection}_${field}`;
+      return [
+        {
+          collection: junction,
+          field: `${collection}_id`,
+          related_collection: collection,
+          meta: { one_field: field, junction_field: 'item', sort_field: 'sort', one_deselect_action: 'nullify' }
+        },
+        {
+          collection: junction,
+          field: 'item',
+          related_collection: null,
+          meta: {
+            junction_field: `${collection}_id`,
+            one_collection_field: 'collection',
+            one_allowed_collections: ['content_text', 'content_image']
+          }
         }
-      }];
+      ];
     })
   }),
   usePermissionsStore: () => ({

@@ -1,346 +1,104 @@
-import { watch, nextTick } from 'vue';
+import { watch } from 'vue';
 import { logger } from '../utils/logger-wrapper';
-import { deepClone } from '../utils/helpers';
-import { isValidPrimaryKey, isItemObject } from '../utils/validation';
-import type { ExpandableBlocksContext } from '../types/composable-context';
-import type { JunctionRecord } from '../types';
+import { isFirstDraftSave } from '../utils/content-version';
+
+export interface BlockWatcherDeps {
+  props: { value: unknown; primaryKey: string | number };
+  state: {
+    isOwnValue: (value: unknown) => boolean;
+    rememberValue: (value: unknown) => void;
+  };
+  /** Reload the baseline from the API and apply the given field value on top */
+  reload: (value: unknown) => Promise<void>;
+  /**
+   * Key of the content version being edited, null on main - the one the action scope uses (see
+   * useBlockActions.captureScope). Optional: without it a version switch reloads only with a new value.
+   */
+  versionKey?: () => string | null;
+  /**
+   * Id of the content version record the form hands over (null: none). Optional: without it a version that
+   * Directus replaces under the same key reloads only with a new value.
+   */
+  versionId?: () => string | number | null;
+  /**
+   * Whether a switch of the content version can change how the current value is shown, so the list has to be
+   * loaded again (R54). Optional: without it every switch reloads (R43).
+   */
+  reloadsOnVersionSwitch?: () => boolean;
+}
 
 /**
- * Composable for managing all reactive watchers in the expandable blocks extension
- * 
- * Responsibilities:
- * - Watch for external value changes
- * - Detect save events
- * - Handle global form resets
- * - Watch for primary key changes
- * - Detect paste events
+ * The field value is the single source of staged changes (form edits, content versions, drafts,
+ * pasted raw values). Every external change - save, discard, version switch, paste, remount -
+ * reloads the baseline and re-applies the value. Echoes of this interface's own emits are ignored.
+ * Nothing is ever written to the API from here.
  */
-export function useBlockWatchers(
-  ctx: ExpandableBlocksContext,
-  _updateOriginalItemOrder: (order: (string | number)[]) => void,
-  _clearStateTracking: () => void,
-  loadFullItemData: (isAfterSave?: boolean) => Promise<void>,
-  processPasteData: (pastedData: any[]) => Promise<void>
-) {
-  // Destructure what we need from context
-  const { items, blockOriginalStates, blockDirtyStates, originalItemOrder, isInitialLoad, isInternalUpdate, isFullyInitialized } = ctx.state;
-  const { emit, props } = ctx.deps;
-  const { values, initialValues } = ctx.data;
-  
+export function useBlockWatchers({ props, state, reload, versionKey, versionId, reloadsOnVersionSwitch }: BlockWatcherDeps) {
+  let reloadScheduled = false;
+
   /**
-   * Watch for external value changes
-   * Handles:
-   * - Initial data load
-   * - Save event detection
-   * - Paste event detection
-   * - Item additions/removals
+   * One reload per update: Directus 11 mounts the interface of an opened item with the placeholder
+   * key "+" and hands over key and value together - each would otherwise start its own load
    */
-  function watchValueChanges() {
-    return watch(() => props.value, async (newVal, _oldVal) => {
-      // Skip if this is an internal update
-      if (isInternalUpdate.value) {
-        return;
-      }
-      
-      // Set originalItemOrder when it's empty and data arrives (initial load)
-      if (originalItemOrder.value.length === 0 && Array.isArray(newVal) && newVal.length > 0) {
-        logger.debug('Setting originalItemOrder from value watcher:', newVal);
-        originalItemOrder.value = newVal.map(item => 
-          isItemObject(item) ? item['id'] : item
-        );
-        if (isValidPrimaryKey(props.primaryKey)) {
-          await loadFullItemData();
-        }
-        isFullyInitialized.value = true;
-        return;
-      }
-      
-      // Check if ALL items are just IDs (indicates a save event)
-      if (Array.isArray(newVal) && newVal.length > 0 && originalItemOrder.value.length > 0) {
-        const allAreIds = newVal.every(item => typeof item !== 'object' || item === null);
-        
-        if (allAreIds) {
-          const newOrder = newVal.map(item => 
-            isItemObject(item) ? (item as any).id : item
-          );
-          
-          // If all blocks are IDs only, this is a save event
-          if (JSON.stringify(newOrder) !== JSON.stringify(originalItemOrder.value)) {
-            logger.debug('Save detected - all blocks are clean IDs, updating originalItemOrder:', {
-              previousOriginal: originalItemOrder.value,
-              newOrder: newOrder
-            });
-            originalItemOrder.value = newOrder;
-            
-            // Clear all dirty states after successful save
-            blockDirtyStates.value.clear();
-            logger.debug('Cleared all dirty states after save');
-            
-            // DO NOT update original states here - they will be updated in processLoadedRecords
-            // The items.value at this point still contain the edited data, not the saved data
-            
-            // Reload data in new order after save
-            if (isValidPrimaryKey(props.primaryKey)) {
-              await loadFullItemData(true);  // Pass true to indicate this is after a save
-            }
-            return;
-          } else if (JSON.stringify(newOrder) === JSON.stringify(originalItemOrder.value)) {
-            // Order hasn't changed but we got all IDs - this is still a save
-            logger.debug('Save detected - all blocks are clean IDs, order unchanged');
-            
-            // Clear all dirty states after successful save
-            blockDirtyStates.value.clear();
-            logger.debug('Cleared all dirty states after save');
-            
-            // DO NOT update original states here - they will be updated in processLoadedRecords
-            // The items.value at this point still contain the edited data, not the saved data
-            
-            // Reload data to get fresh state after save
-            if (isValidPrimaryKey(props.primaryKey)) {
-              await loadFullItemData(true);  // Pass true to indicate this is after a save
-            }
+  function scheduleReload(): void {
+    if (reloadScheduled) return;
+    reloadScheduled = true;
+    // After the current update (microtask), with the props as they are then
+    void Promise.resolve().then(() => {
+      reloadScheduled = false;
+      void reload(props.value);
+    });
+  }
+
+  function setupWatchers(): void {
+    watch(
+      () => props.value,
+      (value) => {
+        if (state.isOwnValue(value)) return;
+        state.rememberValue(value);
+        logger.debug('External field value change - reloading blocks');
+        scheduleReload();
+      },
+      { deep: true },
+    );
+
+    watch(
+      () => props.primaryKey,
+      (newKey, oldKey) => {
+        if (newKey === oldKey) return;
+        scheduleReload();
+      },
+    );
+
+    // Another content version (or main) is shown even when the primary key and the value stay the same -
+    // Directus hands over main's key list, cut at the query limit, for every version that does not touch
+    // the field. Such a key list is read through the version, so the switch loads the list again (R43). The
+    // same holds when Directus replaces a saved version under the same key, or the record arrives after the
+    // route named the version - only the record tells whether the key list is main's (Fix round 1 #1). Every
+    // other value is shown the same in every version, and a switch then changes nothing (R54): above all,
+    // Directus 12 moves an edited item from main to its unsaved draft on the first edit - a reload would lock
+    // the list under the cursor and lose the keystrokes after it. A new value still reloads as usual. The
+    // same version handed over again (same key and id) changes nothing, and neither does the first save of a
+    // draft: Directus 12 hands over the saved record in place of the unsaved one ("+") of the same key.
+    if (versionKey || versionId) {
+      watch(
+        () => [versionKey?.() ?? null, versionId?.() ?? null] as const,
+        ([key, id], [oldKey, oldId]) => {
+          if (key === oldKey && id === oldId) return;
+          if (key === oldKey && isFirstDraftSave(oldId, id)) {
+            logger.debug('The draft was saved - the blocks stay as they are', { key, id });
             return;
           }
-        }
-      }
-      
-      if (isInitialLoad.value) {
-        return;
-      }
-      
-      // PASTE DETECTION: Check if this is a paste event
-      // Paste can contain: 1) Just IDs, 2) Objects with ID, 3) Objects without ID (new blocks)
-      if (Array.isArray(newVal) && newVal.length > 0) {
-        // Analyze the data structure
-        let hasJustIds = false;
-        let hasObjectsWithId = false;
-        let hasObjectsWithoutId = false;
-        newVal.forEach(item => {
-          if (typeof item === 'number' || typeof item === 'string') {
-            hasJustIds = true;
-          } else if (isItemObject(item)) {
-            if ('collection' in item && 'item' in item) {
-              if (item['id']) {
-                hasObjectsWithId = true;
-              } else {
-                hasObjectsWithoutId = true;
-              }
-            }
+          if (reloadsOnVersionSwitch && !reloadsOnVersionSwitch()) {
+            logger.debug('Content version switched - the value is shown the same, the blocks stay as they are', { from: [oldKey, oldId], to: [key, id] });
+            return;
           }
-        });
-
-        const hasMixedData = (hasJustIds && (hasObjectsWithId || hasObjectsWithoutId)) ||
-                       (hasObjectsWithId && hasObjectsWithoutId);
-        
-        // Detect paste: Mixed data OR objects without ID OR significant structure change
-        const isPasteEvent = hasMixedData || hasObjectsWithoutId || 
-          (hasObjectsWithId && newVal.some(item => 
-            typeof item === 'object' && 
-            item !== null && 
-            'item' in item && 
-            typeof item.item === 'object'
-          ));
-        
-        if (isPasteEvent) {
-          logger.log('📋 PASTE EVENT DETECTED:', {
-            hasJustIds,
-            hasObjectsWithId,
-            hasObjectsWithoutId,
-            hasMixedData,
-            totalItems: newVal.length,
-            currentItemsCount: items.value.length
-          });
-          
-          // Process paste data - completely replace current data
-          await processPasteData(newVal);
-          return;
-        }
-      }
-      
-      // Not a paste event - check if actual items changed (add/remove)
-      const oldIds = items.value.map(item => item.id).sort();
-      const newIds = (newVal || []).map((item: any) => {
-        return typeof item === 'object' ? item.id : item;
-      }).filter((id: any) => id != null).sort();
-      
-      if (JSON.stringify(oldIds) !== JSON.stringify(newIds)) {
-        loadFullItemData();
-      }
-    }, { deep: true });
+          logger.debug('Content version switched - reloading blocks', { from: [oldKey, oldId], to: [key, id] });
+          scheduleReload();
+        },
+      );
+    }
   }
 
-  /**
-   * Watch for global form resets (when user clicks "Discard Changes")
-   * This happens when Directus resets values to initialValues
-   */
-  function watchGlobalReset() {
-    return watch(() => values.value?.[props.field], (newVal, oldVal) => {
-      // Skip if not initialized or if it's our own update
-      if (!isFullyInitialized.value || isInternalUpdate.value) {
-        return;
-      }
-      
-      // Skip if no change
-      if (JSON.stringify(newVal) === JSON.stringify(oldVal)) {
-        return;
-      }
-      
-      // Check if this is a reset to initialValues
-      const initialVal = initialValues.value?.[props.field];
-      if (!initialVal) {
-        return;
-      }
-      
-      // For comparison, we need to check if it matches initialValues (the saved state)
-      const isResetToInitial = JSON.stringify(newVal) === JSON.stringify(initialVal);
-      
-      if (isResetToInitial) {
-        // Check if primary key is '+' which indicates this might be a save operation
-        const isSaveOperation = props.primaryKey === '+';
-        
-        if (isSaveOperation) {
-          // Don't reset states during save operation
-          return;
-        }
-        
-        logger.debug('Global discard detected - resetting blocks');
-        
-        // WICHTIG: Reset originalItemOrder to the initial/saved order
-        if (Array.isArray(initialVal)) {
-          originalItemOrder.value = initialVal.map(item => 
-            isItemObject(item) ? item['id'] : item
-          );
-          
-          logger.debug('Reset originalItemOrder to:', originalItemOrder.value);
-        }
-        
-        // Reset all blocks to their original state
-        items.value = items.value.map(item => {
-          const blockId = item.id?.toString();
-          if (!blockId) return item;
-          
-          const originalData = blockOriginalStates.value.get(blockId);
-          if (!originalData) {
-            logger.warn('No original data for block:', blockId);
-            return item;
-          }
-          
-          return {
-            ...item,
-            item: deepClone(originalData)
-          };
-        });
-        
-        // Reorder items according to the reset order
-        if (originalItemOrder.value.length > 0) {
-          const itemMap = new Map(items.value.map(item => [item.id, item]));
-          const reorderedItems = originalItemOrder.value
-            .map(id => itemMap.get(id))
-            .filter(item => item !== undefined) as JunctionRecord[];
-          
-          if (reorderedItems.length > 0) {
-            items.value = reorderedItems;
-          }
-        }
-        
-        // Clear all dirty states on global discard
-        blockDirtyStates.value.clear();
-        logger.debug('Cleared all dirty states on global discard');
-        
-        // Keep expanded items open for better UX
-        // expandedItems stays the same
-        
-        // Emit the reset state
-        isInternalUpdate.value = true;
-        emit('input', newVal);
-        nextTick(() => {
-          isInternalUpdate.value = false;
-        });
-      }
-      // If it's not a reset, it could be individual field updates which we ignore here
-    }, { deep: true });
-  }
-
-  /**
-   * Watch for save events by monitoring initialValues changes
-   * When Directus saves, it updates initialValues to match the saved state
-   */
-  function watchSaveEvents() {
-    return watch(() => initialValues.value?.[props.field], async (newVal, oldVal) => {
-      
-      // Skip if not fully initialized to prevent initial trigger
-      if (!isFullyInitialized.value) {
-        return;
-      }
-      
-      // Skip initial value setting
-      if (!oldVal && newVal) {
-        return;
-      }
-      
-      if (!newVal || !items.value.length) return;
-      
-      // This is likely a save event
-      logger.debug('Save detected - reloading data to reset dirty state');
-      
-      
-      // Set internal update flag to prevent double emit
-      isInternalUpdate.value = true;
-      
-      // Update originalItemOrder with current order after save
-      originalItemOrder.value = items.value.map(item => item.id);
-      
-      logger.debug('Updated originalItemOrder after save:', originalItemOrder.value);
-      // WICHTIG: Warte bis loadFullItemData fertig ist!
-      await loadFullItemData(true);  // Pass true to indicate this is after a save
-      
-      // Nach dem Laden sind alle blockOriginalStates aktualisiert
-      // und processLoadedRecords hat bereits korrekt emittiert
-      logger.debug('✅ Data reload complete after save');
-      
-      // Reset internal update flag after a tick
-      await nextTick();
-      isInternalUpdate.value = false;
-      
-    }, { deep: true });
-  }
-
-  /**
-   * Watch for primaryKey changes - Extension loads before primaryKey is available
-   */
-  function watchPrimaryKey() {
-    return watch(() => props.primaryKey, async (newKey, oldKey) => {
-      logger.debug('Primary key changed:', { oldKey, newKey });
-
-      // Check if this is a save event (primary key changes from '+' back to a valid ID)
-      const isAfterSave = oldKey === '+' && newKey && newKey !== '+' && newKey !== 'new';
-
-      if (newKey && newKey !== '+' && newKey !== 'new' && newKey !== oldKey) {
-        logger.debug('Valid primary key received, loading data...');
-        await loadFullItemData(isAfterSave ? true : false);  // Pass isAfterSave flag as boolean
-      }
-    }, { immediate: false });
-  }
-
-  /**
-   * Setup all watchers
-   * Call this in the initialize function
-   */
-  function setupWatchers() {
-    watchValueChanges();
-    watchGlobalReset();
-    watchSaveEvents();
-    watchPrimaryKey();
-    
-    logger.debug('All watchers setup complete');
-  }
-
-  return {
-    setupWatchers,
-    // Individual watchers if needed
-    watchValueChanges,
-    watchGlobalReset,
-    watchSaveEvents,
-    watchPrimaryKey
-  };
+  return { setupWatchers };
 }

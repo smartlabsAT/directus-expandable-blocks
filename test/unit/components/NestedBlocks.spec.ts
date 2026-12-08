@@ -295,6 +295,38 @@ describe('NestedBlocks.vue', () => {
       expect(nestedHeaders.length).toBe(2); // Main header + nested header
     });
 
+    it('renders nested M2A change sets of a staged copy recursively (R38)', async () => {
+      const blocks = [
+        {
+          id: 1,
+          collection: 'content_text',
+          item: {
+            title: 'Parent Block',
+            nested_blocks: { create: [{ collection: 'content_image', item: { alt: 'Nested Image' } }], update: [], delete: [] }
+          }
+        }
+      ];
+      // Review fix 1: only items that will be created hold their full nested lists in change sets
+      const wrapper = createWrapper({ blocks, newItems: true });
+
+      await wrapper.find('button').trigger('click');
+
+      expect(wrapper.findAll('.nested-header')).toHaveLength(2);
+      // The change set is shown as nested blocks, not as a JSON field value
+      expect(wrapper.find('.nested-block-content').text()).not.toContain('"create"');
+    });
+
+    it('never shows the change set of an existing nested item as its whole nested list (review fix 1)', async () => {
+      const blocks = [
+        { id: 1, collection: 'content_text', item: { id: 11, title: 'Existing', nested_blocks: { create: [{ collection: 'content_image', item: { alt: 'C' } }], update: [], delete: [] } } }
+      ];
+      const wrapper = createWrapper({ blocks });
+
+      await wrapper.find('button').trigger('click');
+
+      expect(wrapper.findAll('.nested-header')).toHaveLength(1);
+    });
+
     it('formats nested field names', async () => {
       const blocks = [
         { 

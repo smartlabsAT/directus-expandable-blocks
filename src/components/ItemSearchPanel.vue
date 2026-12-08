@@ -58,7 +58,7 @@
         
         <div class="search-help-content">
           <!-- Available Fields Section -->
-          <div class="search-help-section" v-if="nonTranslatableFields.length > 0 || translationInfo?.translationFields?.length > 0">
+          <div class="search-help-section" v-if="nonTranslatableFields.length > 0 || (translationInfo?.translationFields?.length ?? 0) > 0">
             <h4>Available Fields</h4>
             <div class="field-chips">
               <!-- Non-translatable fields -->
@@ -121,7 +121,7 @@
               <button
                   type="button"
                   class="logical-operator-button and-button"
-                  :class="{ active: searchTagInputRef?.defaultLogicalOp?.value === 'AND' }"
+                  :class="{ active: searchTagInputRef?.defaultLogicalOp === 'AND' }"
                   @click="addLogicalOperator('AND')"
               >
                 AND
@@ -129,7 +129,7 @@
               <button
                   type="button"
                   class="logical-operator-button or-button"
-                  :class="{ active: searchTagInputRef?.defaultLogicalOp?.value === 'OR' }"
+                  :class="{ active: searchTagInputRef?.defaultLogicalOp === 'OR' }"
                   @click="addLogicalOperator('OR')"
               >
                 OR
@@ -160,7 +160,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, type ComponentPublicInstance } from 'vue';
+import { ref, computed } from 'vue';
 import SearchTagInput from './SearchTagInput.vue';
 import SimpleSearchInput from './SimpleSearchInput.vue';
 
@@ -180,7 +180,7 @@ interface Props {
   availableFields?: FieldInfo[];
   translationInfo?: {
     hasTranslations: boolean;
-    translationFields: Array<{ field: string; name?: string; }>;
+    translationFields: Array<{ field: string; name?: string; type?: string; }>;
     translationLanguages?: string[];
   };
   totalItems?: number | null;
@@ -208,9 +208,9 @@ const nonTranslatableFields = computed(() => {
   return props.availableFields.filter(field => !translatableFieldNames.includes(field.field));
 });
 
-// Refs
-const searchTagInputRef = ref<ComponentPublicInstance>();
-const simpleSearchInputRef = ref<ComponentPublicInstance>();
+// Refs (typed with the exposed API of the child components; exposed refs are unwrapped)
+const searchTagInputRef = ref<InstanceType<typeof SearchTagInput>>();
+const simpleSearchInputRef = ref<InstanceType<typeof SimpleSearchInput>>();
 
 // Toggle state for tag search
 const useTagSearch = ref(false);
@@ -242,33 +242,39 @@ function handleSearchUpdate(value: string) {
 
 function addFieldToSearch(field: string) {
   if (useTagSearch.value) {
-    const searchInput = searchTagInputRef.value as { addFieldToSearch?: (field: string) => void };
-    searchInput?.addFieldToSearch?.(field);
+    searchTagInputRef.value?.addFieldToSearch(field);
   } else {
-    (simpleSearchInputRef.value as any)?.addFieldToSearch(field);
+    simpleSearchInputRef.value?.addFieldToSearch(field);
   }
 }
 
 function addOperatorToSearch(operator: string) {
   if (useTagSearch.value) {
-    (searchTagInputRef.value as any)?.addOperatorToSearch(operator);
+    searchTagInputRef.value?.addOperatorToSearch(operator);
   } else {
-    (simpleSearchInputRef.value as any)?.addOperatorToSearch(operator);
+    simpleSearchInputRef.value?.addOperatorToSearch(operator);
   }
 }
 
 function addLogicalOperator(op: 'AND' | 'OR') {
   if (useTagSearch.value) {
-    (searchTagInputRef.value as any)?.addLogicalOperator(op);
+    searchTagInputRef.value?.addLogicalOperator(op);
   } else {
-    (simpleSearchInputRef.value as any)?.addLogicalOperator(op);
+    simpleSearchInputRef.value?.addLogicalOperator(op);
   }
 }
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
+/*
+ * Values of the former global `.drawer-collection-body ...` rules are merged into the
+ * rules below (they won the cascade before the move, see the CSS spec mapping table).
+ */
 .search-container {
-  padding: 16px;
+  padding: 16px 0;
+  background-color: var(--theme--background);
   border-bottom: 1px solid var(--theme--border-color-subdued);
 }
 
@@ -363,44 +369,60 @@ function addLogicalOperator(op: 'AND' | 'OR') {
   gap: 8px;
 }
 
+.search-help-section:not(:last-child) {
+  margin-bottom: $spacing-lg;
+}
+
 .search-help-section h4 {
-  margin: 0;
-  font-size: 14px;
+  margin: 0 0 12px 0;
+  font-size: 13px;
   font-weight: 600;
   color: var(--theme--foreground-subdued);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
 }
 
 /* Field Chips */
 .field-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
 }
 
 .field-chip {
+  background: var(--theme--background);
+  border: 1px solid var(--theme--border-color);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all 0.2s ease;
 }
 
 .field-chip:hover {
+  background: var(--theme--primary-background);
+  border-color: var(--theme--primary);
   transform: translateY(-1px);
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
-.field-type {
+.field-chip .v-icon {
+  margin-right: 4px;
+  color: var(--theme--primary);
+}
+
+.field-chip .field-type {
   margin-left: 4px;
+  font-size: 11px;
+  color: var(--theme--foreground-subdued);
   opacity: 0.7;
-  font-size: 10px;
 }
 
 .translation-field-chip {
-  background-color: var(--primary-10) !important;
-  border-color: var(--primary-25) !important;
+  background-color: var(--theme--primary-background) !important;
+  border-color: $primary-tint-25 !important;
 }
 
 .translation-field-chip:hover {
-  background-color: var(--primary-25) !important;
-  border-color: var(--primary) !important;
+  background-color: $primary-tint-25 !important;
+  border-color: var(--theme--primary) !important;
 }
 
 /* Operators Grid */
@@ -414,20 +436,23 @@ function addLogicalOperator(op: 'AND' | 'OR') {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px;
+  padding: 6px;
+  background: var(--theme--background);
+  border: 1px solid var(--theme--border-color);
   border-radius: var(--theme--border-radius);
   cursor: pointer;
-  transition: background-color 0.2s;
+  transition: all 0.2s ease;
 }
 
 .operator-item:hover {
-  background-color: var(--theme--background-normal);
+  background: var(--theme--primary-background);
+  border-color: var(--theme--primary);
 }
 
-.operator-button {
-  min-width: 50px;
+.operator-item .operator-button {
+  min-width: 40px;
   font-family: monospace;
-  font-weight: bold;
+  font-weight: 600;
 }
 
 .operator-info {
@@ -454,37 +479,45 @@ function addLogicalOperator(op: 'AND' | 'OR') {
 .logical-operators-grid {
   display: flex;
   gap: 8px;
+  margin-bottom: 12px;
 }
 
 .logical-operator-button {
-  padding: 8px 24px;
-  border: 2px solid var(--theme--border-color);
-  border-radius: var(--theme--border-radius);
-  background: var(--theme--background);
+  min-width: 60px;
+  padding: 4px 12px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 12px;
+  border: 1px solid;
+  border-radius: var(--theme--border-radius);
   cursor: pointer;
   transition: all 0.2s;
+  background: none;
+  text-transform: uppercase;
 }
 
-.logical-operator-button:hover {
-  background: var(--theme--background-normal);
-  border-color: var(--theme--border-color-accent);
+.logical-operator-button.and-button {
+  background-color: var(--theme--success-background);
+  color: var(--theme--success);
+  border-color: var(--theme--success);
 }
 
-.logical-operator-button.active {
-  background: var(--primary);
-  color: white;
-  border-color: var(--primary);
-}
-
+.logical-operator-button.and-button:hover,
 .logical-operator-button.and-button.active {
-  background: var(--primary);
+  background-color: var(--theme--success);
+  color: var(--white);
 }
 
+/* Directus has no --theme--info; core info buttons use the --blue palette (11.x + 12.x) */
+.logical-operator-button.or-button {
+  background-color: var(--blue-10);
+  color: var(--blue);
+  border-color: var(--blue);
+}
+
+.logical-operator-button.or-button:hover,
 .logical-operator-button.or-button.active {
-  background: var(--warning);
-  border-color: var(--warning);
+  background-color: var(--blue);
+  color: var(--white);
 }
 
 .logical-examples {

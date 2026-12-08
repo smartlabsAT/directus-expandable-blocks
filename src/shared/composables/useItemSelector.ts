@@ -1,13 +1,20 @@
 import { ref, watch } from 'vue';
 import { useStores } from '@directus/extensions-sdk';
-import { debounce } from 'lodash-es';
+import { debounce, pickBy } from 'lodash-es';
 import { handleApiError } from '../../utils/error-helpers';
 import type { TranslationInfo, FieldWithTranslation, LanguageOption } from '../../types';
 import { createApiClient } from '../../services/api-client';
 import type { IDirectusApiClient, SearchOptions } from '../../services/api-client.types';
 import type { ItemSelectorConfig } from '../types/ItemSelectorConfig';
 import { DEFAULT_ITEM_SELECTOR_CONFIG } from '../types/ItemSelectorConfig';
-import { createScopedLogger } from '../utils/logger';
+import { createScopedLogger } from '../../utils/logger-wrapper';
+import { resolvePrimaryKeyField } from '../../utils/primary-key';
+import { createKeyedRecord, ownValue } from '../../utils/keyed-records';
+import { getUsageService, usageKey, type ItemRef, type UsageLocation } from '../../services/usage-service';
+import { createUsageSchema, type UsageSchema } from '../../services/usage-relations';
+
+/** Matches a bracketed logger prefix such as "[LayoutBlocks]" and captures its inner name. */
+const BRACKETED_PREFIX_PATTERN = /^\[(.*)\]$/;
 
 /**
  * Generic ItemSelector composable for reuse across extensions
@@ -22,15 +29,31 @@ export function useItemSelector(
   allowedCollections?: string[], 
   config: ItemSelectorConfig = {}
 ) {
-  // Merge provided config with defaults
-  const finalConfig = { ...DEFAULT_ITEM_SELECTOR_CONFIG, ...config };
+  // Merge provided config with defaults. Keys that a consumer explicitly sets to
+  // undefined/null (e.g. by forwarding a partially filled options object) must not
+  // override the defaults - otherwise `loggerPrefix`, `defaultLanguage`, ... end up undefined.
+  const providedConfig: ItemSelectorConfig = pickBy(
+    config,
+    (value) => value !== undefined && value !== null
+  );
+  const finalConfig = { ...DEFAULT_ITEM_SELECTOR_CONFIG, ...providedConfig };
   
-  // Create scoped logger with configurable prefix
-  const logger = createScopedLogger(finalConfig.loggerPrefix);
+  // Create scoped logger with configurable prefix (createScopedLogger adds the brackets itself)
+  const logger = createScopedLogger(finalConfig.loggerPrefix.replace(BRACKETED_PREFIX_PATTERN, '$1'));
   
-  const { useCollectionsStore } = useStores();
+  const { useCollectionsStore, useFieldsStore, useRelationsStore, useUserStore } = useStores();
   const collectionsStore = useCollectionsStore();
-  const itemRelations = ref<Record<string, any[]>>({});
+  const fieldsStore = useFieldsStore?.();
+  /**
+   * The data model the usage of the listed items is read from (#7, the native usage check); a host without a
+   * relations store shows no usage - never a false "not used"
+   */
+  const relationsStore = useRelationsStore?.();
+  const usageSchema: UsageSchema | null = relationsStore
+    ? createUsageSchema({ relationsStore, fieldsStore, userStore: useUserStore?.(), collectionsStore })
+    : null;
+  /** Usage of the listed items by primary key (own entries only: see createKeyedRecord) */
+  const itemRelations = ref<Record<string, any[]>>(createKeyedRecord<any[]>());
   
   // Initialize API client - use provided one or create default
   const apiClient: IDirectusApiClient = finalConfig.apiClient || createApiClient(api);
@@ -51,6 +74,34 @@ export function useItemSelector(
   const detailsAbortController = ref<globalThis.AbortController | null>(null);
   const currentRequestId = ref<number>(0);
   const loadingDetails = ref(false);
+
+  /**
+   * Every load and search of the selector carries a token: the collection it was sent for and its place
+   * in the sequence of its kind. A response of an older request - a search still running when the
+   * drawer was closed, or one overtaken by a newer one - or of another collection is ignored (Codex-6 #6).
+   */
+  interface RequestToken {
+    collection: string;
+    sequence: number;
+  }
+  const requestSequences = { items: 0, metadata: 0 };
+  type RequestKind = keyof typeof requestSequences;
+
+  function startRequest(kind: RequestKind, collection: string): RequestToken {
+    requestSequences[kind] += 1;
+    return { collection, sequence: requestSequences[kind] };
+  }
+
+  function isCurrentRequest(kind: RequestKind, token: RequestToken): boolean {
+    return token.sequence === requestSequences[kind] && token.collection === selectedCollection.value;
+  }
+
+  /** Requests still running belong to a drawer that is closed: none of their responses is applied */
+  function invalidateRequests(): void {
+    requestSequences.items += 1;
+    requestSequences.metadata += 1;
+    currentRequestId.value += 1;
+  }
   
   // Translation state
   const translationInfo = ref<TranslationInfo | null>(null);
@@ -75,15 +126,24 @@ export function useItemSelector(
 
   /**
    * Load collection metadata including searchable fields
+   * @returns Whether the request is still the current one once it answered (a failed one included):
+   *   false when the drawer was closed or another collection opened meanwhile (Codex-7 #10)
    */
-  async function loadCollectionMetadata() {
-    if (!selectedCollection.value) return;
+  async function loadCollectionMetadata(): Promise<boolean> {
+    if (!selectedCollection.value) return false;
+    const request = startRequest('metadata', selectedCollection.value);
     
     try {
       apiError.value = null;
       
       // Use the API client to get metadata
-      const metadata = await apiClient.getCollectionMetadata(selectedCollection.value);
+      const metadata = await apiClient.getCollectionMetadata(request.collection);
+      if (!isCurrentRequest('metadata', request)) {
+        logger.debug('Ignoring the metadata of an older request', { collection: request.collection });
+        return false;
+      }
+      // The translations of the collection opened before never apply to this one
+      translationInfo.value = null;
       
       // Map native Directus fields to our format
       const metadataCompat: any = {
@@ -167,6 +227,7 @@ export function useItemSelector(
         
         // Load available languages
         await loadAvailableLanguages();
+        if (!isCurrentRequest('metadata', request)) return false;
         
         // Add translation fields to availableFields
         if (metadataCompat.translationInfo.hasTranslations && 
@@ -202,14 +263,17 @@ export function useItemSelector(
       }
       
     } catch (error: any) {
+      if (!isCurrentRequest('metadata', request)) return false;
       // Use centralized error handling
       apiError.value = handleApiError(error, 'load', {
         logContext: { collection: selectedCollection.value }
       });
       
-      // Fallback to empty fields
+      // Fallback to empty fields, and no translations of the collection opened before
       availableFields.value = [];
+      translationInfo.value = null;
     }
+    return true;
   }
 
   /**
@@ -429,6 +493,7 @@ export function useItemSelector(
    */
   async function loadItems() {
     if (!selectedCollection.value) return;
+    const request = startRequest('items', selectedCollection.value);
 
     loading.value = true;
     try {
@@ -544,7 +609,11 @@ export function useItemSelector(
         deep: params.deep
       };
       
-      const result = await apiClient.searchItems(selectedCollection.value, searchOptions);
+      const result = await apiClient.searchItems(request.collection, searchOptions);
+      if (!isCurrentRequest('items', request)) {
+        logger.debug('Ignoring the items of an older request', { collection: request.collection });
+        return;
+      }
       
       let items = result.data || [];
       
@@ -576,10 +645,12 @@ export function useItemSelector(
 
       // Load details for the items (non-blocking)
       if (availableItems.value.length > 0) {
-        const itemIds = availableItems.value.map(item => item.id);
+        const primaryKeyField = resolvePrimaryKeyField(fieldsStore, selectedCollection.value);
+        const itemIds = availableItems.value.map(item => item[primaryKeyField]);
         loadItemDetails(itemIds);
       }
     } catch (error: any) {
+      if (!isCurrentRequest('items', request)) return;
       availableItems.value = [];
       totalItems.value = 0;
       
@@ -591,12 +662,32 @@ export function useItemSelector(
         }
       });
     } finally {
-      loading.value = false;
+      // An older request leaves the flag to the current one (a closed drawer resets it itself)
+      if (isCurrentRequest('items', request)) loading.value = false;
     }
   }
 
+  /** Usage of the item grouped by the collections of the places that use it, as the usage popover lists it */
+  function groupUsage(locations: UsageLocation[], complete: boolean): any[] {
+    const byCollection = new Map<string, any>();
+    locations.forEach((location) => {
+      const group = byCollection.get(location.collection) ?? {
+        collection: location.collection,
+        field: location.field || 'unknown',
+        count: 0,
+        items: [],
+        complete
+      };
+      group.count++;
+      group.items.push({ ...location });
+      byCollection.set(location.collection, group);
+    });
+    return Array.from(byCollection.values());
+  }
+
   /**
-   * Load detailed item information including usage data
+   * Load the usage of the listed items through the shared native usage service (#7). Usage that is not
+   * verified shows the places found, marked as not complete; without the data model none is shown.
    */
   async function loadItemDetails(itemIds: (string | number)[]) {
     if (!selectedCollection.value || itemIds.length === 0) return;
@@ -606,52 +697,32 @@ export function useItemSelector(
     }
 
     const requestId = ++currentRequestId.value;
+    const collection = selectedCollection.value;
     detailsAbortController.value = new globalThis.AbortController();
     loadingDetails.value = true;
 
     try {
-      const items = await apiClient.loadItemsWithRelations(
-        selectedCollection.value,
-        itemIds,
-        ['*.*']
-      );
+      const usageApi = api ?? apiClient.getApi?.();
+      if (!usageSchema || !usageApi) {
+        itemRelations.value = createKeyedRecord<any[]>();
+        return;
+      }
+      const refs: ItemRef[] = itemIds
+        .filter((id) => id !== null && id !== undefined && id !== '')
+        .map((id) => ({ collection, id }));
+      const entries = await getUsageService(usageApi, usageSchema).fetchUsage(refs);
 
-      if (requestId !== currentRequestId.value) {
+      if (requestId !== currentRequestId.value || collection !== selectedCollection.value) {
           return;
       }
 
-      const transformedRelations: Record<string, any[]> = {};
-
-      items.forEach((item: any) => {
-        if (item.usage_summary?.total_count > 0 && item.usage_locations) {
-          const byCollection = new Map<string, any>();
-          
-          item.usage_locations.forEach((location: any) => {
-            const collectionKey = location.collection;
-            
-            if (!byCollection.has(collectionKey)) {
-              byCollection.set(collectionKey, {
-                collection: collectionKey,
-                field: location.field || 'unknown',
-                count: 0,
-                items: []
-              });
-            }
-            
-            const group = byCollection.get(collectionKey);
-            group.count++;
-            
-            group.items.push({
-              id: location.id,
-              title: location.title || location.path || `ID: ${location.id}`,
-              path: location.path,
-              edit_url: location.edit_url,
-              status: location.status,
-              ...location
-            });
-          });
-
-          transformedRelations[item.id] = Array.from(byCollection.values());
+      // A key such as "__proto__" or "constructor" must become an entry of its own (G4 #6)
+      const transformedRelations = createKeyedRecord<any[]>();
+      refs.forEach((ref) => {
+        const entry = entries.get(usageKey(ref));
+        const locations = entry?.locations ?? [];
+        if (entry && locations.length > 0) {
+          transformedRelations[String(ref.id)] = groupUsage(locations, entry.status === 'verified');
         }
       });
 
@@ -703,11 +774,16 @@ export function useItemSelector(
     selectedCollectionName.value = storeCollectionInfo?.name || collection;
     
     // Use custom collection icon if provided, otherwise use default
-    selectedCollectionIcon.value = finalConfig.collectionIcons[collection] || 
+    // Own entries only: a collection named like an inherited property ("constructor") has no custom icon
+    selectedCollectionIcon.value = ownValue(finalConfig.collectionIcons, collection) || 
                                    storeCollectionInfo?.meta?.icon || 'box';
     
     initializeSettings(collection, userPrefs);
-    await loadCollectionMetadata();
+    // A drawer closed - or another one opened - while the metadata loaded is not opened (again) by this call
+    if (!(await loadCollectionMetadata())) {
+      logger.debug('Not opening the selector: it was closed or opened for another collection meanwhile', { collection });
+      return;
+    }
 
     searchQuery.value = '';
     currentPage.value = 1;
@@ -759,14 +835,19 @@ export function useItemSelector(
    */
   function close() {
     isOpen.value = false;
+    // A search typed just before closing must not start once the drawer is closed
+    debouncedLoadItems.cancel();
     
     if (detailsAbortController.value) {
       detailsAbortController.value.abort();
       detailsAbortController.value = null;
     }
     
-    currentRequestId.value = 0;
-    itemRelations.value = {};
+    // Responses still on their way belong to the closed drawer (Codex-6 #6)
+    invalidateRequests();
+    loading.value = false;
+    loadingDetails.value = false;
+    itemRelations.value = createKeyedRecord<any[]>();
   }
 
   /**
@@ -841,3 +922,6 @@ export function useItemSelector(
     updateItemsPerPage
   };
 }
+
+/** State and methods returned by useItemSelector. */
+export type ItemSelectorReturn = ReturnType<typeof useItemSelector>;

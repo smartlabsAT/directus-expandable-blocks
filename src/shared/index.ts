@@ -1,69 +1,15 @@
 /**
- * Shared components and composables for reuse in other Directus extensions
- * 
- * This module exports the ItemSelector functionality from expandable-blocks
- * for use in other extensions like LayoutBlocks.
- * 
- * @example
- * ```typescript
- * // In consuming extension
- * import { 
- *   useItemSelector, 
- *   ItemSelectorDrawer,
- *   type ItemSelectorConfig 
- * } from 'directus-extension-expandable-blocks/shared';
- * 
- * // Configure for specific extension
- * const itemSelector = useItemSelector(api, allowedCollections, {
- *   loggerPrefix: '[LayoutBlocks]',
- *   allowLink: true,
- *   allowDuplicate: false
- * });
- * ```
+ * Entry of `directus-extension-expandable-blocks/shared`.
+ *
+ * Built as its own bundle (`pnpm build:shared` -> dist/shared/index.js) so that consuming
+ * extensions only bundle the item selector API and the styles of the components it
+ * renders - never the interface entry (src/index.ts) and its interface-level stylesheet.
+ * Its public types are declared by hand in ./public-api.d.ts (shipped as
+ * dist/shared/index.d.ts); test/types/shared-api.check.ts keeps both in sync.
  */
+import { version } from '../../package.json';
 
-// Export types first
-export type { 
-  ItemSelectorConfig,
-  TranslationInfo,
-  FieldWithTranslation,
-  LanguageOption,
-  ExpandableBlocksOptions,
-  IDirectusApiClient,
-  SearchOptions,
-  CollectionMetadata
-} from './types';
+export * from '../exports';
 
-export { DEFAULT_ITEM_SELECTOR_CONFIG } from './types';
-
-// Export composables
-export { useItemSelector } from './composables/useItemSelector';
-
-// Export utilities
-export { 
-  createScopedLogger,
-  logDebug,
-  logError,
-  logWarn,
-  logAction,
-  logStateChange,
-  logEvent,
-  logInit,
-  logLifecycle,
-  logData,
-  logPerformance
-} from './utils/logger';
-
-// Export components
-export { default as ItemSelectorDrawer } from './components/ItemSelectorDrawer.vue';
-export { default as ItemSearchPanel } from './components/ItemSearchPanel.vue';
-export { default as FieldDisplay } from './components/FieldDisplay.vue';
-export { default as UsagePopover } from './components/UsagePopover.vue';
-export { default as FieldSettingsMenu } from './components/FieldSettingsMenu.vue';
-export { default as ItemEditDrawer } from './components/ItemEditDrawer.vue';
-export { default as ItemSelectorTable } from './components/ItemSelectorTable.vue';
-
-/**
- * Version information for shared components
- */
-export const SHARED_VERSION = '1.2.0';
+/** Version of the expandable-blocks package this shared bundle was built from. */
+export const SHARED_VERSION: string = version;

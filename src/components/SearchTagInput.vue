@@ -138,8 +138,14 @@ const savedSelection = ref<{ node: Node | null; offset: number } | null>(null);
 const insertPosition = ref<number | null>(null); // Position between tags where to insert
 // Removed textInputs - not used
 
+/** Display text and Directus filter operator of one search operator. */
+interface OperatorConfig {
+  display: string;
+  filter: string;
+}
+
 // Operator mappings
-const operators = {
+const operators: Record<string, OperatorConfig> = {
   '=%': {display: ' contains ', filter: '_contains'},
   '!~': {display: ' not contains ', filter: '_ncontains'},
   '=': {display: ' = ', filter: '_eq'},
@@ -927,21 +933,22 @@ function addOperatorToSearch(operator: string) {
 
 // Contenteditable functions
 function renderContentEditable() {
-  if (!editableContainer.value) return;
+  const container = editableContainer.value;
+  if (!container) return;
   
   // Only render tags, preserve existing text nodes
   const existingTextNodes: { [key: string]: string } = {};
   let textNodeIndex = 0;
   
   // Extract existing text before clearing
-  editableContainer.value.childNodes.forEach(node => {
+  container.childNodes.forEach(node => {
     if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
       existingTextNodes[`text-${textNodeIndex++}`] = node.textContent;
     }
   });
   
   // Clear container
-  editableContainer.value.innerHTML = '';
+  container.innerHTML = '';
   
   // Add default logical op if needed
   if (defaultLogicalOp.value && searchTags.value.length === 0) {
@@ -949,8 +956,8 @@ function renderContentEditable() {
     defaultOpSpan.className = 'default-logical-op-inline';
     defaultOpSpan.textContent = defaultLogicalOp.value;
     defaultOpSpan.contentEditable = 'false';
-    editableContainer.value.appendChild(defaultOpSpan);
-    editableContainer.value.appendChild(document.createTextNode(' '));
+    container.appendChild(defaultOpSpan);
+    container.appendChild(document.createTextNode(' '));
   }
   
   // Render tags only
@@ -974,11 +981,11 @@ function renderContentEditable() {
         
         const fieldSpan = document.createElement('span');
         fieldSpan.className = 'tag-field';
-        fieldSpan.textContent = tag.field;
+        fieldSpan.textContent = tag.field ?? '';
         
         const operatorSpan = document.createElement('span');
         operatorSpan.className = 'tag-operator';
-        operatorSpan.textContent = tag.operatorDisplay;
+        operatorSpan.textContent = tag.operatorDisplay ?? '';
         
         const input = document.createElement('input');
         input.className = 'inline-edit-input';
@@ -1021,15 +1028,15 @@ function renderContentEditable() {
         
         const fieldSpan = document.createElement('span');
         fieldSpan.className = 'tag-field';
-        fieldSpan.textContent = tag.field;
+        fieldSpan.textContent = tag.field ?? '';
         
         const operatorSpan = document.createElement('span');
         operatorSpan.className = 'tag-operator';
-        operatorSpan.textContent = tag.operatorDisplay;
+        operatorSpan.textContent = tag.operatorDisplay ?? '';
         
         const valueSpan = document.createElement('span');
         valueSpan.className = 'tag-value';
-        valueSpan.textContent = tag.value;
+        valueSpan.textContent = tag.value ?? '';
         
         tagContent.appendChild(fieldSpan);
         tagContent.appendChild(operatorSpan);
@@ -1046,12 +1053,12 @@ function renderContentEditable() {
     } else {
       // Logical operator tag - using DOM API for security
       const strong = document.createElement('strong');
-      strong.textContent = tag.logicalOp;
+      strong.textContent = tag.logicalOp ?? '';
       tagSpan.appendChild(strong);
     }
     
-    editableContainer.value.appendChild(tagSpan);
-    editableContainer.value.appendChild(document.createTextNode(' '));
+    container.appendChild(tagSpan);
+    container.appendChild(document.createTextNode(' '));
   });
 }
 
@@ -1433,7 +1440,7 @@ defineExpose({
   }
 
   &:hover:not(.focused) {
-    border-color: var(--theme--primary-alt);
+    border-color: var(--theme--primary-accent);
     background-color: var(--theme--primary-subdued);
 
     .drag-handle {
@@ -1528,9 +1535,9 @@ defineExpose({
   }
 
   &.or-op {
-    background-color: var(--theme--info-background);
-    color: var(--theme--info);
-    border: 1px solid var(--theme--info);
+    background-color: var(--blue-10);
+    color: var(--blue);
+    border: 1px solid var(--blue);
   }
 }
 
@@ -1659,9 +1666,9 @@ defineExpose({
     display: inline-block;
     padding: 2px 6px;
     margin: 2px 6px 2px 0;
-    background-color: var(--theme--info-background);
-    color: var(--theme--info);
-    border: 1px solid var(--theme--info);
+    background-color: var(--blue-10);
+    color: var(--blue);
+    border: 1px solid var(--blue);
     border-radius: var(--theme--border-radius);
     font-size: 11px;
     font-weight: 600;
@@ -1714,6 +1721,7 @@ defineExpose({
 
     &.rotated {
       transform: rotate(180deg);
+      transition: transform 0.3s ease;
     }
   }
 }
@@ -1860,7 +1868,7 @@ defineExpose({
     gap: 8px;
     justify-content: flex-end;
     padding-top: 12px;
-    border-top: 1px solid var(--theme--border-subdued);
+    border-top: 1px solid var(--theme--border-color-subdued);
   }
 }
 </style>

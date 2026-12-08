@@ -1,6 +1,10 @@
 import { logger } from '../utils/logger-wrapper';
-import { extractItemTitle, getActualItemId, getActualItem, getItemCollection, METADATA_FIELDS } from '../utils/helpers';
-import { isValidCollection } from '../utils/validation';
+import { AUDIT_FIELDS, extractItemTitle, getActualItemId, getActualItem, getItemCollection } from '../utils/helpers';
+import { DEFAULT_PRIMARY_KEY_FIELD, isGeneratedKeyField, resolveM2ARelation } from '../utils/m2a-relation';
+import { isExistingLink, isItemObject, isValidCollection } from '../utils/validation';
+import { canReadField, withWriteAccess } from '../utils/field-permissions';
+import { DEFAULT_M2A_ROW_FIELDS, isChangesObject, nestedM2ARows, type M2ARowFields } from '../utils/m2a-changes';
+import { resolvePrimaryKeyField } from '../utils/primary-key';
 import type { JunctionRecord, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
@@ -57,12 +61,23 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
       return [];
     }
     
-    return fieldsStore.getFieldsForCollection(collection)
+    // Field permissions as the app applies them to forms: a block whose item will be created
+    // follows the create permission, an existing (also a linked) item the update permission
+    const willBeCreated = ctx.stateFns.isNewItem(item) && !isExistingLink(item.id);
+    const permissions = ctx.permissions.getFieldPermissions(collection, willBeCreated);
+    const primaryKeyField = ctx.deps.getItemPrimaryKeyField?.(collection) ?? DEFAULT_PRIMARY_KEY_FIELD;
+
+    const shown = fieldsStore.getFieldsForCollection(collection)
       .filter((field: any) => {
         if (field.meta?.hidden || field.meta?.readonly) return false;
-        if (METADATA_FIELDS.includes(field.field)) return false;
+        // The primary key is hidden by the schema, never by its name: only a generated key; a manual key is
+        // shown (editable for an item that will be created, read-only otherwise - see BlockItem)
+        if (field.field === primaryKeyField || field.schema?.is_primary_key) {
+          if (isGeneratedKeyField(field)) return false;
+        } else if (AUDIT_FIELDS.includes(field.field)) return false;
         if (field.field === 'status') return false; // Status is shown in block header
         if (!field.meta?.interface) return false;
+        if (!canReadField(permissions, field.field)) return false;
         
         if (mergedOptions.value?.showFieldsFilter && mergedOptions.value?.showFieldsFilter.length > 0) {
           return mergedOptions.value?.showFieldsFilter.includes(field.field);
@@ -70,6 +85,22 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
         
         return true;
       });
+
+    // The form renders a field inside a group only through that group: fields of a group that is
+    // not shown (hidden, filtered out, missing) are never rendered and could not be filled in
+    const shownByName = new Map(shown.map((field: any) => [field.field, field]));
+    const isRendered = (field: any, visited: Set<string> = new Set()): boolean => {
+      const group = field.meta?.group;
+      if (!group) return true;
+      const parent = shownByName.get(group);
+      if (!parent || visited.has(group)) return false;
+      visited.add(group);
+      return isRendered(parent, visited);
+    };
+
+    return shown
+      .filter((field: any) => isRendered(field))
+      .map((field: any) => withWriteAccess(field, permissions));
   }
 
   // Status helpers
@@ -93,7 +124,12 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     if (typeof actualItem === 'string' || typeof actualItem === 'number') {
       return 'draft';  // Default status for items without data
     }
-    return (actualItem as ItemRecord).status || 'draft';
+    const status = (actualItem as ItemRecord).status;
+    if (status) return status;
+    // A new block starts without values: show the status the database will apply
+    const collection = getItemCollection(item);
+    const fieldDefault = collection ? fieldsStore.getField?.(collection, 'status')?.schema?.default_value : undefined;
+    return typeof fieldDefault === 'string' && fieldDefault ? fieldDefault : 'draft';
   }
 
   function getStatusLabel(status: string): string {
@@ -116,19 +152,58 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     if (!item || !item.item || item.item === null || typeof item.item !== 'object') return {};
     
     const m2aFields: Record<string, any> = {};
+    // Only a block that will be created holds its whole nested lists in change sets (staged copies, R38)
+    const willBeCreated = ctx.stateFns.isNewItem(item) && !isExistingLink(item.id);
     
     for (const [key, value] of Object.entries(item.item)) {
-      if (Array.isArray(value) && value.length > 0 && value[0]?.collection && value[0]?.item) {
-        m2aFields[key] = value;
-      }
+      // Lists of M2A rows, also the change sets of a staged copy (R38)
+      const rows = previewRows(item.collection, key, value, willBeCreated);
+      if (rows) m2aFields[key] = rows;
     }
     
     return m2aFields;
   }
 
-  // Check if item is deleted
+  /** Junction field names of an M2A field (relations store); Directus' default names when it is not resolved */
+  function m2aRowFields(collection: string, field: string): M2ARowFields {
+    const relationsStore = ctx.deps.stores.relationsStore;
+    if (typeof relationsStore?.getRelationsForField !== 'function') return DEFAULT_M2A_ROW_FIELDS;
+    const relation = resolveM2ARelation(relationsStore, fieldsStore, collection, field);
+    return relation ? { collectionField: relation.collectionField, itemField: relation.junctionField } : DEFAULT_M2A_ROW_FIELDS;
+  }
+
+  /**
+   * The nested M2A rows of a value as the nested-block preview shows them: the item's collection and the
+   * item under Directus' default names - also for junction fields named otherwise (G2 round 3 #10) - and
+   * the nested M2A lists of the item resolved the same way. Null when the value holds no M2A rows.
+   */
+  function previewRows(collection: string, field: string, value: unknown, willBeCreated: boolean): Record<string, unknown>[] | null {
+    // Only lists and change sets can hold M2A rows: other values need no relation lookup
+    if (!Array.isArray(value) && !isChangesObject(value)) return null;
+    const fields = m2aRowFields(collection, field);
+    const rows = nestedM2ARows(value, willBeCreated, fields);
+    if (!rows) return null;
+    return rows.map((row) => {
+      const rowCollection = row[fields.collectionField];
+      const rowItem = row[fields.itemField];
+      if (typeof rowCollection !== 'string' || !isItemObject(rowItem) || Array.isArray(rowItem)) return { ...row, collection: rowCollection, item: rowItem };
+      const shownItem: Record<string, unknown> = { ...rowItem };
+      for (const [key, nested] of Object.entries(rowItem)) {
+        const nestedRows = previewRows(rowCollection, key, nested, willBeCreated);
+        if (nestedRows) shownItem[key] = nestedRows;
+      }
+      return { ...row, collection: rowCollection, item: shownItem };
+    });
+  }
+
+  /** The row references an item that no longer exists (see utils/collection-access) */
   function isDeletedItem(item: JunctionRecord): boolean {
-    return item && item.item === null;
+    return ctx.permissions.isDeletedItem(item);
+  }
+
+  /** The row references an item this user cannot see; it is shown like a block without read access */
+  function isRestrictedItem(item: JunctionRecord): boolean {
+    return ctx.permissions.isRestrictedItem(item);
   }
 
   // Formatting helpers
@@ -138,9 +213,14 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
       .replace(/\b\w/g, l => l.toUpperCase());
   }
 
+  /** Key of the item a block shows, by the primary key field of its collection (the block header's ID) */
+  function getShownItemId(item: JunctionRecord): string | number {
+    return getActualItemId(item, resolvePrimaryKeyField(fieldsStore, item?.collection));
+  }
+
   return {
     // Item helpers (directly from utils/helpers)
-    getActualItemId,
+    getActualItemId: getShownItemId,
     getItemTitle: extractItemTitle,
     
     // Collection helpers
@@ -159,6 +239,7 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     
     // Item state helpers
     isDeletedItem,
+    isRestrictedItem,
     
     // Formatting
     formatFieldName

@@ -198,7 +198,8 @@ export interface IDirectusApiClient {
   loadItemsWithRelations<T = any>(
     collection: string,
     ids: (string | number)[],
-    fields?: string[]
+    fields?: string[],
+    primaryKeyField?: string
   ): Promise<T[]>;
 
   // Load single item with relations

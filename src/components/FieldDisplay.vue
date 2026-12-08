@@ -40,7 +40,7 @@
     <div v-else-if="isColorField && props.value" class="color-field">
       <div 
           class="color-preview" 
-          :style="{ backgroundColor: props.value }"
+          :style="{ backgroundColor: String(props.value) }"
           v-tooltip.top="props.value"
           @click.stop="showColorCode = !showColorCode"
       ></div>
@@ -62,10 +62,10 @@
       <v-icon 
           v-for="star in maxStars"
           :key="star"
-          :name="star <= props.value ? 'star' : 'star_outline'"
+          :name="star <= ratingValue ? 'star' : 'star_outline'"
           small
           class="rating-star"
-          :class="{ filled: star <= props.value }"
+          :class="{ filled: star <= ratingValue }"
       />
       <span class="rating-value">{{ props.value }}/{{ maxStars }}</span>
     </div>
@@ -121,10 +121,11 @@
     <!-- WYSIWYG Field -->
     <div v-else-if="isWysiwyg" class="wysiwyg-field">
       <span class="field-value">{{ strippedHtml }}</span>
-      <v-menu 
-          v-if="hasLongContent" 
-          placement="bottom" 
+      <v-menu
+          v-if="hasLongContent"
+          placement="bottom"
           show-arrow
+          full-height
           :close-on-content-click="false"
       >
         <template #activator="{ toggle }">
@@ -139,7 +140,7 @@
             <v-icon name="expand_more" x-small />
           </v-button>
         </template>
-        <div class="wysiwyg-popover">
+        <div class="wysiwyg-popover eb-field-display-popover">
           <div class="wysiwyg-content" v-html="sanitizedHtml"></div>
         </div>
       </v-menu>
@@ -170,7 +171,7 @@
           @esc="showImageModal = false"
       >
         <template #default>
-          <div class="image-modal-wrapper" @click="showImageModal = false">
+          <div class="image-modal-wrapper eb-image-dialog" @click="showImageModal = false">
             <img 
                 :src="fullSizeImageUrl" 
                 :alt="getFilename || 'Image'"
@@ -208,9 +209,10 @@
       <v-chip x-small class="json-chip">
         JSON
       </v-chip>
-      <v-menu 
-          placement="bottom" 
+      <v-menu
+          placement="bottom"
           show-arrow
+          full-height
           :close-on-content-click="false"
       >
         <template #activator="{ toggle }">
@@ -225,7 +227,7 @@
             <v-icon name="code" x-small />
           </v-button>
         </template>
-        <div class="json-popover">
+        <div class="json-popover eb-field-display-popover">
           <pre>{{ formattedJson }}</pre>
         </div>
       </v-menu>
@@ -245,8 +247,14 @@
 <script setup lang="ts">
 import { computed, watch, ref } from 'vue';
 import { createScopedLogger } from '../utils/logger-wrapper';
+import { htmlToPlainText, sanitizeRichTextHtml } from '../utils/html-sanitizer';
+import { isSameOriginUrl, NAVIGATION_PROTOCOLS, openUrlInNewTab, resolveAllowedUrl } from '../utils/url-safety';
+import { isItemObject } from '../utils/validation';
 
 const logger = createScopedLogger('FieldDisplay');
+
+/** Directus file primary keys are UUIDs. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Modal state
 const showImageModal = ref(false);
@@ -269,6 +277,25 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   maxLength: 100
 });
+
+/** Fallbacks for rating / slider interface options that are missing or not numeric. */
+const DEFAULT_MAX_STARS = 5;
+const DEFAULT_SLIDER_MIN = 0;
+const DEFAULT_SLIDER_MAX = 100;
+
+/**
+ * Returns the value as a plain object (file, user or relation record), or null for
+ * primitives and arrays, so record properties can be read without widening the prop type.
+ */
+function toRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+/** Reads a numeric interface option; missing, zero or non-numeric values use the fallback. */
+function numericOption(key: string, fallback: number): number {
+  return Number(props.fieldInfo?.options?.[key]) || fallback;
+}
 
 // Debug logging
 watch(() => props.fieldInfo, (info) => {
@@ -324,8 +351,7 @@ const isUserField = computed(() =>
   fieldInterface.value === 'select-dropdown-m2o' && 
   (props.field === 'user_created' || 
    props.field === 'user_updated' || 
-   props.field.includes('user') ||
-   props.fieldInfo?.collection === 'directus_users')
+   props.field.includes('user'))
 );
 
 const isRelationField = computed(() => {
@@ -402,13 +428,14 @@ const isFileField = computed(() => {
 
 function isImageExtension(value: unknown): boolean {
   // If it's an object, check the filename_download
-  if (typeof value === 'object' && value !== null) {
-    if (value.filename_download && typeof value.filename_download === 'string') {
-      return /\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)$/i.test(value.filename_download);
+  const file = toRecord(value);
+  if (file) {
+    if (file.filename_download && typeof file.filename_download === 'string') {
+      return /\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)$/i.test(file.filename_download);
     }
     // If it has a type field that indicates it's an image
-    if (value.type && typeof value.type === 'string') {
-      return value.type.startsWith('image/');
+    if (file.type && typeof file.type === 'string') {
+      return file.type.startsWith('image/');
     }
   }
   
@@ -448,18 +475,12 @@ const tagsArray = computed(() => {
 });
 
 // Rating configuration
-const maxStars = computed(() => {
-  return props.fieldInfo?.options?.max_stars || 5;
-});
+const maxStars = computed(() => numericOption('max_stars', DEFAULT_MAX_STARS));
+const ratingValue = computed(() => Number(props.value) || 0);
 
 // Slider configuration
-const sliderMin = computed(() => {
-  return props.fieldInfo?.options?.min || 0;
-});
-
-const sliderMax = computed(() => {
-  return props.fieldInfo?.options?.max || 100;
-});
+const sliderMin = computed(() => numericOption('min', DEFAULT_SLIDER_MIN));
+const sliderMax = computed(() => numericOption('max', DEFAULT_SLIDER_MAX));
 
 const sliderPercentage = computed(() => {
   const min = sliderMin.value;
@@ -503,9 +524,12 @@ const selectedChoice = computed(() => {
     // Handle array format [{ text: 'Label', value: 'value' }]
     const found = choices.find(choice => choice.value === props.value);
     return found || null;
-  } else if (typeof choices === 'object') {
-    // Handle object format { value: { text, icon } } or { value: 'Label' }
-    const choice = choices[props.value];
+  }
+
+  // Handle object format { value: { text, icon } } or { value: 'Label' }
+  const choiceMap = toRecord(choices);
+  if (choiceMap) {
+    const choice = choiceMap[String(props.value)];
     if (!choice) {
       return null;
     }
@@ -519,65 +543,24 @@ const selectedChoice = computed(() => {
 });
 
 // WYSIWYG processing
+// Visible text of the HTML value, parsed into an inert document (never via innerHTML of a
+// live element, which would load resources and fire inline event handlers).
+const plainText = computed(() => (isWysiwyg.value ? htmlToPlainText(displayValue.value) : ''));
+
 const strippedHtml = computed(() => {
   if (!isWysiwyg.value) return displayValue.value;
-  
-  // Strip HTML tags
-  const tmp = document.createElement('div');
-  tmp.innerHTML = displayValue.value;
-  const text = tmp.textContent || tmp.innerText || '';
-  
+
   // Truncate if needed
-  if (text.length > props.maxLength) {
-    return text.substring(0, props.maxLength) + '...';
+  if (plainText.value.length > props.maxLength) {
+    return plainText.value.substring(0, props.maxLength) + '...';
   }
-  return text;
+  return plainText.value;
 });
 
-const sanitizedHtml = computed(() => {
-  if (!isWysiwyg.value) return '';
-  
-  // Simple HTML sanitization without external libraries
-  const html = displayValue.value;
-  
-  // Create a temporary element to parse HTML
-  const temp = document.createElement('div');
-  temp.innerHTML = html;
-  
-  // Remove all script tags and event handlers
-  const scripts = temp.querySelectorAll('script, link, meta, style');
-  scripts.forEach(el => el.remove());
-  
-  // Remove all on* event attributes
-  const allElements = temp.querySelectorAll('*');
-  allElements.forEach(el => {
-    // Remove event handlers
-    for (let i = el.attributes.length - 1; i >= 0; i--) {
-      const attr = el.attributes[i];
-      if (attr.name.startsWith('on') || attr.name === 'href' && attr.value.startsWith('javascript:')) {
-        el.removeAttribute(attr.name);
-      }
-    }
-    
-    // Sanitize href attributes for anchors
-    if (el.tagName === 'A') {
-      const href = el.getAttribute('href');
-      if (href && (href.startsWith('javascript:') || href.startsWith('data:'))) {
-        el.removeAttribute('href');
-      }
-    }
-  });
-  
-  return temp.innerHTML;
-});
+// Allow-list sanitized markup for the full-content popover (rendered with v-html)
+const sanitizedHtml = computed(() => (isWysiwyg.value ? sanitizeRichTextHtml(displayValue.value) : ''));
 
-const hasLongContent = computed(() => {
-  if (!isWysiwyg.value) return false;
-  const tmp = document.createElement('div');
-  tmp.innerHTML = displayValue.value;
-  const text = tmp.textContent || tmp.innerText || '';
-  return text.length > props.maxLength;
-});
+const hasLongContent = computed(() => isWysiwyg.value && plainText.value.length > props.maxLength);
 
 // JSON formatting
 const formattedJson = computed(() => {
@@ -590,8 +573,9 @@ const formattedJson = computed(() => {
 });
 
 // Date formatting
-function formatDate(value: string | number | Date | null): string {
+function formatDate(value: Props['value']): string {
   if (!value) return '';
+  if (typeof value !== 'string' && typeof value !== 'number') return String(value);
   
   try {
     const date = new Date(value);
@@ -612,17 +596,15 @@ function formatDate(value: string | number | Date | null): string {
 const imageUrl = computed(() => {
   if (!props.value) return '';
   
-  // Check if value is an object with file information
-  if (typeof props.value === 'object' && props.value !== null) {
-    // Use the ID if available
-    if (props.value.id) {
-      return `/assets/${props.value.id}?fit=cover&width=300&height=300&quality=80`;
-    }
+  // Check if value is an object with file information; use the ID if available
+  const file = toRecord(props.value);
+  if (file?.id) {
+    return `/assets/${file.id}?fit=cover&width=300&height=300&quality=80`;
   }
   
   // If it's a UUID (Directus file), construct the URL
   if (typeof props.value === 'string') {
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
+    if (UUID_PATTERN.test(props.value)) {
       return `/assets/${props.value}?fit=cover&width=300&height=300&quality=80`;
     }
     
@@ -638,31 +620,30 @@ const imageUrl = computed(() => {
 const getFilename = computed(() => {
   if (!props.value) return '';
   
-  // Check if value is an object with file information
-  if (typeof props.value === 'object' && props.value !== null) {
-    // Directus file object structure
-    if (props.value.filename_download) {
-      return props.value.filename_download;
+  // Check if value is an object with file information (Directus file object structure)
+  const file = toRecord(props.value);
+  if (file) {
+    if (file.filename_download) {
+      return String(file.filename_download);
     }
-    if (props.value.title) {
-      return props.value.title;
+    if (file.title) {
+      return String(file.title);
     }
-    if (props.value.filename_disk) {
-      return props.value.filename_disk;
+    if (file.filename_disk) {
+      return String(file.filename_disk);
     }
   }
   
   // Check if we have file metadata in field options
-  if (props.fieldInfo?.options?.file) {
-    if (props.fieldInfo.options.file.filename_download) {
-      return props.fieldInfo.options.file.filename_download;
-    }
+  const optionsFile = toRecord(props.fieldInfo?.options?.file);
+  if (optionsFile?.filename_download) {
+    return String(optionsFile.filename_download);
   }
   
   // If it's a string value
   if (typeof props.value === 'string') {
     // Check if it's a UUID
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
+    if (UUID_PATTERN.test(props.value)) {
       // Return null to indicate no filename available
       return null;
     }
@@ -697,13 +678,13 @@ const imageTooltipContent = computed(() => {
   let tooltipLines = [`Filename: ${filename}`];
   
   // Add more metadata if available
-  if (props.fieldInfo?.options?.metadata) {
-    const metadata = props.fieldInfo.options.metadata;
+  const metadata = toRecord(props.fieldInfo?.options?.metadata);
+  if (metadata) {
     if (metadata.width && metadata.height) {
       tooltipLines.push(`Dimensions: ${metadata.width}×${metadata.height}px`);
     }
     if (metadata.filesize) {
-      tooltipLines.push(`Size: ${formatFileSize(metadata.filesize)}`);
+      tooltipLines.push(`Size: ${formatFileSize(Number(metadata.filesize))}`);
     }
   }
   
@@ -724,14 +705,13 @@ const fullSizeImageUrl = computed(() => {
   if (!props.value) return '';
   
   // Check if value is an object with file information
-  if (typeof props.value === 'object' && props.value !== null) {
-    if (props.value.id) {
-      return `/assets/${props.value.id}`;
-    }
+  const file = toRecord(props.value);
+  if (file?.id) {
+    return `/assets/${file.id}`;
   }
   
   // If it's a UUID (Directus file), construct the full size URL
-  if (typeof props.value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
+  if (typeof props.value === 'string' && UUID_PATTERN.test(props.value)) {
     return `/assets/${props.value}`;
   }
   
@@ -748,21 +728,36 @@ function handleImageError(event: Event) {
   img.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 24 24"%3E%3Cpath fill="%23999" d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/%3E%3C/svg%3E';
 }
 
+/**
+ * Download URL of the file value: the Directus asset for a file id, an http(s) URL for a
+ * URL value, otherwise null.
+ */
+function getDownloadUrl(): string | null {
+  const value = props.value;
+  const fileId = isItemObject(value) && !Array.isArray(value) ? value.id : value;
+  if (typeof fileId === 'string' && UUID_PATTERN.test(fileId)) {
+    return `/assets/${fileId}?download`;
+  }
+
+  if (typeof props.value === 'string' && (props.value.startsWith('http') || props.value.startsWith('/'))) {
+    return resolveAllowedUrl(props.value, NAVIGATION_PROTOCOLS)?.href ?? null;
+  }
+
+  return null;
+}
+
 // Download file function
 function downloadFile() {
-  if (!props.value) return;
-  
-  let downloadUrl: string;
+  const downloadUrl = getDownloadUrl();
+  if (!downloadUrl) return;
 
-  // If it's a UUID (Directus file), construct the download URL
-  if (fieldType.value === 'uuid' || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(props.value)) {
-    downloadUrl = `/assets/${props.value}?download`;
-  } else if (typeof props.value === 'string' && (props.value.startsWith('http') || props.value.startsWith('/'))) {
-    downloadUrl = props.value;
-  } else {
+  // Browsers ignore the download attribute for other origins and would navigate the editor
+  // away from unsaved changes, so external files open in a new tab without window.opener.
+  if (!isSameOriginUrl(downloadUrl)) {
+    openUrlInNewTab(downloadUrl);
     return;
   }
-  
+
   // Create a temporary link and trigger download
   const link = document.createElement('a');
   link.href = downloadUrl;
@@ -778,15 +773,16 @@ function getUserDisplayName(): string {
   if (!props.value) return '';
   
   // If value is an object with user data
-  if (typeof props.value === 'object' && props.value !== null) {
-    if (props.value.first_name || props.value.last_name) {
-      return `${props.value.first_name || ''} ${props.value.last_name || ''}`.trim();
+  const user = toRecord(props.value);
+  if (user) {
+    if (user.first_name || user.last_name) {
+      return `${user.first_name || ''} ${user.last_name || ''}`.trim();
     }
-    if (props.value.email) {
-      return props.value.email;
+    if (user.email) {
+      return String(user.email);
     }
-    if (props.value.name) {
-      return props.value.name;
+    if (user.name) {
+      return String(user.name);
     }
   }
   
@@ -824,7 +820,7 @@ function getUserColor(): string {
 }
 
 // Relation display helper
-function getRelationDisplay(item: Record<string, unknown>): string {
+function getRelationDisplay(item: unknown): string {
   if (!item) return '';
   
   // If it's just an ID
@@ -833,26 +829,28 @@ function getRelationDisplay(item: Record<string, unknown>): string {
   }
   
   // If it's an object, try to find a display field
-  if (typeof item === 'object') {
+  const record = toRecord(item);
+  if (record) {
     // Common display fields in order of preference
     const displayFields = ['title', 'name', 'label', 'email', 'username', 'id'];
     
     for (const field of displayFields) {
-      if (item[field]) {
-        return String(item[field]);
+      if (record[field]) {
+        return String(record[field]);
       }
     }
     
     // If no common field found, use the first string field
-    for (const key in item) {
-      if (typeof item[key] === 'string' && key !== 'id') {
-        return item[key];
+    for (const key in record) {
+      const fieldValue = record[key];
+      if (typeof fieldValue === 'string' && key !== 'id') {
+        return fieldValue;
       }
     }
     
     // Fallback to ID
-    if (item.id) {
-      return `#${item.id}`;
+    if (record.id) {
+      return `#${record.id}`;
     }
   }
   
@@ -861,6 +859,8 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
 .field-display {
   display: flex;
   align-items: center;
@@ -1003,8 +1003,8 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 }
 
 .image-preview:hover {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--primary-25);
+  border-color: var(--theme--primary);
+  box-shadow: 0 0 0 2px $primary-tint-25;
 }
 
 .image-preview img {
@@ -1191,7 +1191,7 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 
 .slider-fill {
   height: 100%;
-  background-color: var(--primary);
+  background-color: var(--theme--primary);
   border-radius: 2px;
   transition: width 0.2s ease;
 }
@@ -1238,7 +1238,7 @@ function getRelationDisplay(item: Record<string, unknown>): string {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: var(--primary);
+  color: var(--theme--primary);
   cursor: pointer;
   transition: opacity 0.2s;
 }
@@ -1248,7 +1248,7 @@ function getRelationDisplay(item: Record<string, unknown>): string {
 }
 
 .relation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   flex-shrink: 0;
 }
 

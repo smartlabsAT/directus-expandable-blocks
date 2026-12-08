@@ -39,13 +39,21 @@
     <div class="block-main">
       <span class="block-title" :class="{ 'deleted-title': isDeleted }">
         <template v-if="canRead === false">
-          <v-icon name="block" x-small /> No permission
+          <v-icon name="block" x-small /> No access
         </template>
         <template v-else-if="isDeleted">
           Deleted Item
         </template>
         <template v-else>{{ title }}</template>
       </span>
+
+      <v-icon
+        v-if="hasErrors"
+        v-tooltip="'Required fields missing'"
+        name="error"
+        x-small
+        class="eb-error-badge"
+      />
 
       <span v-if="showItemId && !isNew && canRead !== false" class="item-id">
         ID: {{ itemId }}
@@ -66,13 +74,13 @@
       —
     </v-chip>
     <v-chip
-      v-else-if="(usageData?.externalCount > 0) || (usageData?.internalCount > 0) || (usageCount && usageCount > 0)"
+      v-else-if="(usageData?.externalCount ?? 0) > 0 || (usageData?.internalCount ?? 0) > 0 || (usageCount ?? 0) > 0"
       x-small
       class="usage-indicator"
       v-tooltip="usageTooltip"
     >
       <v-icon name="link" x-small />
-      {{ usageData ? (usageData.externalCount + usageData.internalCount) : usageCount }}
+      {{ usageData ? (usageData.externalCount + usageData.internalCount) : usageCount }}{{ usageData?.complete === false ? '+' : '' }}
     </v-chip>
     <div
       v-else-if="hasAnyUsageIndicator"
@@ -126,9 +134,13 @@ interface Props {
     usageCount: number;
     externalCount: number;
     internalCount: number;
+    /** false: places the role cannot read may be missing (R52) - the count is shown as "at least" */
+    complete?: boolean;
   };
   hasAnyUsageIndicator?: boolean;
   canRead?: boolean;
+  /** The block has validation errors (required fields missing) */
+  hasErrors?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -144,18 +156,184 @@ const usageTooltip = computed(() => {
   
   const externalCount = props.usageData?.externalCount || 0;
   const internalCount = props.usageData?.internalCount || 0;
+  const atLeast = props.usageData.complete === false ? 'at least ' : '';
   
   if (externalCount > 0 && internalCount > 0) {
-    return `Used in ${externalCount} other ${externalCount === 1 ? 'place' : 'places'} and ${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
+    return `Used in ${atLeast}${externalCount} other ${externalCount === 1 ? 'place' : 'places'} and ${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
   } else if (externalCount > 0) {
-    return `Used in ${externalCount} other ${externalCount === 1 ? 'place' : 'places'}`;
+    return `Used in ${atLeast}${externalCount} other ${externalCount === 1 ? 'place' : 'places'}`;
   } else {
-    return `Used ${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
+    return `Used ${atLeast}${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
   }
 });
 </script>
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
+/*
+ * Header content styles (moved from the former global interface.scss). Kept before the
+ * component-specific rules below so that equal-specificity ties resolve as before.
+ */
+.block-item.no-permission .block-header .block-title {
+  color: var(--theme--foreground-subdued);
+  font-style: italic;
+}
+
+/*
+ * Drag handle and expand indicator are core <v-icon> roots: their `color` comes from
+ * v-icon's own rule, which out-specified the former global rule. Only the declarations
+ * that applied before the move are kept, so the icons look exactly as before.
+ */
+.drag-handle {
+  cursor: move;
+  transition: color $transition-fast;
+}
+
+.drag-handle:hover {
+  color: var(--theme--foreground);
+}
+
+.icon-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.collection-icon {
+  flex-shrink: 0;
+}
+
+.dirty-indicator {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--theme--primary);
+  border-radius: 50%;
+  border: 2px solid var(--theme--background);
+  box-shadow: 0 0 0 1px var(--theme--primary);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.deleted-indicator {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--danger);
+  border-radius: 50%;
+  border: 2px solid var(--theme--background);
+  box-shadow: 0 0 0 1px var(--danger);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+/* Scoped keyframes: Vue renames them to pulse-<scope id> */
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.1);
+  }
+}
+
+.new-indicator {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--success);
+  border-radius: 50%;
+  border: 2px solid var(--theme--background);
+  box-shadow: 0 0 0 1px var(--success);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.block-info {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.block-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.block-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--theme--foreground);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.block-title.deleted-title {
+  color: var(--theme--foreground-subdued);
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+
+.item-id {
+  font-size: 12px;
+  color: var(--theme--foreground-subdued);
+  white-space: nowrap;
+}
+
+/* Required fields missing in this block */
+.eb-error-badge {
+  --v-icon-color: var(--theme--danger);
+  flex-shrink: 0;
+}
+
+.collection-chip {
+  font-size: 11px !important;
+}
+
+.expand-indicator {
+  transition: color 0.2s;
+  cursor: pointer;
+  margin-left: 8px;
+}
+
+.expand-indicator:hover {
+  color: var(--theme--foreground);
+}
+
+.expand-icon-container {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: absolute;
+  left: 50px;
+}
+
+.block-actions {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/* Component-specific rules */
 .usage-indicator {
   background-color: var(--warning-10);
   color: var(--warning);

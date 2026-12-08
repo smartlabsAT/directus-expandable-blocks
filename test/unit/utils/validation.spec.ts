@@ -13,7 +13,7 @@ describe('validation', () => {
   describe('isValidPrimaryKey', () => {
     it('validates numeric primary keys', () => {
       expect(isValidPrimaryKey(123)).toBe(true);
-      expect(isValidPrimaryKey(0)).toBe(false); // 0 is falsy
+      expect(isValidPrimaryKey(0)).toBe(true); // G4 #3: key presence is != null, 0 is a key (like the string '0')
       expect(isValidPrimaryKey(999999)).toBe(true);
     });
 
@@ -21,6 +21,11 @@ describe('validation', () => {
       expect(isValidPrimaryKey('123')).toBe(true);
       expect(isValidPrimaryKey('uuid-string')).toBe(true);
       expect(isValidPrimaryKey('custom-key')).toBe(true);
+    });
+
+    it('validates the manual primary key "new": Directus marks an unsaved item with "+" only', () => {
+      expect(isValidPrimaryKey('new')).toBe(true);
+      expect(isValidPrimaryKey('+')).toBe(false);
     });
 
     it('validates numeric string primary keys', () => {
@@ -128,7 +133,7 @@ describe('validation', () => {
 
     it('returns false for permanent numeric IDs', () => {
       expect(isTemporaryId(123)).toBe(false);
-      expect(isTemporaryId(0)).toBe(true); // 0 is falsy
+      expect(isTemporaryId(0)).toBe(false); // G4 fix 2 #9: a generated temporary id is a prefixed string, 0 is a key
       expect(isTemporaryId(-1)).toBe(false);
     });
 
@@ -157,6 +162,12 @@ describe('validation', () => {
     it('returns true for existing_ prefixed IDs', () => {
       expect(isExistingLink('existing_1234_0')).toBe(true);
       expect(isExistingLink('existing_5678_1')).toBe(true);
+    });
+
+    it('treats rows staged from a version or pasted value as links and temporary', () => {
+      expect(isExistingLink('existing_staged_0')).toBe(true);
+      expect(isTemporaryId('existing_staged_0')).toBe(true);
+      expect(isTemporaryId('new_staged_0')).toBe(true);
     });
 
     it('returns false for other temporary IDs', () => {

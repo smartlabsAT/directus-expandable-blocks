@@ -15,7 +15,7 @@
     </template>
 
     <!-- Main Content -->
-    <div class="drawer-collection-body">
+    <div ref="drawerBodyRef" class="drawer-collection-body eb-item-selector-drawer" :style="stickyOffsetStyle">
       <!-- Search Panel -->
       <ItemSearchPanel
           v-model:search-query="searchQuery"
@@ -28,7 +28,7 @@
       />
 
       <!-- Search Info Bar with Pagination -->
-      <div class="search-info-bar">
+      <div ref="searchInfoBarEl" class="search-info-bar">
         <div class="results-info">
           <span v-if="searchQuery">
             Showing <strong>{{ totalItems }}</strong> results for <strong>"{{ searchQuery }}"</strong>
@@ -44,7 +44,7 @@
 
         <div class="pagination-controls">
           <v-pagination
-              v-if="totalItems > itemsPerPage && totalPages > 1"
+              v-if="totalPages > 1"
               v-model="currentPageLocal"
               :length="totalPages"
               :total-visible="3"
@@ -88,7 +88,7 @@
       <div v-if="false">
         <v-list-item
             v-for="item in items"
-            :key="item.id || item"
+            :key="getItemKey(item)"
             clickable
             :active="isSelected(item)"
             @click="toggleSelection(item)"
@@ -126,16 +126,16 @@
 
               <!-- Relations/Usage Indicator -->
               <UsagePopover
-                v-if="itemRelations && itemRelations[item.id]"
-                :item-relations="itemRelations[item.id]"
-                :item-id="item.id"
+                v-if="ownValue(itemRelations, getItemKey(item))"
+                :item-relations="ownValue(itemRelations, getItemKey(item)) ?? []"
+                :item-id="getItemKey(item)"
                 @item-click="handleUsageItemClick"
               />
 
               <!-- ID Badge -->
-              <v-chip v-if="showIds && item.id" x-small label class="item-id-badge">
+              <v-chip v-if="showIds && getItemKey(item) != null" x-small label class="item-id-badge">
                 <v-icon name="fingerprint" x-small />
-                {{ item.id }}
+                {{ getItemKey(item) }}
               </v-chip>
 
               <!-- Edit Button -->
@@ -167,7 +167,7 @@
                 <span class="field-label">
                   {{ capitalizeField(getFieldLabel(field)) }}
                   <v-icon 
-                      v-if="isFieldTranslatable ? isFieldTranslatable(field) : false" 
+                      v-if="isFieldTranslatable?.(field) ?? false" 
                       name="translate" 
                       x-small
                       v-tooltip.top="'This field is translatable'"
@@ -192,8 +192,9 @@
           ref="tableRef"
           :items="items"
           :selected-items="selectedItems"
+          :primary-key-field="primaryKeyField"
           :display-fields="displayFields"
-          :collection-name="props.collection"
+          :collection-name="props.collection ?? undefined"
           :available-fields="allAvailableFields"
           :item-relations="itemRelations"
           :show-ids="showIds"
@@ -233,7 +234,7 @@
 
     <!--  Actions -->
     <template #actions>
-      <div class="action-buttons-wrapper">
+      <div class="action-buttons-wrapper eb-item-selector-actions">
       <v-button
           v-if="allowDuplicate"
           :disabled="selectedItems.length === 0"
@@ -261,17 +262,21 @@
 
   <!-- Item Edit Drawer -->
   <ItemEditDrawer
-    v-if="editingItem"
+    v-if="editingItem != null && collection"
     v-model="editDrawerOpen"
     :collection="collection"
-    :primary-key="editingItem.id"
+    :primary-key="getItemKey(editingItem)"
     @refresh="handleEditRefresh"
+    @saved="handleEditSaved"
   />
 </template>
 
 <script setup lang="ts">
-import {ref, computed, watch, onMounted, nextTick} from 'vue';
+import {ref, computed, watch, onMounted} from 'vue';
 import {extractItemTitle} from '../utils/helpers';
+import {useStores} from '@directus/extensions-sdk';
+import {resolvePrimaryKeyField} from '../utils/primary-key';
+import {ownValue} from '../utils/keyed-records';
 import ItemSearchPanel from './ItemSearchPanel.vue';
 import FieldDisplay from './FieldDisplay.vue';
 import UsagePopover from './UsagePopover.vue';
@@ -280,9 +285,13 @@ import ItemEditDrawer from './ItemEditDrawer.vue';
 import ItemSelectorTable from './ItemSelectorTable.vue';
 import { createScopedLogger } from '../utils/logger-wrapper';
 import { useUserPresets } from '../composables/useUserPresets';
+import { useElementBlockSize } from '../composables/useElementBlockSize';
 
 // Create scoped logger for this component
 const logger = createScopedLogger('ItemSelectorDrawer');
+
+/** Root element rendered by Directus' <v-drawer> (same class in Directus 11 and 12). */
+const DRAWER_ELEMENT_SELECTOR = '.v-drawer';
 
 // Initialize user presets
 const userPresets = useUserPresets();
@@ -337,10 +346,23 @@ const emit = defineEmits<{
   'update:selected-language': [language: string];
   'update:sort': [field: string | null, direction: 'asc' | 'desc'];
   'update:items-per-page': [value: number];
+  /** An item was saved in the edit drawer: what the user may update of it can have changed */
+  'item-saved': [item: { collection: string; key: string | number }];
 }>();
 
 // Local state
 const selectedItems = ref<(string | number)[]>([]);
+/**
+ * The rows of the selected items, by key. Like the Directus app's collection drawer the selection is kept
+ * by key across pages and searches, so Link and Copy pass every selected item - not only those of the page
+ * shown (G4 #7). A row listed again (e.g. after it was edited) replaces the one remembered.
+ */
+const selectedRows = new Map<unknown, any>();
+
+// Primary key of the listed collection: rows are selected, keyed and looked up by it
+const { useFieldsStore } = useStores();
+const fieldsStore = useFieldsStore?.();
+const primaryKeyField = computed(() => resolvePrimaryKeyField(fieldsStore, props.collection));
 const searchQuery = ref('');
 const displayFields = ref<string[]>([]);
 const selectedLanguageLocal = ref<string>('');
@@ -355,6 +377,15 @@ const drawerWidth = ref(856);
 const showSearchHelp = ref(false);
 const preferencesInitialized = ref(false);
 const tableRef = ref<InstanceType<typeof ItemSelectorTable> | null>(null);
+const drawerBodyRef = ref<HTMLElement | null>(null);
+const searchInfoBarEl = ref<HTMLElement | null>(null);
+
+// Sticky stacking: the table header sticks below the (sticky) search info bar. The bar
+// height depends on content and Directus version, so it is measured instead of guessed.
+const searchInfoBarBlockSize = useElementBlockSize(searchInfoBarEl);
+const stickyOffsetStyle = computed(() => ({
+  '--eb-search-info-bar-block-size': `${searchInfoBarBlockSize.value}px`,
+}));
 const editingItem = ref<any>(null);
 const editDrawerOpen = ref(false);
 
@@ -471,39 +502,49 @@ function handleClose() {
 // Removed clearSearch - not used
 
 function deselectAll() {
+  clearSelection();
+}
+
+function clearSelection() {
   selectedItems.value = [];
+  selectedRows.clear();
+}
+
+/** Every selected item, also those selected on another page or before a search */
+function selectedFullItems(): any[] {
+  return selectedItems.value.map((key) => selectedRows.get(key) ?? { [primaryKeyField.value]: key });
+}
+
+/** Primary key value of an item (a bare key is its own key). */
+function getItemKey(item: any): any {
+  return item?.[primaryKeyField.value] ?? item;
 }
 
 function isSelected(item: any) {
-  const itemId = item.id || item;
-  return selectedItems.value.includes(itemId);
+  return selectedItems.value.includes(getItemKey(item));
 }
 
 function toggleSelection(item: any) {
-  const itemId = item.id || item;
+  const itemId = getItemKey(item);
   const index = selectedItems.value.indexOf(itemId);
 
   if (index > -1) {
     selectedItems.value.splice(index, 1);
+    selectedRows.delete(itemId);
   } else {
     selectedItems.value.push(itemId);
+    selectedRows.set(itemId, item);
   }
 }
 
+/** Links every selected item (the consumer adds them by key and collection) */
 function handleConfirm() {
-  const selectedFullItems = selectedItems.value
-      .map(itemId => props.items.find(item => item.id === itemId))
-      .filter(item => item !== undefined);
-
-  emit('confirm', selectedFullItems);
+  emit('confirm', selectedFullItems());
 }
 
+/** Copies every selected item (the consumer loads each by key: what the user may not read is skipped) */
 function handleConfirmCopy() {
-  const selectedFullItems = selectedItems.value
-      .map(itemId => props.items.find(item => item.id === itemId))
-      .filter(item => item !== undefined);
-
-  emit('confirmCopy', selectedFullItems);
+  emit('confirmCopy', selectedFullItems());
 }
 
 async function toggleFieldDisplay(field: string) {
@@ -756,15 +797,27 @@ function handleEditRefresh() {
   emit('search', searchQuery.value);
 }
 
+/** Passes on which item the edit drawer saved, e.g. so the block list checks its permission again (G4 #2) */
+function handleEditSaved(item: { collection: string; key: string | number }) {
+  emit('item-saved', item);
+}
+
 function toggleAll(value: boolean) {
+  // Like the Directus app's table: selecting all selects the page shown, deselecting clears everything
+  clearSelection();
   if (value) {
-    // Select all items
-    selectedItems.value = props.items.map(item => item.id || item);
-  } else {
-    // Deselect all
-    selectedItems.value = [];
+    for (const item of props.items) selectedRows.set(getItemKey(item), item);
+    selectedItems.value = props.items.map(item => getItemKey(item));
   }
 }
+
+// A selected item listed again - another page, a search, a refresh after it was edited - is passed as listed last
+watch(() => props.items, (items) => {
+  for (const item of items ?? []) {
+    const key = getItemKey(item);
+    if (selectedRows.has(key)) selectedRows.set(key, item);
+  }
+});
 
 // View mode switcher removed - always table view
 
@@ -877,7 +930,7 @@ function getUserDisplayName(user: any): string {
 // Reset when drawer opens/closes
 watch(() => props.open, async (isOpen) => {
   if (isOpen) {
-    selectedItems.value = [];
+    clearSelection();
     showSearchHelp.value = false;
     
     // Load presets if not already initialized
@@ -945,7 +998,7 @@ watch(() => props.open, async (isOpen) => {
 
 // Reset when collection changes
 watch(() => props.collection, async (collection) => {
-  selectedItems.value = [];
+  clearSelection();
   showSearchHelp.value = false;
   
   if (collection && preferencesInitialized.value) {
@@ -1031,20 +1084,19 @@ watch(searchQuery, async (newQuery) => {
   }
 });
 
-// Watch drawer width and apply it to the actual drawer element
-watch([() => props.open, drawerWidth], ([isOpen, width]) => {
-  if (isOpen) {
-    // Wait for next tick to ensure drawer is rendered
-    nextTick(() => {
-      // Find the drawer element in the DOM
-      const drawer = document.querySelector('.v-drawer');
-      if (drawer) {
-        (drawer as HTMLElement).style.maxWidth = `${width}px`;
-        logger.debug('Applied drawer width directly to element', { width });
-      }
-    });
+// Apply the drawer width to *this* drawer. <v-drawer> does not expose its root element,
+// so it is resolved from our own slot content (template ref) instead of querying the
+// document, which returned whichever drawer came first (e.g. the surrounding item drawer).
+// The ref is only set while the drawer content is rendered, so it also covers opening.
+watch([() => props.open, drawerWidth, drawerBodyRef], ([isOpen, width, drawerBody]) => {
+  if (!isOpen || !drawerBody) return;
+
+  const drawerElement = drawerBody.closest<HTMLElement>(DRAWER_ELEMENT_SELECTOR);
+  if (drawerElement) {
+    drawerElement.style.maxWidth = `${width}px`;
+    logger.debug('Applied drawer width to own drawer element', { width });
   }
-}, { immediate: true });
+}, { flush: 'post' });
 
 // Initialize presets on mount
 onMounted(async () => {
@@ -1090,6 +1142,81 @@ onMounted(async () => {
 
 
 <style scoped lang="scss">
+@use '../styles/tokens' as *;
+
+/*
+ * Drawer body styles (moved from the former global interface.scss). They live next to
+ * the markup so the drawer is styled identically when another extension renders it
+ * (e.g. layout-blocks via the /shared entry). Kept before the component-specific
+ * rules below so that equal-specificity ties resolve as before.
+ */
+.drawer-collection-body {
+  /* Offset of the drawer's own sticky header inside our scroll container (0 on 12.x) */
+  --eb-drawer-sticky-top: 0px;
+
+  padding-left: var(--content-padding);
+  padding-right: var(--content-padding);
+  display: flex;
+  flex-direction: column;
+}
+
+/*
+ * Directus 11.x renders the drawer header-bar as a sticky sibling inside the same
+ * scroll container (<main>); 12.x renders it above that container. The value mirrors
+ * the header-bar geometry (inset-block-start: -1px, block-size: header height +
+ * border) and core's own `--layout-offset-top: calc(var(--header-bar-height) - 1px)`.
+ */
+.header-bar ~ .drawer-collection-body {
+  --eb-drawer-sticky-top: calc(var(--header-bar-height) + var(--theme--header--border-width, 0px) - 1px);
+}
+
+/* Empty, error and search-issue notices */
+.v-notice {
+  margin: 80px 24px;
+}
+
+.search-info-bar {
+  position: sticky;
+  top: var(--eb-drawer-sticky-top);
+  z-index: 10;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 24px;
+  background-color: var(--background-normal-alt);
+  border-bottom: 1px solid var(--theme--border-color-subdued);
+  gap: 16px;
+  border-radius: var(--theme--border-radius);
+}
+
+.search-info-bar .results-info {
+  font-size: 12px;
+  color: var(--theme--foreground-subdued);
+}
+
+.search-info-bar .results-info span {
+  font-weight: 600;
+}
+
+.search-info-bar .pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selection-info-inline a.deselect-link {
+  color: var(--theme--primary);
+  cursor: pointer;
+  text-decoration: none;
+  transition: color var(--fast);
+  margin: 0 4px;
+}
+
+.selection-info-inline a.deselect-link:hover {
+  color: $primary-tint-75;
+  text-decoration: underline;
+}
+
 /* Translation icon in field labels */
 
 /* Bold text in search info */
@@ -1097,7 +1224,7 @@ onMounted(async () => {
   font-weight: 800;
 }
 .field-translation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   opacity: 0.7;
   margin-left: 4px;
   vertical-align: middle;

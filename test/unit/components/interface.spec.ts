@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils';
+import { nextTick, ref } from 'vue';
 import InterfaceComponent from '@/interface.vue';
+import DeleteConfirmationDialog from '@/components/DeleteConfirmationDialog.vue';
 
 // Mock child components
 const mockComponents = {
@@ -78,6 +79,14 @@ const mockComponents = {
   }
 };
 
+/** Usage answer of the mocked checkItemUsage: the item is used nowhere */
+const NO_USAGE = {
+  totalCount: 0,
+  currentPageUsage: false,
+  locations: [],
+  canDelete: true
+};
+
 // Mock composable
 const mockExpandableBlocks = {
   // State
@@ -87,6 +96,10 @@ const mockExpandableBlocks = {
   deleteDialog: ref(false),
   itemToDelete: ref(null),
   deletedItemsCount: ref(0),
+  loadFailed: ref(false),
+  versionLocked: ref(false),
+  listTruncated: ref(false),
+  relationUnavailable: ref(false),
   mergedOptions: ref({
     compactMode: false,
     isAllowedDuplicate: true,
@@ -123,15 +136,12 @@ const mockExpandableBlocks = {
   toggleExpand: vi.fn(),
   updateItem: vi.fn(),
   addNewItem: vi.fn(),
-  showDeleteDialog: vi.fn(),
-  confirmDeleteItem: vi.fn(),
   deleteItemWithConfirmation: vi.fn(),
-  checkItemUsage: vi.fn().mockResolvedValue({
-    totalCount: 0,
-    currentPageUsage: false,
-    locations: [],
-    canDelete: true
-  }),
+  hasClearTarget: vi.fn(() => true),
+  permanentDeleteBlocker: vi.fn(() => null),
+  captureScope: vi.fn(() => ({ primaryKey: '1', versionKey: null, generation: 0 })),
+  checkItemUsage: vi.fn().mockResolvedValue(NO_USAGE),
+  loadUsageTitles: vi.fn(async (usageInfo: unknown) => usageInfo),
   duplicateItem: vi.fn(),
   discardChanges: vi.fn(),
   updateItemStatus: vi.fn(),
@@ -150,6 +160,7 @@ const mockExpandableBlocks = {
   getBlockUsageData: vi.fn(() => null),
   hasAnyUsageIndicator: false,
   loadBlockUsageData: vi.fn(),
+  usageKeySignature: ref(''),
   shouldShowCollectionName: ref(true),
   allowStatusChange: ref(true),
   canAddBlocks: ref(true),
@@ -157,6 +168,7 @@ const mockExpandableBlocks = {
   canSort: ref(true),
   canDelete: ref(true),
   canDuplicate: ref(true),
+  canCreateCollection: vi.fn(() => true),
   allowedCollectionsWithPermissions: ref([
     { collection: 'content_text', name: 'Text Block' }
   ]),
@@ -199,6 +211,10 @@ describe('interface.vue', () => {
     mockExpandableBlocks.loading.value = {};
     mockExpandableBlocks.deleteDialog.value = false;
     mockExpandableBlocks.canAddMoreBlocks.value = true;
+    mockExpandableBlocks.loadFailed.value = false;
+    mockExpandableBlocks.versionLocked.value = false;
+    mockExpandableBlocks.listTruncated.value = false;
+    mockExpandableBlocks.relationUnavailable.value = false;
   });
 
   describe('Rendering', () => {
@@ -250,13 +266,114 @@ describe('interface.vue', () => {
     });
   });
 
+  describe('Add Existing copy button (create permission, #9)', () => {
+    const defaultOptions = { ...mockExpandableBlocks.mergedOptions.value };
+    afterEach(() => {
+      mockExpandableBlocks.mergedOptions.value = { ...defaultOptions };
+      mockExpandableBlocks.canCreateCollection.mockReset().mockReturnValue(true);
+    });
+
+    const drawerFor = async (collection: string, options: Record<string, unknown> = {}) => {
+      mockExpandableBlocks.mergedOptions.value = { ...mockExpandableBlocks.mergedOptions.value, ...options };
+      const wrapper = createWrapper();
+      (wrapper.vm as any).itemSelector.selectedCollection.value = collection;
+      await wrapper.vm.$nextTick();
+      return wrapper.findComponent({ name: 'ItemSelectorDrawer' });
+    };
+
+    it('offers copies only for a collection the user may create items in', async () => {
+      mockExpandableBlocks.canCreateCollection.mockImplementation((collection: string) => collection === 'content_text');
+
+      expect((await drawerFor('content_text')).props('allowDuplicate')).toBe(true);
+      expect((await drawerFor('read_only_blocks')).props('allowDuplicate')).toBe(false);
+    });
+
+    it('keeps the option as a second gate', async () => {
+      mockExpandableBlocks.canCreateCollection.mockReturnValue(true);
+
+      expect((await drawerFor('content_text', { allowDuplicateExisting: false })).props('allowDuplicate')).toBe(false);
+    });
+  });
+
+  describe('Failed load', () => {
+    it('says the blocks could not be loaded and locks editing', () => {
+      mockExpandableBlocks.loadFailed.value = true;
+
+      const wrapper = createWrapper();
+
+      expect(wrapper.find('.load-failed-notice').text()).toContain('Blocks could not be loaded');
+      expect(wrapper.findComponent({ name: 'block-list' }).props('disabled')).toBe(true);
+      expect(wrapper.findComponent({ name: 'add-block-button' }).props('disabled')).toBe(true);
+    });
+
+    it('names the content version instead of a reload when the list cannot be matched in it (Fix round 1 #2)', () => {
+      mockExpandableBlocks.loadFailed.value = true;
+      mockExpandableBlocks.versionLocked.value = true;
+
+      const wrapper = createWrapper();
+
+      const notice = wrapper.find('.load-failed-notice').text();
+      expect(notice).toContain('cannot be edited in this content version');
+      expect(notice).not.toContain('Reload the page');
+      expect(wrapper.findComponent({ name: 'block-list' }).props('disabled')).toBe(true);
+    });
+  });
+
+  describe('A list cut at the server\'s QUERY_LIMIT_MAX (final review #2)', () => {
+    it('says that the field cannot be edited here, without reload advice, and locks editing', () => {
+      mockExpandableBlocks.loadFailed.value = true;
+      mockExpandableBlocks.listTruncated.value = true;
+
+      const wrapper = createWrapper();
+
+      const notice = wrapper.find('.load-failed-notice').text();
+      expect(notice).toContain('This field holds more blocks than the server returns at once (QUERY_LIMIT_MAX)');
+      expect(notice).not.toContain('Reload the page');
+      expect(wrapper.findComponent({ name: 'block-list' }).props('disabled')).toBe(true);
+    });
+  });
+
+  describe('Unresolvable relation', () => {
+    it('names missing permissions as a cause, as Directus hides the relation from such roles', () => {
+      mockExpandableBlocks.relationUnavailable.value = true;
+
+      const wrapper = createWrapper();
+      const notice = wrapper.find('.relation-unavailable-notice');
+
+      expect(notice.text()).toContain('not configured correctly');
+      expect(notice.text()).toContain("you don't have permission");
+      expect(notice.text()).not.toContain('is not a Many-to-Any relation');
+      expect(wrapper.find('.block-list').exists()).toBe(false);
+    });
+  });
+
   describe('Delete Dialog', () => {
+    it('names the parent item whose primary key is 0 as the current page (G4 fix 2 #10)', () => {
+      const wrapper = createWrapper({ primaryKey: 0 });
+
+      expect(wrapper.findComponent({ name: 'DeleteConfirmationDialog' }).props('currentPageId')).toBe(0);
+    });
+
     it('shows delete dialog component', async () => {
       const wrapper = createWrapper();
       
       // DeleteConfirmationDialog component should exist
       const deleteDialog = wrapper.findComponent({ name: 'DeleteConfirmationDialog' });
       expect(deleteDialog.exists()).toBe(true);
+    });
+
+    it('checks whether "Delete permanently" is available once per change, not on every render (internal review minor 2)', async () => {
+      mockExpandableBlocks.itemToDelete.value = { item: { id: '1', collection: 'test', item: {} }, index: 0 };
+      const wrapper = createWrapper();
+      await nextTick();
+      const initialCalls = mockExpandableBlocks.permanentDeleteBlocker.mock.calls.length;
+      expect(initialCalls).toBeGreaterThan(0);
+
+      await wrapper.setProps({ disabled: true });
+      await wrapper.setProps({ disabled: false });
+
+      expect(mockExpandableBlocks.permanentDeleteBlocker.mock.calls.length).toBe(initialCalls);
+      mockExpandableBlocks.itemToDelete.value = null;
     });
 
     it('handles delete confirmation correctly', async () => {
@@ -273,7 +390,7 @@ describe('interface.vue', () => {
       // Simulate confirm event from dialog
       await deleteDialog.vm.$emit('confirm', {
         deleteContent: true,
-        selectedLocations: []
+        otherUsages: 0
       });
       
       await wrapper.vm.$nextTick();
@@ -297,6 +414,404 @@ describe('interface.vue', () => {
       
       // Check that the dialog component exists
       expect(deleteDialog.exists()).toBe(true);
+    });
+
+    describe('usage check (#3)', () => {
+      // A is used only on this page, B on this page and in two other pages
+      const usedHereOnly = {
+        totalCount: 1,
+        currentPageUsage: true,
+        locations: [{ collection: 'pages', id: 1, field: 'content_blocks' }],
+        canDelete: true
+      };
+      const usedInTwoOtherPages = {
+        totalCount: 3,
+        currentPageUsage: true,
+        locations: [
+          { collection: 'pages', id: 1, field: 'content_blocks' },
+          { collection: 'pages', id: 50, field: 'content_blocks' },
+          { collection: 'pages', id: 51, field: 'content_blocks' }
+        ],
+        canDelete: false
+      };
+      const blockA = { id: 'a', collection: 'content_text', item: { id: 1, title: 'Block A' } };
+      const blockB = { id: 'b', collection: 'content_text', item: { id: 2, title: 'Block B' } };
+
+      /** Answers the pending usage check of a block (they answer in the order the test chooses) */
+      let answer: (block: { id: string }, usage: typeof NO_USAGE | typeof usedHereOnly | typeof usedInTwoOtherPages) => Promise<void>;
+
+      beforeEach(() => {
+        mockExpandableBlocks.itemToDelete.value = null;
+        const pending = new Map<string, (usage: unknown) => void>();
+        mockExpandableBlocks.checkItemUsage.mockImplementation((block: { id: string }) =>
+          new Promise((resolve) => pending.set(block.id, resolve)));
+        answer = async (block, usage) => {
+          pending.get(block.id)!(usage);
+          await flushPromises();
+        };
+      });
+
+      afterEach(() => {
+        mockExpandableBlocks.checkItemUsage.mockResolvedValue(NO_USAGE);
+        mockExpandableBlocks.itemToDelete.value = null;
+        mockExpandableBlocks.deleteDialog.value = false;
+      });
+
+      async function requestDelete(wrapper: VueWrapper, block: typeof blockA, index: number) {
+        wrapper.findComponent({ name: 'block-list' }).vm.$emit('delete', block, index);
+        await flushPromises();
+      }
+      const dialogOf = (wrapper: VueWrapper) => wrapper.findComponent(DeleteConfirmationDialog);
+      const buttonsOf = (wrapper: VueWrapper) => dialogOf(wrapper).findAll('button').map((button) => button.text());
+      const shownState = (wrapper: VueWrapper) => {
+        const dialog = dialogOf(wrapper);
+        return {
+          open: dialog.props('modelValue'),
+          target: (dialog.props('item') as { id: string } | null)?.id ?? null,
+          loading: dialog.props('loading'),
+          usage: dialog.props('usageInfo')
+        };
+      };
+
+      it('opens the dialog at once with the check loading; "Delete permanently" cannot be confirmed before the answer', async () => {
+        const wrapper = createWrapper();
+
+        await requestDelete(wrapper, blockA, 0);
+
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: true, usage: null });
+        expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+        // A confirm that still arrives is refused, the dialog stays open
+        dialogOf(wrapper).vm.$emit('confirm', { deleteContent: true, otherUsages: 0 });
+        await flushPromises();
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+        expect(shownState(wrapper).open).toBe(true);
+
+        await answer(blockA, usedHereOnly);
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: false, usage: usedHereOnly });
+      });
+
+      it('A then B, A answers first: the dialog keeps loading for B; B\'s other usages must be acknowledged before it is deleted', async () => {
+        const wrapper = createWrapper();
+        await requestDelete(wrapper, blockA, 0);
+        await requestDelete(wrapper, blockB, 1);
+
+        await answer(blockA, usedHereOnly);
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'b', loading: true, usage: null });
+        expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+
+        await answer(blockB, usedInTwoOtherPages);
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'b', loading: false, usage: usedInTwoOtherPages });
+        const dialog = dialogOf(wrapper);
+        await dialog.findAll('input[type="radio"]')[1].setValue(true);
+        expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+        const checkboxes = dialog.findAll('input.location-checkbox');
+        expect(checkboxes).toHaveLength(2);
+        for (const checkbox of checkboxes) await checkbox.trigger('change');
+        const confirm = dialog.findAll('button').find((button) => button.text() === 'Force Delete');
+        await confirm!.trigger('click');
+        // The usage is checked again before the item is deleted (R42)
+        await answer(blockB, usedInTwoOtherPages);
+
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledTimes(1);
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+          blockB,
+          1,
+          expect.objectContaining({ deleteContent: true, otherUsages: 2 })
+        );
+      });
+
+      it('B answers first, then A: the dialog keeps B\'s usage', async () => {
+        const wrapper = createWrapper();
+        await requestDelete(wrapper, blockA, 0);
+        await requestDelete(wrapper, blockB, 1);
+
+        await answer(blockB, usedInTwoOtherPages);
+        await answer(blockA, usedHereOnly);
+
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'b', loading: false, usage: usedInTwoOtherPages });
+        await dialogOf(wrapper).findAll('input[type="radio"]')[1].setValue(true);
+        expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+      });
+
+      it('shows a failed check only for the block it was made for', async () => {
+        let failA: (error: Error) => void = () => {};
+        mockExpandableBlocks.checkItemUsage.mockImplementationOnce(() =>
+          new Promise((_resolve, reject) => { failA = reject; }));
+        const wrapper = createWrapper();
+        await requestDelete(wrapper, blockA, 0);
+        await requestDelete(wrapper, blockB, 1);
+
+        failA(new Error('Network Error'));
+        await flushPromises();
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'b', loading: true, usage: null });
+        expect(dialogOf(wrapper).props('error')).toBeNull();
+
+        mockExpandableBlocks.checkItemUsage.mockImplementationOnce(() => Promise.reject(new Error('Network Error')));
+        await requestDelete(wrapper, blockA, 0);
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: false, usage: null });
+        expect(dialogOf(wrapper).props('error')).toBe('Failed to check item usage. Please try again.');
+        expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+      });
+
+      it('refuses "Delete permanently" after a failed check; unassigning stays possible', async () => {
+        mockExpandableBlocks.checkItemUsage.mockImplementationOnce(() => Promise.reject(new Error('Network Error')));
+        const wrapper = createWrapper();
+        await requestDelete(wrapper, blockA, 0);
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: false, usage: null });
+
+        dialogOf(wrapper).vm.$emit('confirm', { deleteContent: true, otherUsages: 0 });
+        await flushPromises();
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+        expect(shownState(wrapper).open).toBe(true);
+
+        dialogOf(wrapper).vm.$emit('confirm', { deleteContent: false, otherUsages: 0 });
+        await flushPromises();
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledTimes(1);
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+          blockA,
+          0,
+          expect.objectContaining({ deleteContent: false })
+        );
+      });
+
+      it('runs a double-clicked confirm once', async () => {
+        let finishDelete: () => void = () => {};
+        mockExpandableBlocks.deleteItemWithConfirmation.mockImplementationOnce(() =>
+          new Promise<void>((resolve) => { finishDelete = resolve; }));
+        const wrapper = createWrapper();
+        await requestDelete(wrapper, blockA, 0);
+        await answer(blockA, usedHereOnly);
+        await dialogOf(wrapper).findAll('input[type="radio"]')[1].setValue(true);
+        const confirm = dialogOf(wrapper).findAll('button').find((button) => button.text() === 'Delete Permanently')!;
+
+        // Both clicks land before the dialog re-renders
+        void confirm.trigger('click');
+        void confirm.trigger('click');
+        await flushPromises();
+        // One check again before the item is deleted (R42)
+        expect(mockExpandableBlocks.checkItemUsage).toHaveBeenCalledTimes(2);
+        await answer(blockA, usedHereOnly);
+        finishDelete();
+        await flushPromises();
+
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledTimes(1);
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+          blockA,
+          0,
+          expect.objectContaining({ deleteContent: true, otherUsages: 0 })
+        );
+      });
+
+      it.each([
+        ['cancelled', (wrapper: VueWrapper) => dialogOf(wrapper).findAll('button')[0].trigger('click')],
+        ['closed by the dialog itself (overlay)', (wrapper: VueWrapper) => {
+          dialogOf(wrapper).vm.$emit('update:modelValue', false);
+          return flushPromises();
+        }]
+      ])('stays closed when the answer arrives after it was %s while loading', async (_case, close) => {
+        const wrapper = createWrapper();
+        await requestDelete(wrapper, blockA, 0);
+
+        await close(wrapper);
+        await answer(blockA, usedHereOnly);
+
+        expect(shownState(wrapper)).toEqual({ open: false, target: null, loading: false, usage: null });
+        // A confirm that still arrives does nothing
+        dialogOf(wrapper).vm.$emit('confirm', { deleteContent: false, otherUsages: 0 });
+        await flushPromises();
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+      });
+
+      describe('"Delete permanently" checks the usage again before the item is deleted (R42)', () => {
+        const usedHereAndOnPage60 = {
+          totalCount: 2,
+          currentPageUsage: true,
+          locations: [
+            { collection: 'pages', id: 1, field: 'content_blocks' },
+            { collection: 'pages', id: 60, field: 'content_blocks' }
+          ],
+          canDelete: false
+        };
+
+        async function confirmDeletePermanently(wrapper: VueWrapper, buttonText = 'Delete Permanently') {
+          await dialogOf(wrapper).findAll('input[type="radio"]')[1].setValue(true);
+          await dialogOf(wrapper).findAll('button').find((button) => button.text() === buttonText)!.trigger('click');
+          await flushPromises();
+        }
+
+        it('deletes only once the new answer is the same as the one shown', async () => {
+          const wrapper = createWrapper();
+          await requestDelete(wrapper, blockA, 0);
+          await answer(blockA, usedHereOnly);
+
+          await confirmDeletePermanently(wrapper);
+          expect(mockExpandableBlocks.checkItemUsage).toHaveBeenCalledTimes(2);
+          expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: true, usage: usedHereOnly });
+          expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+
+          await answer(blockA, { ...usedHereOnly, locations: [...usedHereOnly.locations] });
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledTimes(1);
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+            blockA,
+            0,
+            expect.objectContaining({ deleteContent: true, otherUsages: 0 })
+          );
+          expect(shownState(wrapper).open).toBe(false);
+        });
+
+        it('deletes nothing when the item was linked elsewhere meanwhile: shows the new usage and asks again', async () => {
+          const wrapper = createWrapper();
+          await requestDelete(wrapper, blockA, 0);
+          await answer(blockA, usedHereOnly);
+
+          await confirmDeletePermanently(wrapper);
+          await answer(blockA, usedHereAndOnPage60);
+
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+          expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: false, usage: usedHereAndOnPage60 });
+          expect(dialogOf(wrapper).props('recheck')).toBe('changed');
+          // Back to "Unassign"; page 60 has to be acknowledged before the item can be deleted
+          expect(buttonsOf(wrapper)).toEqual(['Cancel', 'Unassign']);
+          await dialogOf(wrapper).findAll('input[type="radio"]')[1].setValue(true);
+          expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+          await dialogOf(wrapper).find('input.location-checkbox').trigger('change');
+          await dialogOf(wrapper).findAll('button').find((button) => button.text() === 'Force Delete')!.trigger('click');
+          await flushPromises();
+          await answer(blockA, usedHereAndOnPage60);
+
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledTimes(1);
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+            blockA,
+            0,
+            expect.objectContaining({ deleteContent: true, otherUsages: 1 })
+          );
+        });
+
+        it('deletes nothing when the dialog is cancelled while the usage is checked again', async () => {
+          const wrapper = createWrapper();
+          await requestDelete(wrapper, blockA, 0);
+          await answer(blockA, usedHereOnly);
+          await confirmDeletePermanently(wrapper);
+
+          await dialogOf(wrapper).findAll('button')[0].trigger('click');
+          await answer(blockA, usedHereOnly);
+
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+          expect(shownState(wrapper)).toEqual({ open: false, target: null, loading: false, usage: null });
+        });
+
+        it('deletes nothing when the usage cannot be checked again; deleting at own risk needs its acknowledgement (Fix round 1 #3)', async () => {
+          // What checkItemUsage answers when the check fails: it does not reject
+          const unchecked = {
+            totalCount: 0,
+            currentPageUsage: false,
+            locations: [],
+            canDelete: true,
+            hasUncheckedUsage: true,
+            uncheckedReason: 'check-failed'
+          };
+          const wrapper = createWrapper();
+          await requestDelete(wrapper, blockA, 0);
+          await answer(blockA, usedHereOnly);
+
+          await confirmDeletePermanently(wrapper);
+          await answer(blockA, unchecked as unknown as typeof usedHereOnly);
+
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+          expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: false, usage: unchecked });
+          expect(dialogOf(wrapper).props('recheck')).toBe('unverified');
+          expect(dialogOf(wrapper).text()).toContain('could not be checked again');
+          expect(dialogOf(wrapper).text()).not.toContain('The usage of this item changed');
+
+          // Own risk acknowledged and still not checkable: the delete runs
+          await dialogOf(wrapper).findAll('input[type="radio"]')[1].setValue(true);
+          expect(buttonsOf(wrapper)).toEqual(['Cancel']);
+          await dialogOf(wrapper).find('.risk-checkbox input').setValue(true);
+          await dialogOf(wrapper).findAll('button').find((button) => button.text() === 'Delete at Own Risk')!.trigger('click');
+          await flushPromises();
+          await answer(blockA, unchecked as unknown as typeof usedHereOnly);
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledTimes(1);
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+            blockA,
+            0,
+            expect.objectContaining({ deleteContent: true })
+          );
+        });
+
+        it('deletes nothing when the check fails again; unassigning stays possible', async () => {
+          const wrapper = createWrapper();
+          await requestDelete(wrapper, blockA, 0);
+          await answer(blockA, usedHereOnly);
+          mockExpandableBlocks.checkItemUsage.mockImplementationOnce(() => Promise.reject(new Error('Network Error')));
+
+          await confirmDeletePermanently(wrapper);
+
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+          expect(shownState(wrapper)).toEqual({ open: true, target: 'a', loading: false, usage: null });
+          expect(dialogOf(wrapper).props('recheck')).toBe('unverified');
+          expect(dialogOf(wrapper).props('error')).toBe('Failed to check item usage. Please try again.');
+          dialogOf(wrapper).vm.$emit('confirm', { deleteContent: false, otherUsages: 0 });
+          await flushPromises();
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+            blockA,
+            0,
+            expect.objectContaining({ deleteContent: false })
+          );
+        });
+
+        it('deletes nothing when the view is left while the usage is checked again (G3 fix 2 #8)', async () => {
+          const wrapper = createWrapper();
+          await requestDelete(wrapper, blockA, 0);
+          await answer(blockA, usedHereOnly);
+          await confirmDeletePermanently(wrapper);
+
+          // Browser Back: the interface is unmounted, then the unchanged answer arrives
+          wrapper.unmount();
+          await answer(blockA, usedHereOnly);
+
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).not.toHaveBeenCalled();
+        });
+
+        it('unassigns without checking again', async () => {
+          const wrapper = createWrapper();
+          await requestDelete(wrapper, blockA, 0);
+          await answer(blockA, usedHereOnly);
+
+          await dialogOf(wrapper).findAll('button').find((button) => button.text() === 'Unassign')!.trigger('click');
+          await flushPromises();
+
+          expect(mockExpandableBlocks.checkItemUsage).toHaveBeenCalledTimes(1);
+          expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+            blockA,
+            0,
+            expect.objectContaining({ deleteContent: false })
+          );
+        });
+      });
+
+      it('keeps a dialog opened while the confirmed action of the previous one still runs', async () => {
+        let finishDelete: () => void = () => {};
+        mockExpandableBlocks.deleteItemWithConfirmation.mockImplementationOnce(() =>
+          new Promise<void>((resolve) => { finishDelete = resolve; }));
+        const wrapper = createWrapper();
+        await requestDelete(wrapper, blockA, 0);
+        await answer(blockA, usedHereOnly);
+        await dialogOf(wrapper).findAll('button').find((button) => button.text() === 'Unassign')!.trigger('click');
+        expect(mockExpandableBlocks.deleteItemWithConfirmation).toHaveBeenCalledWith(
+          blockA,
+          0,
+          expect.objectContaining({ deleteContent: false })
+        );
+
+        await requestDelete(wrapper, blockB, 1);
+        finishDelete();
+        await flushPromises();
+
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'b', loading: true, usage: null });
+        await answer(blockB, usedInTwoOtherPages);
+        expect(shownState(wrapper)).toEqual({ open: true, target: 'b', loading: false, usage: usedInTwoOtherPages });
+      });
     });
   });
 
@@ -360,6 +875,22 @@ describe('interface.vue', () => {
       // we check that the deleteDialog becomes visible after the event
       await wrapper.vm.$nextTick();
       // The dialog should be shown after usage check
+    });
+
+    it('opens no delete dialog and checks no usage for a block whose item after saving is unclear (R13)', async () => {
+      const wrapper = createWrapper();
+      const blockList = wrapper.findComponent({ name: 'block-list' });
+      const item = { id: '7', collection: 'content_text', item: { id: 11 } };
+      mockExpandableBlocks.hasClearTarget.mockReturnValueOnce(false);
+      mockExpandableBlocks.itemToDelete.value = null;
+
+      await blockList.vm.$emit('delete', item, 0);
+      await flushPromises();
+
+      expect(mockExpandableBlocks.hasClearTarget).toHaveBeenCalledWith(item);
+      expect(mockExpandableBlocks.checkItemUsage).not.toHaveBeenCalled();
+      expect(mockExpandableBlocks.deleteDialog.value).toBe(false);
+      expect(mockExpandableBlocks.itemToDelete.value).toBeNull();
     });
 
     it('calls onSort when block-list emits sort', async () => {

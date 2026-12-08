@@ -13,14 +13,18 @@
         <block-item
           :item="item"
           :is-expanded="expandedItems.includes(getItemId(item))"
-          :loading="loading[getItemId(item)] || false"
+          :loading="ownValue(loading, getItemId(item)) || false"
           :fields="getFieldsForItem(item)"
           :disabled="disabled"
           :compact-mode="compactMode"
-          :can-read="canReadItem(item)"
-          :can-update="canUpdateItem(item)"
+          :can-read="hasAccess(item)"
+          :can-update="canEditItem(item)"
+          :read-only-reason="readOnlyReason(item)"
           :is-deleted="isDeletedItem(item)"
           :usage-data="getBlockUsageData(item)"
+          :validation-errors="getBlockErrors(item)"
+          :primary-key-field="getItemPrimaryKeyField(item)"
+          :is-new="willBeCreated(item)"
           @toggle-expand="$emit('toggle-expand', getItemId(item))"
           @update-item="$emit('update-item', index, $event)"
         >
@@ -30,7 +34,7 @@
               :disabled="disabled"
               :collection-icon="getCollectionIcon(item)"
               :is-new="isNewItem(item)"
-              :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item), item.item)) || isDeletedItem(item)"
+              :is-dirty="isBlockDirty(getItemId(item)) || isDeletedItem(item)"
               :is-deleted="isDeletedItem(item)"
               :title="getItemTitle(item)"
               :collection-name="getCollectionName(item)"
@@ -41,29 +45,32 @@
               :usage-count="getBlockUsageData(item)?.usageCount || 0"
               :usage-data="getBlockUsageData(item)"
               :has-any-usage-indicator="hasAnyUsageIndicator"
-              :can-read="canReadItem(item)"
+              :can-read="hasAccess(item)"
+              :has-errors="getBlockErrors(item).length > 0"
               @toggle-expand="$emit('toggle-expand', getItemId(item))"
             >
               <template #status>
                 <block-status
-                  v-if="hasStatusField(item) || canReadItem(item) === false"
-                  :has-status="hasStatusField(item) && canReadItem(item) !== false"
+                  v-if="hasStatusField(item) || !hasAccess(item)"
+                  :has-status="hasStatusField(item) && hasAccess(item)"
                   :compact-mode="compactMode"
-                  :current-status="canReadItem(item) === false ? 'unknown' : getItemStatus(item)"
-                  :status-label="canReadItem(item) === false ? '—' : getStatusLabel(getItemStatus(item))"
+                  :current-status="hasAccess(item) ? getItemStatus(item) : 'unknown'"
+                  :status-label="hasAccess(item) ? getStatusLabel(getItemStatus(item)) : '—'"
                   :statuses="availableStatuses"
-                  :allow-change="allowStatusChange && canUpdateItem(item)"
+                  :allow-change="allowStatusChange && !disabled && hasAccess(item) && canEditStatus(item)"
                   @update-status="$emit('update-status', item, index, $event)"
                 />
               </template>
 
               <template #actions>
                 <block-actions
-                  :allow-duplicate="allowDuplicate && canUpdateItem(item)"
-                  :allow-delete="allowDelete && canDeleteItem(item)"
-                  :is-dirty="(canReadItem(item) && isBlockDirty(getItemId(item), item.item)) || isDeletedItem(item)"
+                  :allow-duplicate="allowDuplicate && hasAccess(item) && canCreateItem(item) && hasClearTarget(item)"
+                  :allow-delete="allowDelete && hasAccess(item) && canDeleteItem(item) && hasClearTarget(item)"
+                  :is-dirty="(isBlockDirty(getItemId(item)) && hasSavedState(item)) || isDeletedItem(item)"
                   :is-deleted="isDeletedItem(item)"
                   :is-new="isNewItem(item)"
+                  :restricted="!hasAccess(item)"
+                  :disabled="disabled"
                   @duplicate="$emit('duplicate', item, index)"
                   @discard-changes="$emit('discard-changes', item, index)"
                   @unlink="$emit('unlink', item, index)"
@@ -79,7 +86,8 @@
                 <nested-blocks
                   v-if="fieldValue && fieldValue.length > 0"
                   :blocks="fieldValue"
-                  :title="formatFieldName(fieldName)"
+                  :title="formatFieldName(String(fieldName))"
+                  :new-items="willBeCreated(item)"
                 />
               </div>
             </template>
@@ -104,6 +112,9 @@ import BlockStatus from './BlockStatus.vue';
 import BlockActions from './BlockActions.vue';
 import NestedBlocks from './NestedBlocks.vue';
 import type { JunctionRecord } from '../types';
+import { isExistingLink } from '../utils/validation';
+import type { ReadOnlyReason } from '../utils/read-only-reason';
+import { ownValue } from '../utils/keyed-records';
 
 interface Props {
   modelValue: JunctionRecord[];
@@ -145,7 +156,18 @@ const emit = defineEmits<{
 const getItemId = (item: JunctionRecord) => props.expandableBlocks.getItemId(item);
 const getActualItemId = (item: JunctionRecord) => props.expandableBlocks.getActualItemId(item);
 const isNewItem = (item: JunctionRecord) => props.expandableBlocks.isNewItem(item);
-const isBlockDirty = (itemId: string, itemData: any) => props.expandableBlocks.isBlockDirty(itemId, itemData);
+/** The block's item does not exist yet: it is created on save (linked existing items do exist) */
+const willBeCreated = (item: JunctionRecord) => isNewItem(item) && !isExistingLink(item.id);
+/** Discard returns to the loaded state, or to the state of an item when it was linked */
+const hasSavedState = (item: JunctionRecord) => !willBeCreated(item);
+/** Primary key field of the block's collection (older instances without it: BlockItem's default) */
+const getItemPrimaryKeyField = (item: JunctionRecord): string | undefined =>
+  props.expandableBlocks.getItemPrimaryKeyField?.(item.collection);
+/**
+ * Whether a block differs from its saved state. A block the user cannot see only does so through a
+ * staged change of what it points to (G1-3 #8): it shows the marker and offers Discard as well.
+ */
+const isBlockDirty = (itemId: string) => props.expandableBlocks.isBlockDirty(itemId);
 const getItemTitle = (item: JunctionRecord) => props.expandableBlocks.getItemTitle(item);
 const getCollectionName = (item: JunctionRecord) => props.expandableBlocks.getCollectionName(item);
 const getCollectionIcon = (item: JunctionRecord) => props.expandableBlocks.getCollectionIcon(item);
@@ -158,9 +180,26 @@ const getM2AFields = (item: JunctionRecord) => props.expandableBlocks.getM2AFiel
 const formatFieldName = (fieldName: string) => props.expandableBlocks.formatFieldName(fieldName);
 const getBlockUsageData = (item: JunctionRecord) => props.expandableBlocks.getBlockUsageData(item);
 const canReadItem = (item: JunctionRecord) => props.expandableBlocks.canReadItem(item);
-const canUpdateItem = (item: JunctionRecord) => props.expandableBlocks.canUpdateItem(item);
+/** Duplicating creates a new item in the block's collection */
+const canCreateItem = (item: JunctionRecord) => props.expandableBlocks.canCreateItem(item);
+/** New blocks follow the create permission, existing ones the update permission */
+const canEditItem = (item: JunctionRecord) => props.expandableBlocks.canEditItem(item);
+/** Why a block is read-only (older instances without it: the collection's update permission) */
+const readOnlyReason = (item: JunctionRecord): ReadOnlyReason => props.expandableBlocks.readOnlyReason?.(item) ?? 'collection';
+/** The status field must be writable and not read-only or hidden */
+const canEditStatus = (item: JunctionRecord) => props.expandableBlocks.canEditStatus(item);
 const canDeleteItem = (item: JunctionRecord) => props.expandableBlocks.canDeleteItem(item);
+/** Copy and delete act on the item: only offered while it is clear which item the block points to */
+const hasClearTarget = (item: JunctionRecord) => props.expandableBlocks.hasClearTarget(item);
 const isDeletedItem = (item: JunctionRecord) => props.expandableBlocks.isDeletedItem(item);
+const isRestrictedItem = (item: JunctionRecord) => props.expandableBlocks.isRestrictedItem(item);
+const getBlockErrors = (item: JunctionRecord) => props.expandableBlocks.getBlockErrors(item);
+
+/**
+ * Whether the user may see the block's item: blocks of unreadable collections and blocks whose
+ * item is hidden by a filtered read permission (or an inactive collection) render as "No access"
+ */
+const hasAccess = (item: JunctionRecord) => canReadItem(item) !== false && !isRestrictedItem(item);
 
 // Check if any block has usage indicators
 const hasAnyUsageIndicator = computed(() => {
@@ -173,3 +212,24 @@ const hasAnyUsageIndicator = computed(() => {
 });
 </script>
 
+
+<style scoped lang="scss">
+/* Empty list placeholder */
+.empty-state {
+  text-align: center;
+  padding: 40px;
+  color: var(--theme--foreground-subdued);
+}
+
+/*
+ * SortableJS (vuedraggable) classes. They are set on the dragged BlockItem root, which
+ * carries this component's scope id because BlockItem is rendered in our #item slot.
+ */
+.sortable-ghost {
+  opacity: 0.5;
+}
+
+.sortable-drag {
+  opacity: 0;
+}
+</style>

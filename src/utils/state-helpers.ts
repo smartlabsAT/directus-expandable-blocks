@@ -36,6 +36,13 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * Key that must be copied with defineProperty: plain assignment of a "__proto__" key (a
+ * legal key in JSON data from the API) invokes the prototype setter instead of creating
+ * the property, which drops the key and lets the data choose the clone's prototype.
+ */
+const PROTO_KEY = '__proto__';
+
+/**
  * Deep clone an object
  * Creates a deep copy of an object, handling nested structures, arrays, and dates
  */
@@ -65,7 +72,12 @@ export function deepClone<T>(obj: T): T {
   const sourceObj = obj as Record<string, unknown>;
   for (const key in sourceObj) {
     if (Object.prototype.hasOwnProperty.call(sourceObj, key)) {
-      clonedObj[key] = deepClone(sourceObj[key]);
+      const value = deepClone(sourceObj[key]);
+      if (key === PROTO_KEY) {
+        Object.defineProperty(clonedObj, key, { value, enumerable: true, writable: true, configurable: true });
+      } else {
+        clonedObj[key] = value;
+      }
     }
   }
   
@@ -391,30 +403,4 @@ export function setLoadingState(loading: Ref<Record<string | number, boolean>>, 
  */
 export function clearLoadingState(loading: Ref<Record<string | number, boolean>>, key: string | number): void {
   delete loading.value[key];
-}
-
-/**
- * Update dirty state for a block based on comparison with original data
- * @param blockId - The block ID to update
- * @param currentData - The current data to compare
- * @param originalStates - Map of original states
- * @param dirtyStates - Map of dirty states
- * @param deepEqual - Function to compare data deeply
- */
-export function updateBlockDirtyState(
-  blockId: string,
-  currentData: unknown,
-  originalStates: Map<string, unknown>,
-  dirtyStates: Map<string, boolean>,
-  deepEqual: (a: unknown, b: unknown) => boolean
-): void {
-  const originalData = originalStates.get(blockId);
-  if (originalData) {
-    const isDirty = !deepEqual(currentData, originalData);
-    dirtyStates.set(blockId, isDirty);
-    logger.debug(`Set dirty state for ${blockId} to ${isDirty}`);
-  } else {
-    dirtyStates.set(blockId, true);
-    logger.debug('Block marked as dirty (no original state)', { blockId });
-  }
 }

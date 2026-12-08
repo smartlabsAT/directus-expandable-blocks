@@ -2,6 +2,7 @@ import { logger } from './logger-wrapper';
 import { isNotNullish } from './validation';
 import { METADATA_FIELDS } from './helpers';
 import { createApiClient } from '../services/api-client';
+import { resolveM2ARelation } from './m2a-relation';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { M2AFieldInfo } from '../types';
 
@@ -22,43 +23,34 @@ export class M2AHelper {
 
   /**
    * Analyze a collection to find all M2A fields and their nested structures
+   * @param visiting - Fields (`collection.field`) analysed further up; a block collection that can
+   *   contain itself would otherwise be analysed endlessly
    */
   async analyzeM2AStructure(
     collection: string, 
-    field: string
+    field: string,
+    visiting: ReadonlySet<string> = new Set()
   ): Promise<M2AFieldInfo> {
-    // Get relation info
-    const relations = this.relationsStore.getRelationsForField(collection, field);
-    const relation = relations?.[0];
-    
-    if (!relation) {
-      logger.debug(`No relation found for ${collection}.${field}, returning minimal structure`);
-      // Return a minimal structure instead of throwing
+    // Junction names come from the relations store; nothing is guessed (see resolveM2ARelation)
+    const resolved = resolveM2ARelation(this.relationsStore, this.fieldsStore, collection, field);
+
+    if (!resolved) {
+      logger.debug(`No M2A relation found for ${collection}.${field}, returning an empty structure`);
       return {
         field,
         collection,
-        junctionCollection: `${collection}_${field}`,
-        junctionField: field,
-        foreignKeyField: `${collection}_id`,
+        junctionCollection: '',
+        junctionField: '',
+        foreignKeyField: '',
         allowedCollections: [],
         nestedM2AFields: {}
       };
     }
 
-    // Determine junction collection name
-    let junctionCollection = relation.collection;
-    if (!junctionCollection || junctionCollection === collection) {
-      junctionCollection = `${collection}_${field}`;
-    }
-
-    // Determine foreign key field
-    const foreignKeyField = relation.meta?.many_field || `${collection}_id`;
+    const { junctionCollection, foreignKeyField } = resolved;
 
     // Get allowed collections
-    let allowedCollections = [];
-    if (relation.meta?.one_allowed_collections) {
-      allowedCollections = relation.meta.one_allowed_collections;
-    }
+    let allowedCollections: string[] = [...resolved.allowedCollections];
     
     // If no allowed collections in relation meta, check if they're passed via field options
     if (allowedCollections.length === 0) {
@@ -77,11 +69,14 @@ export class M2AHelper {
       field,
       collection,
       junctionCollection,
-      junctionField: field, // The field name is the junction field
+      junctionField: resolved.junctionField,
+      sortField: resolved.sortField ?? undefined,
       foreignKeyField,
       allowedCollections,
       nestedM2AFields: {}
     };
+
+    const path = new Set(visiting).add(`${collection}.${field}`);
 
     // Check each allowed collection for nested M2A fields
     for (const allowedCollection of allowedCollections) {
@@ -94,11 +89,13 @@ export class M2AHelper {
         if (m2aFields.length > 0) {
           fieldInfo.hasNestedM2A = true;
           for (const nestedField of m2aFields) {
+            if (path.has(`${allowedCollection}.${nestedField.field}`)) continue;
             try {
               // Recursively analyze nested M2A
               const nestedInfo = await this.analyzeM2AStructure(
                 allowedCollection, 
-                nestedField.field
+                nestedField.field,
+                path
               );
               fieldInfo.nestedM2AFields![allowedCollection] = nestedInfo;
             } catch (nestedError) {
@@ -197,7 +194,8 @@ export class M2AHelper {
   }
 
   /**
-   * Create default data for a collection, initializing all M2A fields
+   * Schema defaults of a block collection - what the form of a new block shows and what the
+   * database applies; validation counts them as filled in (new blocks themselves start empty)
    */
   getDefaultDataForCollection(collection: string): any {
     const defaultData: any = {};
@@ -217,52 +215,10 @@ export class M2AHelper {
           return;
         }
         
-        // Use schema default if available
+        // Only schema defaults: an invented '' or 0 would count as a submitted value and let a
+        // required field pass validation empty (#89)
         if (isNotNullish(field.schema?.default_value)) {
           defaultData[field.field] = field.schema.default_value;
-          return;
-        }
-        
-        // Set defaults based on field type
-        switch (field.type) {
-          case 'string':
-          case 'text':
-            defaultData[field.field] = '';
-            break;
-          case 'integer':
-          case 'bigInteger':
-          case 'float':
-          case 'decimal':
-            // Check if it's a foreign key field - FKs should be null, not 0
-            if (field.schema?.foreign_key_table) {
-              defaultData[field.field] = null;
-              logger.debug(`Setting FK field ${field.field} to null (references ${field.schema.foreign_key_table})`);
-            } else {
-              defaultData[field.field] = 0;
-            }
-            break;
-          case 'boolean':
-            defaultData[field.field] = false;
-            break;
-          case 'json':
-          case 'csv':
-            defaultData[field.field] = null;
-            break;
-          case 'uuid':
-          case 'hash':
-            defaultData[field.field] = null;
-            break;
-          case 'date':
-          case 'dateTime':
-          case 'time':
-          case 'timestamp':
-            defaultData[field.field] = null;
-            break;
-          default:
-            // For alias fields (like M2A), don't include in defaults
-            if (field.type !== 'alias') {
-              defaultData[field.field] = null;
-            }
         }
       });
       

@@ -1,5 +1,5 @@
 <template>
-  <v-menu placement="bottom-end" show-arrow :close-on-content-click="false" >
+  <v-menu placement="bottom-end" show-arrow full-height :close-on-content-click="false">
     <template #activator="{ toggle }">
       <v-button
           v-tooltip.bottom="'Display Settings'"
@@ -12,7 +12,7 @@
       </v-button>
     </template>
 
-    <div class="settings-menu-content">
+    <div class="settings-menu-content eb-field-settings-menu">
       <div class="settings-columns">
         <!-- Left Column: Language & Display Options -->
         <div class="settings-column settings-column-left">
@@ -394,15 +394,19 @@ function capitalizeField(fieldName: string): string {
   align-items: center;
   gap: 8px;
   font-weight: 600;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
   color: var(--project-color);
   cursor: auto;
-
 }
 
 .field-selector-title {
   display: flex;
   align-items: center;
   gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
 }
 
 .field-name {
@@ -410,7 +414,7 @@ function capitalizeField(fieldName: string): string {
 }
 
 .translation-icon {
-  color: var(--primary);
+  color: var(--theme--primary);
   opacity: 0.7;
 }
 

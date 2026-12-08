@@ -18,14 +18,14 @@ export interface ItemSelectorConfig {
   apiClient?: IDirectusApiClient;
   
   /**
-   * Whether to allow linking to existing items
-   * @default true
+   * @deprecated Has no effect; the composable never reads it. Control the link action
+   * with the `allow-link` prop of ItemSelectorDrawer.
    */
   allowLink?: boolean;
   
   /**
-   * Whether to allow duplicating existing items
-   * @default true
+   * @deprecated Has no effect; the composable never reads it. Control the duplicate action
+   * with the `allow-duplicate` prop of ItemSelectorDrawer.
    */
   allowDuplicate?: boolean;
   
@@ -42,8 +42,7 @@ export interface ItemSelectorConfig {
   defaultLanguage?: string;
   
   /**
-   * Custom field mappings for display
-   * Allows consuming extensions to map field names
+   * @deprecated Has no effect; the composable never reads it.
    */
   fieldMappings?: Record<string, string>;
   
@@ -54,8 +53,8 @@ export interface ItemSelectorConfig {
   collectionIcons?: Record<string, string>;
   
   /**
-   * Enable debug logging
-   * @default false
+   * @deprecated Has no effect. Debug logging is switched on globally with
+   * `localStorage.setItem('EXPANDABLE_BLOCKS_DEBUG', 'true')` and a page reload.
    */
   debug?: boolean;
 }

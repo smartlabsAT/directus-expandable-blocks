@@ -24,6 +24,7 @@
       v-else
       placement="bottom"
       show-arrow
+      full-height
     >
       <template #activator="{ toggle }">
         <div
@@ -35,7 +36,7 @@
         </div>
       </template>
 
-      <v-list>
+      <v-list class="eb-status-menu">
         <v-list-item
           v-for="status in statuses"
           :key="status.value"
@@ -72,3 +73,67 @@ defineEmits<{
 }>();
 </script>
 
+
+<style scoped lang="scss">
+@use '../styles/tokens' as *;
+
+/* Status display (activator) */
+.status-display {
+  width: 80px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px $spacing-xs;
+  border-radius: var(--theme--border-radius);
+  font-size: 12px;
+  transition: background-color $transition-fast;
+}
+
+.status-display.status-readonly {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.status-display.status-readonly:hover {
+  background-color: transparent;
+}
+
+.status-display.status-placeholder {
+  opacity: 0.5;
+}
+
+/*
+ * Status dot - used by the activator and by the teleported .eb-status-menu list. The
+ * dots in the menu are our own slot content, so they carry this component's scope id.
+ */
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--theme--foreground-subdued);
+  flex-shrink: 0;
+}
+
+.status-dot.status-published {
+  background: var(--theme--primary);
+}
+
+.status-dot.status-draft {
+  background: var(--theme--foreground);
+}
+
+.status-dot.status-archived {
+  background: var(--theme--warning);
+}
+
+.status-dot.status-unknown {
+  background: var(--theme--border-color);
+  opacity: 0.5;
+}
+
+.status-text {
+  color: var(--theme--foreground-subdued);
+  text-transform: capitalize;
+  font-size: 12px;
+}
+</style>

@@ -4,8 +4,30 @@
 
 import type { ExpandableBlocksOptions } from './options';
 
+/**
+ * Content version the item form currently edits (passed to interfaces by Directus 11.15+ and 12): the
+ * version record as the app loaded it, or - Directus 12 - one not saved yet (id "+")
+ */
+export interface ContentVersionLike {
+  id?: string | number;
+  key?: string;
+  name?: string | null;
+  /** Collection and key of the item the version belongs to (absent for a version not saved yet) */
+  collection?: string;
+  item?: string | number | null;
+  /** The changes the version stores, by field (null: none) */
+  delta?: Record<string, unknown> | null;
+}
+
 export interface UseExpandableBlocksProps {
-  value: any[] | null;
+  /**
+   * Field value from the item form: the junction key array Directus loads, a staged
+   * { create, update, delete } change set (form edits, content versions, drafts) or - for values
+   * written by expandable-blocks before 1.4.0 - a full array of keys and junction objects
+   */
+  value: unknown;
+  /** Current content version; null on main. Only provided by Directus 11.15+ (top-level forms) */
+  version?: ContentVersionLike | null;
   disabled?: boolean;
   field: any;
   collection: string;

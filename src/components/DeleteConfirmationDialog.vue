@@ -4,7 +4,7 @@
     @update:model-value="$emit('update:modelValue', $event)"
     @esc="handleCancel"
   >
-    <v-card>
+    <v-card class="eb-delete-dialog">
       <v-card-title>
         <div style="display: flex; align-items: center; gap: 12px;">
           <v-icon 
@@ -76,15 +76,36 @@
             <p>{{ collectionName || 'Unknown' }}</p>
           </div>
 
-          <!-- Cannot verify usage warning -->
+          <!-- The check made on "Delete permanently" did not confirm the usage shown before (R42) -->
+          <v-notice
+            v-if="recheck === 'changed'"
+            type="warning"
+            icon="sync_problem"
+            class="usage-changed-notice"
+          >
+            The usage of this item changed since it was checked. Nothing was deleted - check where it is
+            used now and confirm again.
+          </v-notice>
+          <v-notice
+            v-else-if="recheck === 'unverified'"
+            type="warning"
+            icon="sync_problem"
+            class="usage-changed-notice"
+          >
+            The usage of this item could not be checked again before deleting it. Nothing was deleted - try
+            again, or delete it at your own risk.
+          </v-notice>
+
+          <!-- Cannot verify usage warning (reason-specific, see UNCHECKED_USAGE_MESSAGES) -->
           <v-notice
             v-if="usageInfo.hasUncheckedUsage"
             type="warning"
             icon="warning"
+            class="unchecked-usage-notice"
           >
             <div>
               <strong style="display: block; margin-bottom: 8px;">Cannot verify item usage</strong>
-              <p style="margin: 0;">For safe deletion with usage checking, please install the <code>expandable-blocks-api</code> extension.</p>
+              <p style="margin: 0;">{{ uncheckedUsageMessage }}</p>
             </div>
           </v-notice>
 
@@ -104,44 +125,61 @@
                   <v-icon name="link_off" />
                   <div>
                     <strong>Unassign only</strong>
-                    <p>Remove from this page, keep the content</p>
+                    <p>Remove from this page, keep the content (applied when you save)</p>
                   </div>
                 </div>
               </label>
               
-              <label class="action-option" :class="{ selected: deleteContent }">
+              <label class="action-option" :class="{ selected: deleteContent, disabled: !canDeletePermanently }">
                 <input
                   type="radio"
                   v-model="deleteContent"
                   :value="true"
+                  :disabled="!canDeletePermanently"
                 />
                 <div class="option-content">
                   <v-icon name="delete" color="danger" />
                   <div>
                     <strong>Delete permanently</strong>
-                    <p>Remove content from database</p>
+                    <p>Deletes the item immediately (not undoable, independent of Save)</p>
+                    <p v-if="isVersion || permanentDeleteBlocker === 'version'" class="option-hint">
+                      Not available while editing a draft or version: it would delete the item from the live
+                      content immediately. Unassign it here instead.
+                    </p>
+                    <p v-else-if="permanentDeleteBlocker === 'unsaved-changes'" class="option-hint">
+                      Not available while this field holds changes that are not saved yet: saving them could
+                      create the item again. Save or discard them first, or unassign it here instead.
+                    </p>
+                    <p v-else-if="permanentDeleteBlocker" class="option-hint">
+                      Not available for this block. Unassign it here instead.
+                    </p>
+                    <p v-else class="option-hint">
+                      Save or discard other unsaved changes of this item first - they can recreate the deleted item.
+                    </p>
                   </div>
                 </div>
               </label>
             </div>
             
-            <!-- Usage Details - only show when delete is selected and item is used elsewhere -->
-            <div v-if="deleteContent && !usageInfo.hasUncheckedUsage && usageInfo.locations && usageInfo.locations.length > 0 && !(usageInfo.totalCount === 1 && usageInfo.currentPageUsage)">
+            <!-- Usage Details - only show when delete is selected and the item is used anywhere else; usage that is
+                 not verified lists every place found (#5) -->
+            <div v-if="deleteContent && (usageInfo.locations?.length || usageGroups.length) && (otherUsageCount > 0 || usageInfo.hasUncheckedUsage)">
               <!-- Usage Warning -->
               <v-notice
+                v-if="otherUsageCount > 0"
                 type="danger"
                 icon="warning"
                 style="margin-top: 16px;"
               >
                 <div>
-                  <strong style="display: block;">This item is used in {{ usageInfo.totalCount - (usageInfo.currentPageUsage ? 1 : 0) }} other {{ (usageInfo.totalCount - (usageInfo.currentPageUsage ? 1 : 0)) === 1 ? 'location' : 'locations' }}</strong>
+                  <strong style="display: block;">This item is used in {{ otherUsageCount }} other {{ otherUsageCount === 1 ? 'location' : 'locations' }}</strong>
                   <span style="display: block; margin-top: 4px;">To delete this item permanently, you must acknowledge each usage location below.</span>
                 </div>
               </v-notice>
 
               <div class="usage-summary">
                 <v-icon name="link" small />
-                <strong>Used in {{ usageInfo.totalCount }} {{ usageInfo.totalCount === 1 ? 'location' : 'locations' }}:</strong>
+                <strong>{{ usageInfo.hasUncheckedUsage ? 'Found in' : 'Used in' }} {{ usageInfo.totalCount }} {{ usageInfo.totalCount === 1 ? 'location' : 'locations' }}:</strong>
               </div>
 
               <!-- Usage locations with acknowledgment checkboxes -->
@@ -151,13 +189,13 @@
                   :key="getLocationKey(location, index)"
                   class="location-item-with-check"
                   :class="{ 
-                    'current-page': location.id === currentPageId,
+                    'current-page': isCurrentPage(location),
                     'acknowledged': acknowledgedLocations.has(getLocationKey(location, index))
                   }"
                 >
-                  <!-- Skip checkbox for current page -->
+                  <!-- Every usage other than the block being deleted is acknowledged (R46) -->
                   <input
-                    v-if="location.id !== currentPageId"
+                    v-if="needsAcknowledgement(location, index)"
                     type="checkbox"
                     :checked="acknowledgedLocations.has(getLocationKey(location, index))"
                     @change="toggleLocationAcknowledgment(getLocationKey(location, index))"
@@ -175,7 +213,8 @@
                       {{ location.title || `${location.collection} #${location.id}` }}
                     </span>
                     <a
-                      :href="`/admin/content/${location.collection}/${location.id}`"
+                      v-if="getAdminItemUrl(location.collection, location.id)"
+                      :href="getAdminItemUrl(location.collection, location.id) ?? undefined"
                       target="_blank"
                       rel="noopener noreferrer"
                       class="location-link"
@@ -187,12 +226,37 @@
                       />
                     </a>
                     <v-chip
-                      v-if="location.id === currentPageId"
+                      v-if="isCurrentPage(location)"
                       x-small
                       outlined
                     >
-                      This Page
+                      {{ index === usageInfo.deletedRowIndex ? 'This Block' : 'This Page' }}
                     </v-chip>
+                  </div>
+                </div>
+
+                <!-- References through an M2O shown as an O2M field on the block's collection: one entry and one
+                     acknowledgement per relation, however many items it holds (R53b) -->
+                <div
+                  v-for="(group, groupIndex) in usageGroups"
+                  :key="getGroupKey(group, groupIndex)"
+                  class="location-item-with-check usage-group"
+                  :class="{ 'acknowledged': acknowledgedLocations.has(getGroupKey(group, groupIndex)) }"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="acknowledgedLocations.has(getGroupKey(group, groupIndex))"
+                    @change="toggleLocationAcknowledgment(getGroupKey(group, groupIndex))"
+                    class="location-checkbox"
+                  />
+                  <v-icon
+                    :name="getCollectionIcon(group.collection)"
+                    class="location-icon"
+                    small
+                  />
+                  <div class="location-info usage-group-info">
+                    <span class="location-title">{{ groupText(group) }}</span>
+                    <span v-if="groupTitles(group)" class="usage-group-titles">{{ groupTitles(group) }}</span>
                   </div>
                 </div>
               </div>
@@ -249,8 +313,33 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import type { ItemUsageInfo } from '../services/RelationChecker';
+import { isSameUsageLocation } from '../services/RelationChecker';
+import type { ItemUsageGroup, ItemUsageInfo, ItemUsageLocation, UsageRecheck, UsageUncheckedReason } from '../services/RelationChecker';
 import type { JunctionRecord } from '../types';
+import type { PermanentDeleteBlocker } from '../composables/useBlockActions';
+import { getAdminItemUrl } from '../utils/url-safety';
+import { ownValue } from '../utils/keyed-records';
+
+/** Consequence shown with every "cannot verify usage" explanation. */
+const UNCHECKED_USAGE_CONSEQUENCE =
+  'Unassigning is safe; deleting it permanently may break other places that still use it.';
+
+/** Why usage could not be verified (#72) */
+const UNCHECKED_USAGE_MESSAGES: Record<UsageUncheckedReason, string> = {
+  'partial-access':
+    'Only administrators can see every place that uses an item: the places you can read are listed, others may exist.',
+  versions:
+    'A saved content version may still use it: it is not checked whether its changes contain this item.',
+  'no-permission':
+    'You are not allowed to read every place that can use this item, so its usage could not be checked completely.',
+  'check-failed':
+    'The usage check failed (for example a network or server error). Try again later to verify it.',
+  'missing-reference':
+    'This block does not reference a stored item whose usage could be checked.'
+};
+
+/** Fallback for results without a reason. */
+const UNCHECKED_USAGE_DEFAULT_MESSAGE = 'The usage of this item could not be checked.';
 
 interface Props {
   modelValue: boolean;
@@ -262,7 +351,21 @@ interface Props {
   loading?: boolean;
   error?: string | null;
   currentPageId?: string | number | null;
+  /** Collection of the item being edited; locations must match collection AND id. */
+  currentPageCollection?: string | null;
   allowForceDelete?: boolean;
+  /** Editing a content version or draft: permanent delete would bypass it and is not offered */
+  isVersion?: boolean;
+  /**
+   * Why permanent delete is not available for the block - the answer the delete handler checks
+   * (R32, see useBlockActions.permanentDeleteBlocker); null when it is
+   */
+  permanentDeleteBlocker?: PermanentDeleteBlocker | null;
+  /**
+   * The usage shown is the answer of the check made when "Delete permanently" was confirmed, and why it
+   * stopped the delete (R42): the usage changed or could not be checked again; null otherwise
+   */
+  recheck?: UsageRecheck | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -273,72 +376,98 @@ const props = withDefaults(defineProps<Props>(), {
   loading: false,
   error: null,
   currentPageId: null,
-  allowForceDelete: false
+  currentPageCollection: null,
+  allowForceDelete: false,
+  isVersion: false,
+  permanentDeleteBlocker: null,
+  recheck: null
 });
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean];
-  'confirm': [options: { 
-    deleteContent: boolean; 
-    selectedLocations: string[];
-  }];
+  /** otherUsages: places other than the current item that still use the block's item */
+  'confirm': [options: { deleteContent: boolean; otherUsages: number }];
   'cancel': [];
 }>();
 
+/** "Delete permanently" is offered exactly when the delete handler would run it (R32) */
+const canDeletePermanently = computed(() => !props.isVersion && !props.permanentDeleteBlocker);
+
 // Local state
 const deleteContent = ref(false);
-const selectedLocations = ref<string[]>([]);
-const selectAll = ref(false);
 const acknowledgeRisk = ref(false);
 const acknowledgedLocations = ref<Set<string>>(new Set());
 
-// Reset state when dialog opens
-watch(() => props.modelValue, (isOpen) => {
-  if (isOpen) {
-    deleteContent.value = false;
-    selectedLocations.value = [];
-    selectAll.value = false;
-    acknowledgeRisk.value = false;
-    acknowledgedLocations.value = new Set();
-    
-    // Auto-select current page
-    if (props.currentPageId && props.usageInfo) {
-      const currentLocation = props.usageInfo.locations.find(
-        loc => loc.id === props.currentPageId
-      );
-      if (currentLocation) {
-        selectedLocations.value.push(`${currentLocation.collection}:${currentLocation.id}`);
-      }
-    }
-  }
+// A change of the field (or a version) while the dialog is open can take "Delete permanently" away: the
+// choice goes back to "Unassign", so the button never names an action that would not run (R32)
+watch(canDeletePermanently, (allowed) => {
+  if (!allowed) deleteContent.value = false;
+});
+
+/** Back to "Unassign" with nothing acknowledged */
+function resetChoices() {
+  deleteContent.value = false;
+  acknowledgeRisk.value = false;
+  acknowledgedLocations.value = new Set();
+}
+
+// The choices belong to the usage shown: they start over whenever the dialog opens or closes, its block
+// changes or a usage check starts or answers - never carried over to another check's usage (#3)
+watch([() => props.modelValue, () => props.item, () => props.usageInfo, () => props.loading], resetChoices);
+
+/**
+ * Usages of the block's item other than the block being deleted (R46). A result that names no row counts
+ * one usage on the item being edited as the block's own (previous rule).
+ */
+const otherUsageCount = computed(() => {
+  if (!props.usageInfo) return 0;
+  const { totalCount, currentPageUsage, deletedRowIndex } = props.usageInfo;
+  const ownUsages = deletedRowIndex === undefined ? (currentPageUsage ? 1 : 0) : (deletedRowIndex === null ? 0 : 1);
+  return Math.max(0, totalCount - ownUsages);
+});
+
+/** The references grouped per relation (R53b): each one needs its acknowledgement */
+const usageGroups = computed<ItemUsageGroup[]>(() => props.usageInfo?.groups ?? []);
+
+/** The usages "Delete permanently" needs acknowledged, with their index in the usage locations */
+const locationsToAcknowledge = computed(() =>
+  (props.usageInfo?.locations ?? [])
+    .map((location, index) => ({ location, index }))
+    .filter(({ location, index }) => needsAcknowledgement(location, index))
+);
+
+/**
+ * Whether "Delete permanently" waits for acknowledgements: other usages exist. A result that names the row
+ * being deleted is also checked location by location (R46, fail closed: either answer suffices); a grouped
+ * reference always needs its acknowledgement (R53b).
+ */
+const requiresAcknowledgement = computed(() => {
+  if (!props.usageInfo) return false;
+  if (!props.usageInfo.canDelete || usageGroups.value.length > 0) return true;
+  return props.usageInfo.deletedRowIndex !== undefined && locationsToAcknowledge.value.length > 0;
 });
 
 // Computed properties
 const allAcknowledged = computed(() => {
-  if (!props.usageInfo?.locations) return false;
-  
-  const nonCurrentLocations = props.usageInfo.locations.filter(loc => loc.id !== props.currentPageId);
-  if (nonCurrentLocations.length === 0) return false;
-  
-  return nonCurrentLocations.every((location) => {
-    const fullIndex = props.usageInfo!.locations.indexOf(location);
-    return acknowledgedLocations.value.has(getLocationKey(location, fullIndex));
-  });
+  if (locationsToAcknowledge.value.length === 0 && usageGroups.value.length === 0) return false;
+  return locationsToAcknowledge.value.every(({ location, index }) =>
+    acknowledgedLocations.value.has(getLocationKey(location, index))) &&
+    usageGroups.value.every((group, index) => acknowledgedLocations.value.has(getGroupKey(group, index)));
 });
 
 const canProceed = computed(() => {
   if (!props.usageInfo) return false;
   if (props.loading) return false;
   
-  // If usage couldn't be verified and user wants to delete permanently,
-  // they must acknowledge the risk
+  // If usage couldn't be verified and user wants to delete permanently, they must acknowledge the risk -
+  // and every other usage that was found all the same (#5)
   if (props.usageInfo.hasUncheckedUsage && deleteContent.value) {
-    return acknowledgeRisk.value;
+    return acknowledgeRisk.value && (!requiresAcknowledgement.value || allAcknowledged.value);
   }
   
-  // If there are external usages and user wants to delete permanently,
-  // all locations must be acknowledged
-  if (!props.usageInfo.canDelete && deleteContent.value) {
+  // If there are other usages and user wants to delete permanently,
+  // all of them must be acknowledged
+  if (requiresAcknowledgement.value && deleteContent.value) {
     return allAcknowledged.value;
   }
   
@@ -351,6 +480,12 @@ const canProceed = computed(() => {
   return false;
 });
 
+const uncheckedUsageMessage = computed(() => {
+  const reason = props.usageInfo?.uncheckedReason;
+  const explanation = reason ? UNCHECKED_USAGE_MESSAGES[reason] : UNCHECKED_USAGE_DEFAULT_MESSAGE;
+  return `${explanation} ${UNCHECKED_USAGE_CONSEQUENCE}`;
+});
+
 const confirmButtonText = computed(() => {
   if (!props.usageInfo) return 'Confirm';
   
@@ -360,7 +495,7 @@ const confirmButtonText = computed(() => {
       return 'Delete at Own Risk';
     }
     // Show special text when forced deletion with acknowledged locations
-    if (!props.usageInfo.canDelete && allAcknowledged.value) {
+    if (requiresAcknowledgement.value && allAcknowledged.value) {
       return 'Force Delete';
     }
     return 'Delete Permanently';
@@ -370,13 +505,45 @@ const confirmButtonText = computed(() => {
 });
 
 // Methods
-function getLocationKey(location: any, index: number): string {
-  // Use junction_id if available for uniqueness, otherwise fall back to index
-  if (location.junction_id) {
-    return `${location.collection}:${location.id}:${location.junction_id}`;
-  }
-  // Fallback to index-based key if no junction_id
-  return `${location.collection}:${location.id}:${index}`;
+function isCurrentPage(location: Pick<ItemUsageLocation, 'collection' | 'id'>): boolean {
+  return isSameUsageLocation(location, { collection: props.currentPageCollection, id: props.currentPageId });
+}
+
+/**
+ * Every usage other than the block being deleted - other blocks of the item on this page included (R46). A
+ * result that names no row (deletedRowIndex undefined) keeps the previous rule: usages on this page need none.
+ */
+function needsAcknowledgement(location: Pick<ItemUsageLocation, 'collection' | 'id'>, index: number): boolean {
+  const deletedRowIndex = props.usageInfo?.deletedRowIndex;
+  return deletedRowIndex === undefined ? !isCurrentPage(location) : index !== deletedRowIndex;
+}
+
+/**
+ * Key of a listed usage: every one needs its own acknowledgement (G3 fix 2 #5). Two usages may share their
+ * junction key (two fields, two junction collections), so the position in the list always counts; the
+ * choices start over with every usage answer (see resetChoices).
+ */
+function getLocationKey(location: Pick<ItemUsageLocation, 'collection' | 'id' | 'field' | 'junction_id'>, index: number): string {
+  return JSON.stringify([index, location.collection, String(location.id), location.field ?? null, location.junction_id ?? null]);
+}
+
+/** Key of a grouped reference's acknowledgement, apart from every usage location's (see getLocationKey) */
+function getGroupKey(group: Pick<ItemUsageGroup, 'collection' | 'field'>, index: number): string {
+  return JSON.stringify(['group', index, group.collection, group.field]);
+}
+
+/** "N items of <collection> reference this block in <field>" - "at least N" when the server cut the answer off */
+function groupText(group: ItemUsageGroup): string {
+  const count = group.locations.length;
+  const atLeast = group.complete === false ? 'at least ' : '';
+  return count === 1
+    ? `${atLeast}1 item of ${group.collection} references this block in ${group.field}`
+    : `${atLeast}${count} items of ${group.collection} reference this block in ${group.field}`;
+}
+
+/** The titles of the group's items that were loaded, or nothing */
+function groupTitles(group: ItemUsageGroup): string {
+  return group.locations.map((location) => location.title).filter((title): title is string => !!title).join(', ');
 }
 
 function toggleLocationAcknowledgment(locationKey: string) {
@@ -397,7 +564,7 @@ function getStatusLabel(status: string): string {
     'draft': 'Draft',
     'archived': 'Archived'
   };
-  return statusLabels[status] || status;
+  return ownValue(statusLabels, status) || status;
 }
 
 // Removed unused function toggleSelectAll - was for multi-location selection feature
@@ -414,7 +581,7 @@ function getCollectionIcon(collection: string): string {
     // Add more mappings as needed
   };
   
-  return iconMap[collection] || 'folder';
+  return ownValue(iconMap, collection) || 'folder';
 }
 
 function handleCancel() {
@@ -424,8 +591,8 @@ function handleCancel() {
 
 function handleConfirm() {
   emit('confirm', {
-    deleteContent: deleteContent.value,
-    selectedLocations: selectedLocations.value
+    deleteContent: deleteContent.value && canDeletePermanently.value,
+    otherUsages: otherUsageCount.value
   });
 }
 </script>
@@ -563,7 +730,7 @@ function handleConfirm() {
 }
 
 .status-dot.status-published {
-  background: var(--primary);
+  background: var(--theme--primary);
 }
 
 .status-dot.status-draft {
@@ -689,11 +856,22 @@ function handleConfirm() {
   font-size: 13px;
 }
 
+.usage-group-info {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.usage-group-titles {
+  font-size: 12px;
+  color: var(--theme--foreground-subdued);
+}
+
 .location-link {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  color: var(--primary);
+  color: var(--theme--primary);
   text-decoration: none;
   transition: opacity 0.2s;
 }
@@ -732,13 +910,29 @@ function handleConfirm() {
 }
 
 .action-option:hover {
-  border-color: var(--primary);
+  border-color: var(--theme--primary);
   background: var(--theme--background-normal);
 }
 
 .action-option.selected {
-  border-color: var(--primary);
-  background: var(--primary-10);
+  border-color: var(--theme--primary);
+  background: var(--theme--primary-background);
+}
+
+/* Option that is not available (permanent delete inside a version or draft) */
+.action-option.disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.action-option.disabled:hover {
+  border-color: var(--theme--border-color);
+  background: var(--theme--background);
+}
+
+.option-content .option-hint {
+  margin-top: 4px;
+  color: var(--theme--warning);
 }
 
 .action-option input[type="radio"] {

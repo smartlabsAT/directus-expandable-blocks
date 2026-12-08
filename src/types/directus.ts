@@ -49,10 +49,16 @@ export interface DirectusNotification {
 export interface DirectusFieldsStore {
   getFieldsForCollection: (collection: string) => DirectusField[];
   getField: (collection: string, field: string) => DirectusField | null;
+  /** Primary key field of a collection (present in the Directus 11/12 app store) */
+  getPrimaryKeyFieldForCollection?: (collection: string) => DirectusField | null;
+  /** All fields the user can read (state of the Directus 11/12 app store) */
+  fields?: DirectusField[];
 }
 
 export interface DirectusRelationsStore {
   getRelationsForField: (collection: string, field: string) => DirectusRelation[];
+  /** Every relation the user can see (state of the Directus 11/12 app store) */
+  relations?: DirectusRelation[];
 }
 
 export interface DirectusCollectionsStore {
@@ -63,8 +69,22 @@ export interface DirectusNotificationsStore {
   add: (notification: DirectusNotification) => void;
 }
 
+/** Access of the current user to one collection and action ('partial' = filtered by item rules) */
+export interface DirectusPermission {
+  access: 'none' | 'partial' | 'full';
+  /** Fields the permission covers ('*' = all) */
+  fields?: string[];
+}
+
 export interface DirectusPermissionsStore {
   hasPermission: (collection: string, action: 'create' | 'read' | 'update' | 'delete' | 'share') => boolean;
+  /** Present in the Directus 11/12 app store; null when the user has no permission row */
+  getPermission?: (collection: string, action: 'create' | 'read' | 'update' | 'delete' | 'share') => DirectusPermission | null;
+}
+
+export interface DirectusUserStore {
+  /** Admin access of the current user (Directus 11/12 getter) */
+  isAdmin?: boolean;
 }
 
 export interface DirectusStores {
@@ -73,4 +93,5 @@ export interface DirectusStores {
   useCollectionsStore: () => DirectusCollectionsStore;
   useNotificationsStore: () => DirectusNotificationsStore;
   usePermissionsStore?: () => DirectusPermissionsStore;
+  useUserStore?: () => DirectusUserStore;
 }

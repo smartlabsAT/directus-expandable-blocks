@@ -176,6 +176,22 @@ describe('BlockHeader.vue', () => {
     });
   });
 
+  describe('Validation badge', () => {
+    it('shows an error badge when the block has validation errors', () => {
+      const wrapper = createWrapper({ hasErrors: true });
+
+      const badge = wrapper.find('.eb-error-badge');
+      expect(badge.exists()).toBe(true);
+      expect(badge.attributes('data-tooltip')).toBe('Required fields missing');
+    });
+
+    it('shows no error badge without validation errors', () => {
+      const wrapper = createWrapper();
+
+      expect(wrapper.find('.eb-error-badge').exists()).toBe(false);
+    });
+  });
+
   describe('Icon Fallback', () => {
     it('uses box icon as fallback when collection icon is null', () => {
       const wrapper = createWrapper({ collectionIcon: null });
@@ -215,6 +231,23 @@ describe('BlockHeader.vue', () => {
       });
       
       expect(wrapper.find('.item-id').text()).toBe('ID: abc-123');
+    });
+  });
+
+  describe('usage found for a role without admin access (R52)', () => {
+    it('shows the count found without claiming it is complete', () => {
+      const wrapper = createWrapper({ usageData: { usageCount: 2, externalCount: 2, internalCount: 0, complete: false } });
+
+      const chip = wrapper.find('.usage-indicator');
+      expect(chip.text()).toBe('2+');
+      expect(chip.attributes('data-tooltip')).toBe('Used in at least 2 other places');
+    });
+
+    it('shows a complete count as it is', () => {
+      const wrapper = createWrapper({ usageData: { usageCount: 2, externalCount: 2, internalCount: 0, complete: true } });
+
+      expect(wrapper.find('.usage-indicator').text()).toBe('2');
+      expect(wrapper.find('.usage-indicator').attributes('data-tooltip')).toBe('Used in 2 other places');
     });
   });
 });

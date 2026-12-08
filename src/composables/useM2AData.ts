@@ -1,34 +1,105 @@
 import { computed } from 'vue';
 import { logger } from '../utils/logger-wrapper';
-import { isValidPrimaryKey, isItemObject } from '../utils/validation';
+import { isValidPrimaryKey } from '../utils/validation';
+import { deepClone } from '../utils/helpers';
 import { createApiClient } from '../services/api-client';
+import { createNotificationHelpers } from '../utils/notifications';
+import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, relatedCollectionResolver, DEFAULT_PRIMARY_KEY_FIELD, type M2ARelationConfig } from '../utils/m2a-relation';
+import { applyM2AValue, collectAutoFields, isAllowedCollection, isKeyList, keepNewRowIds, keyString, legacyArrayToChanges, stageUnloadedLinksAsCreates, type AppliedValue, type ChangesContext, type PendingLink } from '../utils/m2a-changes';
+import { isCollectionActive } from '../utils/collection-access';
+import { UNSAVED_VERSION_ID } from '../utils/content-version';
 import type { IDirectusApiClient } from '../services/api-client.types';
-import type { JunctionRecord } from '../types';
+import type { BaselineRow, CollectionInfo, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
+/** Directus endpoint of content versions */
+const VERSIONS_PATH = '/versions';
+/** Answer of the API when the role may not read what was requested */
+const HTTP_FORBIDDEN = 403;
+
+/** Shown when the list is locked because its key list cannot be matched in the content version (R44) */
+const VERSION_LOCK_TITLE = 'Blocks cannot be edited in this content version';
+const VERSION_LOCK_TEXT = 'Its stored blocks cannot be matched. Edit them on the main version or ask an administrator.';
+/** Shown when the blocks could not be loaded (a reload may help) */
+const LOAD_FAILED_TITLE = 'Blocks could not be loaded';
+const LOAD_FAILED_TEXT = 'Reload the page. Nothing was changed.';
+/** Shown when the server returned fewer junction rows than match (final review #2) */
+const TRUNCATED_TITLE = 'Blocks cannot be edited here';
+export const TRUNCATED_LIST_TEXT =
+  'This field holds more blocks than the server returns at once (QUERY_LIMIT_MAX) - it cannot be edited safely here.';
+
 /**
- * Composable for managing data loading and M2A handling in the expandable blocks extension
- * 
- * Responsibilities:
- * - Data loading from API
- * - M2A structure analysis
- * - Collection and relation management
- * - Processing loaded and pasted data
+ * The key list of the field cannot be matched in the content version edited (R44): no version record of
+ * the item, a delta that cannot be read or stores another value, or no read access to content versions.
+ * Unlike a failed request, loading again gives the same answer.
  */
-export function useM2AData(
-  ctx: ExpandableBlocksContext,
-  updateOriginalItemOrder: (order: (string | number)[]) => void,
-  clearStateTracking: () => void
-) {
+class VersionListLockError extends Error {
+  constructor(reason: string) {
+    super(`The key list cannot be matched in the content version: ${reason}`);
+    this.name = 'VersionListLockError';
+  }
+}
+
+/**
+ * The server returned fewer junction rows than match the field: Directus caps `limit=-1` at its
+ * QUERY_LIMIT_MAX. The rows left out would be taken for removed blocks, e.g. a removal a 1.3.x version
+ * stored would be lost (final review #2). Loading again gives the same answer.
+ */
+class TruncatedListError extends Error {
+  constructor(loaded: number, matching: number) {
+    super(`The server returned ${loaded} of ${matching} junction rows`);
+    this.name = 'TruncatedListError';
+  }
+}
+
+/** What is known about the content version being edited, for the item of this field (R44, R45) */
+type VersionState =
+  /** Not saved yet: Directus shows main's item */
+  | { kind: 'unsaved' }
+  /** A version record of this item; its delta null when it stores no change */
+  | { kind: 'record'; delta: Record<string, unknown> | null }
+  /** No version record of this item and version, or none whose delta can be read */
+  | { kind: 'missing' };
+
+/** A version's delta as Directus stores it: an object of changes by field, or null */
+function readDelta(holder: Record<string, unknown>): { readable: boolean; delta: Record<string, unknown> | null } {
+  if (!('delta' in holder)) return { readable: false, delta: null };
+  const delta = holder.delta;
+  if (delta === null) return { readable: true, delta: null };
+  const readable = typeof delta === 'object' && !Array.isArray(delta);
+  return { readable, delta: readable ? (delta as Record<string, unknown>) : null };
+}
+
+/**
+ * Whether a key list names exactly the loaded junction rows, each once, in any order (G3 #7): the same
+ * multiset of keys. [1, 1] for rows 1 and 2 is not the loaded list - row 2 is missing.
+ */
+function namesLoadedRows(keys: string[], baselineMap: ReadonlyMap<string, BaselineRow>): boolean {
+  if (keys.length !== baselineMap.size) return false;
+  const sortedKeys = [...keys].sort();
+  const loadedKeys = [...baselineMap.keys()].sort();
+  return sortedKeys.every((key, index) => key === loadedKeys[index]);
+}
+
+/**
+ * Composable for data loading and M2A handling in the expandable blocks extension
+ *
+ * Responsibilities:
+ * - M2A relation resolution and structure analysis
+ * - Allowed collection management
+ * - Loading the baseline (junction rows) and applying the field value on top of it
+ */
+export function useM2AData(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
-  const { items, blockOriginalStates, blockDirtyStates, originalItemOrder, isInternalUpdate, isInitialLoad, isFullyInitialized } = ctx.state;
-  const { getItemId, updateOriginalState, markBlockDirty } = ctx.stateFns;
-  const { api, props, stores: { relationsStore, fieldsStore, collectionsStore }, helpers: { m2aHelper } } = ctx.deps;
+  const { isReloading, loadFailed, versionLocked, listTruncated } = ctx.state;
+  const { setBaseline, rememberValue } = ctx.stateFns;
+  const { api, props, stores: { relationsStore, fieldsStore, collectionsStore, notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { mergedOptions } = ctx.ui;
-  const { relationInfo, allowedCollections, allowedCollectionsForExisting, m2aStructure } = ctx.data;
-  
+  const { relationInfo, relation, relationUnavailable, allowedCollections, allowedCollectionsForExisting, m2aStructure } = ctx.data;
+
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
+  const { notifyError, notifyWarning } = createNotificationHelpers(notificationsStore);
 
   // Computed property for allowed collections map
   const allowedCollectionsMap = computed(() => {
@@ -44,25 +115,52 @@ export function useM2AData(
   });
 
   /**
+   * The collections a list of names may offer: only those the relation allows (native list-m2a never
+   * offers others) - field options written before a schema change may still name a collection the
+   * relation no longer allows (Codex-7 #6). None while the relation is unresolved (fail closed).
+   */
+  function offeredCollections(names: string[]): string[] {
+    const currentRelation = relation.value;
+    if (!currentRelation) return [];
+    const offered = names.filter((name) => isAllowedCollection(currentRelation, name));
+    if (offered.length < names.length) {
+      logger.warn('Field options name collections the relation does not allow - not offered', {
+        field: props.field,
+        collections: names.filter((name) => !offered.includes(name)),
+      });
+    }
+    return offered;
+  }
+
+  /** Collection names with their name, icon and singleton flag from the Directus collections store */
+  function toCollectionInfos(collections: string[]): CollectionInfo[] {
+    try {
+      return collections.map((col) => {
+        const collectionInfo = collectionsStore.getCollection(col);
+        return {
+          collection: col,
+          name: collectionInfo?.name || col,
+          icon: collectionInfo?.meta?.icon || 'box',
+          singleton: collectionInfo?.meta?.singleton || false
+        };
+      });
+    } catch (error) {
+      logger.error('Error loading collection details:', error);
+      return collections.map((col) => ({ collection: col, name: col, icon: 'box', singleton: false }));
+    }
+  }
+
+  /**
    * Load allowed collections from various sources
    */
   async function loadAllowedCollections() {
     // Use merged options which already contains field store options
     const fieldOptions = mergedOptions.value || {};
     
-    // First, always try to get the M2A configured collections
-    const relations = relationsStore.getRelationsForField(props.collection, props.field);
-    const junctionRelations = relations?.find((r: any) => r.meta?.junction_field === props.field);
-    const m2aRelatedCollection = junctionRelations?.related_collection;
-    
     logger.debug('Looking for allowed collections:', {
-      fieldOptions,
-      hasIncludeCollections: !!fieldOptions.includeCollections,
       includeCollections: fieldOptions.includeCollections,
-      hasAllowedCollections: !!fieldOptions.allowedCollections,
       allowedCollections: fieldOptions.allowedCollections,
-      m2aRelatedCollection,
-      junctionField: junctionRelations?.meta?.junction_field,
+      relationCollections: relation.value?.allowedCollections,
       currentField: props.field
     });
     
@@ -79,80 +177,16 @@ export function useM2AData(
       collections = fieldOptions.allowedCollections;
       logger.debug('Using allowedCollections from options:', collections);
     }
-    // Priority 3: Extract from relation config if it's an M2A relationship
-    else if (m2aRelatedCollection) {
-      // Look for the relation's collection whitelist
-      const field = fieldsStore.getField(props.collection, props.field);
-      const meta = field?.meta;
-      
-      logger.debug('M2A Field meta:', {
-        field: props.field,
-        meta,
-        specialOptions: meta?.special,
-        optionsString: meta?.options
-      });
-      
-      // For M2A relations, get the collections from the one_allowed_collections field
-      const relatedRelations = relationsStore.getRelations();
-      const m2aConfig = relatedRelations.find((r: any) => 
-        r.collection === junctionRelations?.collection && 
-        r.field === 'collection' &&
-        r.schema?.table === junctionRelations?.collection
-      );
-      
-      if (m2aConfig?.meta?.one_allowed_collections) {
-        collections = m2aConfig.meta.one_allowed_collections;
-        logger.debug('Found collections from M2A config:', collections);
-      } else {
-        // Fallback: try to parse from the interface options
-        if (meta?.options && typeof meta.options === 'object') {
-          const interfaceOptions = meta.options as any;
-          if (interfaceOptions.allowedCollections) {
-            collections = interfaceOptions.allowedCollections;
-            logger.debug('Found collections from interface options:', collections);
-          }
-        }
-      }
+    // Priority 3: the collections the M2A relation allows (resolved from the relations store)
+    else if (relation.value?.allowedCollections.length) {
+      collections = relation.value.allowedCollections;
+      logger.debug('Using the allowed collections of the M2A relation:', collections);
     }
+    collections = offeredCollections(collections);
     
-    // Priority 4: If still no collections, check the field's special array
-    if (collections.length === 0) {
-      const field = fieldsStore.getField(props.collection, props.field);
-      if (field?.meta?.special && Array.isArray(field.meta.special)) {
-        // Look for m2a special type with collections
-        const m2aSpecial = field.meta.special.find((s: string) => s.startsWith('m2a'));
-        if (m2aSpecial) {
-          logger.debug('Found m2a special type:', m2aSpecial);
-        }
-      }
-    }
-    
-    // Map collections to proper format using Directus stores instead of API
     if (collections.length > 0) {
-      try {
-        const mappedCollections = collections.map((col: string) => {
-          // Get collection info directly from Directus store
-          const collectionInfo = collectionsStore.getCollection(col);
-          
-          return {
-            collection: col,
-            name: collectionInfo?.name || col,
-            icon: collectionInfo?.meta?.icon || 'box',
-            singleton: collectionInfo?.meta?.singleton || false
-          };
-        });
-        
-        allowedCollections.value = mappedCollections;
-        logger.debug('Loaded allowed collections:', mappedCollections);
-      } catch (error) {
-        logger.error('Error loading collection details:', error);
-        allowedCollections.value = collections.map(col => ({
-          collection: col,
-          name: col,
-          icon: 'box',
-          singleton: false
-        }));
-      }
+      allowedCollections.value = toCollectionInfos(collections);
+      logger.debug('Loaded allowed collections:', allowedCollections.value);
     } else {
       logger.warn('No allowed collections found for field:', props.field);
       allowedCollections.value = [];
@@ -165,34 +199,9 @@ export function useM2AData(
   async function loadAllowedCollectionsForExisting() {
     const fieldOptions = mergedOptions.value || {};
     
-    
     // If allowedCollectionsForExisting is specified, use it
     if (fieldOptions.allowedCollectionsForExisting && Array.isArray(fieldOptions.allowedCollectionsForExisting) && fieldOptions.allowedCollectionsForExisting.length > 0) {
-      const collections = fieldOptions.allowedCollectionsForExisting;
-      
-      try {
-        const mappedCollections = collections.map((col: string) => {
-          // Get collection info directly from Directus store
-          const collectionInfo = collectionsStore.getCollection(col);
-          
-          return {
-            collection: col,
-            name: collectionInfo?.name || col,
-            icon: collectionInfo?.meta?.icon || 'box',
-            singleton: collectionInfo?.meta?.singleton || false
-          };
-        });
-        
-        allowedCollectionsForExisting.value = mappedCollections;
-      } catch (error) {
-        logger.error('Error loading collection details for existing:', error);
-        allowedCollectionsForExisting.value = collections.map(col => ({
-          collection: col,
-          name: col,
-          icon: 'box',
-          singleton: false
-        }));
-      }
+      allowedCollectionsForExisting.value = toCollectionInfos(offeredCollections(fieldOptions.allowedCollectionsForExisting));
     } else {
       // Fallback: use the same collections as allowedCollections (as documented in option note)
       allowedCollectionsForExisting.value = [...allowedCollections.value];
@@ -200,24 +209,27 @@ export function useM2AData(
   }
 
   /**
-   * Load relation info for junction handling
+   * Primary key field of a block collection
    */
-  async function loadRelationInfo() {
-    if (!relationInfo.value) {
-      const relations = relationsStore.getRelationsForField(props.collection, props.field);
-      if (relations && relations.length > 0) {
-        relationInfo.value = relations[0];
-      }
-    }
-    
-    // Load additional junction metadata if needed
-    if (relationInfo.value?.junctionCollection) {
-      try {
-        const junctionFields = await apiClient.getFieldsInfo(relationInfo.value.junctionCollection);
-        logger.debug('Junction fields loaded:', junctionFields);
-      } catch (error) {
-        logger.warn('Failed to load junction fields:', error);
-      }
+  function getItemPrimaryKeyField(collection: string): string {
+    return fieldsStore.getPrimaryKeyFieldForCollection?.(collection)?.field ?? DEFAULT_PRIMARY_KEY_FIELD;
+  }
+
+  /**
+   * Resolve the M2A relation (junction collection, foreign key, item/collection/sort fields)
+   * from the relations store. Nothing is guessed: an unresolvable field stays read-only.
+   */
+  function loadRelationInfo() {
+    relationInfo.value = relationsStore.getRelationsForField(props.collection, props.field)?.[0] ?? null;
+    relation.value = resolveM2ARelation(relationsStore, fieldsStore, props.collection, props.field, collectionsStore);
+    relationUnavailable.value = relation.value === null;
+
+    if (!relation.value) {
+      // Directus also hides the relation from roles that cannot read every allowed collection
+      logger.error('M2A relation is not configured or not readable for this role', {
+        collection: props.collection,
+        field: props.field,
+      });
     }
   }
 
@@ -237,375 +249,294 @@ export function useM2AData(
     }
   }
 
+  /** Read access to a collection */
+  function canReadCollection(collection: string): boolean {
+    return ctx.permissions.canReadCollection(collection);
+  }
+
+  function changesContext(currentRelation: M2ARelationConfig): ChangesContext {
+    return {
+      relation: currentRelation,
+      getItemPrimaryKeyField,
+      canUpdateCollection: (collection: string) => ctx.permissions.canUpdateCollection(collection),
+      getAutoFields: (collection: string) =>
+        collectAutoFields(Array.isArray(fieldsStore.fields) ? fieldsStore.fields.filter((field: { collection: string }) => field.collection === collection) : []),
+      getRelatedCollection: relatedCollectionResolver(relationsStore),
+    };
+  }
+
   /**
-   * Load full item data from the API
-   * @param isAfterSave - True if this is being called after a save operation
+   * Junction rows of the current parent, i.e. the saved state of the field. The number of matching rows is
+   * read with them (meta filter_count): a list the server cut at its QUERY_LIMIT_MAX throws (fail closed).
    */
-  async function loadFullItemData(isAfterSave: boolean = false) {
+  async function fetchBaselineRows(currentRelation: M2ARelationConfig): Promise<BaselineRow[]> {
+    const readable = currentRelation.allowedCollections.filter(
+      (collection) => canReadCollection(collection) && isCollectionActive(collectionsStore.getCollection(collection)),
+    );
+    const response = await apiClient.searchItems(currentRelation.junctionCollection, {
+      fields: buildJunctionQueryFields(currentRelation, readable),
+      filter: { [currentRelation.foreignKeyField]: { _eq: props.primaryKey } },
+      sort: [currentRelation.sortField ?? currentRelation.junctionPrimaryKeyField, currentRelation.junctionPrimaryKeyField],
+      limit: -1,
+    });
+    const records = Array.isArray(response.data) ? response.data : [];
+    const matching = Number(response.meta?.filter_count);
+    if (Number.isFinite(matching) && matching > records.length) {
+      logger.warn('The server returned fewer blocks than the field holds - locking the blocks', {
+        field: props.field,
+        loaded: records.length,
+        matching,
+      });
+      throw new TruncatedListError(records.length, matching);
+    }
+    return records.map((record: Record<string, unknown>) => toInternalRow(record, currentRelation, getItemPrimaryKeyField));
+  }
+
+  /**
+   * Display data for existing items that a staged value links (one request per collection)
+   * @returns Row ids of the links whose item was loaded
+   */
+  async function hydrateLinkedItems(applied: AppliedValue, currentRelation: M2ARelationConfig): Promise<Set<string>> {
+    const loaded = new Set<string>();
+    const byCollection = new Map<string, PendingLink[]>();
+    for (const link of applied.pendingLinks) {
+      byCollection.set(link.collection, [...(byCollection.get(link.collection) ?? []), link]);
+    }
+
+    for (const [collection, links] of byCollection) {
+      // Never an item outside the relation (Codex-6 #1: applyM2AValue links none), nor one of an inactive
+      // collection: requests naming it fail (Directus 12 license)
+      if (!isAllowedCollection(currentRelation, collection)) continue;
+      if (!canReadCollection(collection) || !isCollectionActive(collectionsStore.getCollection(collection))) continue;
+      const pkField = getItemPrimaryKeyField(collection);
+      const response = await apiClient.searchItems(collection, {
+        fields: ['*'],
+        filter: { [pkField]: { _in: links.map((link) => link.key) } },
+        limit: -1,
+      });
+      const found = new Map(
+        (Array.isArray(response.data) ? response.data : []).map((item: ItemRecord) => [String(item[pkField]), item]),
+      );
+
+      for (const link of links) {
+        // Row ids of retargeted persisted rows are junction keys as strings
+        const row = applied.rows.find((entry) => String(entry.id) === String(link.rowId));
+        // A missing key names no item (not even one whose key is the string "null")
+        const itemKey = keyString(link.key);
+        const item = itemKey === null ? undefined : found.get(itemKey);
+        if (!row || !item) continue;
+        // Staged edits of the linked item win over the loaded values
+        row.item = { ...item, ...(row.item as ItemRecord) };
+        applied.linkBaselines.set(String(link.rowId), deepClone(item));
+        loaded.add(String(link.rowId));
+      }
+    }
+    return loaded;
+  }
+
+  /** Whether the content version context belongs to this field's item (R50); unknown: no (fail closed) */
+  function ownsVersionContext(): boolean {
+    const owner = ctx.ui.versionItem?.value;
+    if (!owner || owner.collection !== props.collection) return false;
+    return owner.primaryKey === null || owner.primaryKey === String(props.primaryKey);
+  }
+
+  /**
+   * The version being edited as Directus already hands it to the interface (R45): Directus 11.15+ passes the
+   * version record it loaded - delta included - to the interfaces of the item form, Directus 12 also one not
+   * saved yet. Null when that is not the version of this field's item (a nested form, Directus 11.11 - 11.14)
+   * or carries no readable delta: then the API is asked.
+   */
+  function versionFromProps(versionKey: string): VersionState | null {
+    const version = props.version;
+    if (!version || version.key !== versionKey) return null;
+    if (version.id === UNSAVED_VERSION_ID) return { kind: 'unsaved' };
+    const ofThisItem = version.collection === props.collection &&
+      version.item !== null && version.item !== undefined && String(version.item) === String(props.primaryKey);
+    if (!ofThisItem) return null;
+    const { readable, delta } = readDelta(version as Record<string, unknown>);
+    return readable ? { kind: 'record', delta } : null;
+  }
+
+  /** The version record of this item, read from the API. Throws when it cannot be read. */
+  async function versionFromApi(versionKey: string): Promise<VersionState> {
     try {
-      if (!isValidPrimaryKey(props.primaryKey)) {
-        items.value = [];
+      const response = await api.get(VERSIONS_PATH, {
+        params: {
+          filter: {
+            _and: [
+              { collection: { _eq: props.collection } },
+              { item: { _eq: String(props.primaryKey) } },
+              { key: { _eq: versionKey } },
+            ],
+          },
+          fields: ['delta'],
+          limit: 1,
+        },
+      });
+      const record: unknown = response?.data?.data?.[0];
+      if (!record || typeof record !== 'object') return { kind: 'missing' };
+      const { readable, delta } = readDelta(record as Record<string, unknown>);
+      return readable ? { kind: 'record', delta } : { kind: 'missing' };
+    } catch (error) {
+      // Without the delta the list cannot be told apart from main's: showing main's blocks would let
+      // the next edit overwrite a removal stored in the version. reload locks the list instead.
+      logger.warn('Could not read the content version - locking the blocks', error);
+      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      // A role that may not read content versions gets the same answer on every load
+      if (status === HTTP_FORBIDDEN) throw ambiguousKeyList('no read access to content versions');
+      throw error;
+    }
+  }
+
+  /** A key list whose meaning in the version is unknown: reload locks the list (fail closed) */
+  function ambiguousKeyList(reason: string): VersionListLockError {
+    logger.warn('The key list of the content version is ambiguous - locking the blocks', { field: props.field, reason });
+    return new VersionListLockError(reason);
+  }
+
+  /**
+   * A bare list of junction keys is ambiguous inside a version: Directus hands the interface main's
+   * keys - possibly cut at the query limit - when the version does not touch this field, while
+   * expandable-blocks before 1.4.0 stored the remaining keys in the version when blocks were removed
+   * from the end of the list. Only the version's own delta tells them apart (R44, R45):
+   * - a version not saved yet, or a version record whose delta does not store this field: main's list
+   *   (the blocks as loaded);
+   * - a delta storing exactly this list: the complete list, "these blocks and no others";
+   * - a nested field (the version belongs to another item, R50), no version record of this item, a delta
+   *   that cannot be read or one storing another value: unknown - throws, the list is locked.
+   * The delta comes from the version Directus hands to the interface, else from the API.
+   */
+  async function versionKeyList(
+    value: unknown,
+    baselineMap: ReadonlyMap<string, BaselineRow>,
+    currentRelation: M2ARelationConfig,
+  ): Promise<unknown> {
+    const versionKey = ctx.ui.versionKey?.value;
+    if (!versionKey || !isKeyList(value)) return value;
+
+    const keys = value.map(String);
+    if (namesLoadedRows(keys, baselineMap)) return value;
+    // A nested field: its changes sit in the version of the item it is shown in - a version record of its
+    // own item with the same key says nothing about them (R50)
+    if (!ownsVersionContext()) throw ambiguousKeyList('a nested field: the version belongs to another item');
+
+    const version = versionFromProps(versionKey) ?? (await versionFromApi(versionKey));
+    if (version.kind === 'unsaved') return value;
+    if (version.kind === 'missing') throw ambiguousKeyList('no readable version record of this item');
+    if (!version.delta || !(props.field in version.delta)) return value;
+
+    const stored = version.delta[props.field];
+    if (isKeyList(stored) && stored.length === keys.length && stored.every((key, index) => String(key) === keys[index])) {
+      return legacyArrayToChanges(value, baselineMap, changesContext(currentRelation));
+    }
+    throw ambiguousKeyList('the version stores another value for this field');
+  }
+
+  /**
+   * Whether the content version decides how this field value is shown: a key list that does not name exactly
+   * the loaded rows is read through the version (see versionKeyList - R44, R45, R50). Every other value - a
+   * change set, a full array of an older release, a key list of the loaded rows - is shown the same in every
+   * version (R54).
+   */
+  function readsVersion(value: unknown): boolean {
+    return isKeyList(value) && !namesLoadedRows(value.map(String), ctx.state.baseline.value);
+  }
+
+  let loadToken = 0;
+
+  /**
+   * Load the baseline from the API and show the field value applied on top of it. Used on mount
+   * and for every external value change (save, discard, version switch, pasted raw value).
+   * A newer reload discards the results of an older one. Nothing is written to the API.
+   */
+  async function reload(value: unknown): Promise<void> {
+    const currentRelation = relation.value;
+    if (!currentRelation) return;
+
+    const token = ++loadToken;
+    isReloading.value = true;
+    // The value being loaded counts as seen: the form may hand over an equal value again meanwhile
+    // (re-render), which must not start a second load. A different value still supersedes this one.
+    rememberValue(value);
+
+    try {
+      const rows = isValidPrimaryKey(props.primaryKey) ? await fetchBaselineRows(currentRelation) : [];
+      if (token !== loadToken) return;
+
+      const baselineMap = new Map(rows.map((row) => [String(row.id), row]));
+      const effectiveValue = await versionKeyList(value, baselineMap, currentRelation);
+      if (token !== loadToken) return;
+
+      const applied = applyM2AValue(baselineMap, effectiveValue, changesContext(currentRelation));
+      const loadedLinks = await hydrateLinkedItems(applied, currentRelation);
+      if (token !== loadToken) return;
+      // Links whose item could not be loaded: staged objects are kept as they are, and what each of
+      // these links points to stays unclear
+      stageUnloadedLinksAsCreates(applied, loadedLinks, baselineMap);
+      // The same new blocks as shown keep their ids, so an expanded editor stays open (G3 fix 2 #9)
+      keepNewRowIds(applied, ctx.state.items.value, baselineMap);
+
+      setBaseline(rows, applied, value);
+      loadFailed.value = false;
+      if (versionLocked) versionLocked.value = false;
+      if (listTruncated) listTruncated.value = false;
+    } catch (error) {
+      // A superseded load reports nothing: a newer one decides what is shown and whether it failed (G3 #8)
+      if (token !== loadToken) {
+        logger.debug('A superseded load of the blocks failed - ignored', { error });
         return;
       }
-
-      // Only set isInitialLoad to true if it's actually the first load
-      if (items.value.length === 0 && !isFullyInitialized.value) {
-        isInitialLoad.value = true;
-        clearStateTracking();
-      }
-      
-      const fields = ['*'];
-      
-      // Ensure we always include the item field
-      // For M2A relationships, the field is always 'item'
-      fields.push('item.*');
-      
-      const query = {
-        fields: fields,
-        limit: -1,
-        sort: relationInfo.value?.meta?.sort_field || undefined,
-        filter: {
-          [relationInfo.value?.foreignKeyField || `${props.collection}_id`]: {
-            _eq: props.primaryKey
-          }
-        }
-      };
-      
-      const junctionCollection = relationInfo.value?.junctionCollection || `${props.collection}_${props.field}`;
-      const response = await apiClient.searchItems(junctionCollection, {
-        fields: fields,
-        limit: -1,
-        sort: relationInfo.value?.meta?.sort_field || undefined,
-        filter: {
-          [relationInfo.value?.foreignKeyField || `${props.collection}_id`]: {
-            _eq: props.primaryKey
-          }
-        }
-      });
-      
-      if (response.data) {
-        const records = Array.isArray(response.data) ? response.data : [response.data];
-        
-        logger.log('📥 LOAD FULL ITEM DATA:', {
-          recordsCount: records.length,
-          junctionCollection,
-          query,
-          sampleRecord: records[0]
-        });
-        
-        // Transform records to ensure consistent structure
-        const transformedRecords = records.map((record: any) => {
-          // Get the actual item data
-          let itemData = record.item;
-          
-          // If item is just an ID, we need to load it
-          if (typeof itemData === 'number' || typeof itemData === 'string') {
-            logger.warn('Item is just an ID, full data may not be loaded:', itemData);
-            itemData = { id: itemData };
-          }
-          
-          return {
-            ...record,
-            id: record.id,
-            collection: record.collection,
-            item: itemData
-          };
-        });
-        
-        processLoadedRecords(transformedRecords, undefined, isAfterSave);
-      }
-      
-      isFullyInitialized.value = true;
-      
-    } catch (error) {
-      logger.error('Error loading data:', error);
-      isFullyInitialized.value = true;
+      logger.error('Failed to load blocks', error);
+      // The list would show a stale state: lock editing instead of emitting it over the field value
+      loadFailed.value = true;
+      // A key list the version cannot explain, or a list the server cuts, stays so on every load: no reload
+      // advice (Fix round 1 #2, final review #2)
+      const lockedByVersion = error instanceof VersionListLockError;
+      const truncated = error instanceof TruncatedListError;
+      if (versionLocked) versionLocked.value = lockedByVersion;
+      if (listTruncated) listTruncated.value = truncated;
+      if (lockedByVersion) notifyWarning(VERSION_LOCK_TITLE, VERSION_LOCK_TEXT);
+      else if (truncated) notifyWarning(TRUNCATED_TITLE, TRUNCATED_LIST_TEXT);
+      else notifyError(LOAD_FAILED_TITLE, LOAD_FAILED_TEXT);
     } finally {
-      isInitialLoad.value = false;
+      if (token === loadToken) isReloading.value = false;
     }
-  }
-
-  /**
-   * Process pasted data and merge with existing items
-   * @param pastedData - The pasted array containing mixed data types
-   */
-  async function processPasteData(pastedData: any[]) {
-    logger.log('📋 PROCESS PASTE DATA - Start:', {
-      totalItems: pastedData.length,
-      currentItemsCount: items.value.length
-    });
-    
-    // Track pasted IDs for visual feedback
-    const pastedIds = new Set<string | number>();
-    
-    // Save current dirty states before reloading
-    const currentDirtyStates = new Map(blockDirtyStates.value);
-    
-    // First, ensure we have the latest data
-    await loadFullItemData();
-    
-    // Process each pasted item
-    const newItems: JunctionRecord[] = [];
-    
-    for (const pastedItem of pastedData) {
-      logger.debug('Processing pasted item:', {
-        type: typeof pastedItem,
-        isObject: typeof pastedItem === 'object',
-        hasId: pastedItem?.id !== undefined,
-        hasItem: pastedItem?.item !== undefined,
-        structure: pastedItem
-      });
-      
-      // Handle different paste formats
-      if (isItemObject(pastedItem)) {
-        if (pastedItem['id'] && pastedItem['collection']) {
-          // Full junction record format
-          pastedIds.add(pastedItem['id']);
-          
-          // Load full item data if only ID is provided
-          if (typeof pastedItem['item'] === 'number' || typeof pastedItem['item'] === 'string') {
-            try {
-              const itemData = await apiClient.loadItemWithRelations(pastedItem['collection'], pastedItem['item']);
-              pastedItem['item'] = itemData;
-            } catch (error) {
-              logger.warn(`Failed to load item data for ${pastedItem['collection']}/${pastedItem['item']}:`, error);
-            }
-          }
-          
-          newItems.push(pastedItem as JunctionRecord);
-        } else if (pastedItem['collection'] && pastedItem['item']) {
-          // Item without junction ID - create new junction
-          const junctionData: any = {
-            collection: pastedItem['collection'],
-            item: typeof pastedItem['item'] === 'object' ? pastedItem['item'].id : pastedItem['item']
-          };
-          
-          // IMPORTANT: Copy over any existing fields from pastedItem (like extra_id)
-          Object.keys(pastedItem).forEach(key => {
-            if (key !== 'collection' && key !== 'item' && key !== 'id') {
-              junctionData[key] = pastedItem[key];
-            }
-          });
-          
-          // Add foreign key if not already present
-          if (relationInfo.value?.foreignKeyField && props.primaryKey && !junctionData[relationInfo.value.foreignKeyField]) {
-            const primaryKeyValue = typeof props.primaryKey === 'string' && !isNaN(Number(props.primaryKey)) 
-              ? Number(props.primaryKey) 
-              : props.primaryKey;
-            junctionData[relationInfo.value.foreignKeyField] = primaryKeyValue;
-          }
-          
-          // Add sort value
-          if (relationInfo.value?.meta?.sort_field) {
-            junctionData[relationInfo.value.meta.sort_field] = items.value.length + newItems.length;
-          }
-          
-          try {
-            const junctionCollection = relationInfo.value?.junctionCollection || `${props.collection}_${props.field}`;
-            const createdJunction = await apiClient.createItem(junctionCollection, junctionData);
-            
-            createdJunction['item'] = pastedItem['item'];
-            pastedIds.add(createdJunction.id);
-            newItems.push(createdJunction);
-            
-            logger.debug('Created junction for pasted item:', createdJunction);
-          } catch (error) {
-            logger.error('Failed to create junction for pasted item:', error);
-          }
-        }
-      } else if (typeof pastedItem === 'number' || typeof pastedItem === 'string') {
-        // Just an ID - might be a junction ID
-        pastedIds.add(pastedItem);
-        
-        // Try to find this ID in our current items
-        const existingItem = items.value.find(item => item.id === pastedItem);
-        if (existingItem) {
-          logger.debug('Found existing item for pasted ID:', existingItem);
-        } else {
-          logger.warn('Pasted ID not found in current items:', pastedItem);
-        }
-      }
-    }
-    
-    // Restore dirty states from before the reload
-    currentDirtyStates.forEach((isDirty, blockId) => {
-      if (isDirty) {
-        markBlockDirty(blockId, true);
-      }
-    });
-    
-    // If we have new items, reload to get the updated list
-    if (newItems.length > 0) {
-      logger.log('📋 Created new junction records, reloading data...');
-      
-      // Save dirty states again before second reload
-      const dirtyStatesBeforeReload = new Map(blockDirtyStates.value);
-      
-      await loadFullItemData();
-      
-      // Restore dirty states after reload
-      dirtyStatesBeforeReload.forEach((isDirty, blockId) => {
-        if (isDirty) {
-          markBlockDirty(blockId, true);
-        }
-      });
-    }
-    
-    // Mark all pasted items as dirty
-    pastedIds.forEach(id => {
-      const item = items.value.find(i => i.id === id);
-      if (item) {
-        const itemId = getItemId(item);
-        if (itemId) {
-          markBlockDirty(itemId, true);
-          logger.debug(`📋 Marked pasted item ${itemId} as dirty`);
-        }
-      }
-    });
-    
-    logger.log('📋 PROCESS PASTE DATA - Complete:', {
-      pastedCount: pastedIds.size,
-      totalItems: items.value.length
-    });
-  }
-
-  /**
-   * Process loaded records and update state
-   * @param fullRecords - Array of junction records with full item data
-   * @param pastedIds - Optional set of IDs that were pasted
-   * @param isAfterSave - True if this is being called after a save operation
-   */
-  function processLoadedRecords(fullRecords: JunctionRecord[], pastedIds?: Set<string | number>, isAfterSave: boolean = false) {
-    logger.log('📥 PROCESS LOADED RECORDS - Start:', {
-      recordsCount: fullRecords.length,
-      isInitialLoad: isInitialLoad.value,
-      isInternalUpdate: isInternalUpdate.value,
-      currentItemsCount: items.value.length,
-      hasPastedIds: !!pastedIds,
-      pastedIdsCount: pastedIds?.size || 0
-    });
-    
-    // Special handling for paste events
-    if (pastedIds && pastedIds.size > 0) {
-      logger.log('📋 PASTE EVENT - Updating dirty states for pasted items');
-      
-      fullRecords.forEach(record => {
-        const itemId = getItemId(record);
-        if (itemId && pastedIds.has(record.id)) {
-          // Mark pasted items as dirty
-          markBlockDirty(itemId, true);
-          
-          // Store current state as original (to enable revert)
-          const itemData = record.item || record;
-          if (itemData && typeof itemData === 'object') {
-            updateOriginalState(itemId, { ...itemData });
-          }
-          
-          logger.debug(`📋 Marked pasted item ${itemId} as dirty`);
-        }
-      });
-    }
-    
-    // Update items array
-    items.value = fullRecords;
-    
-    // Initialize block states for all items
-    fullRecords.forEach(record => {
-      const itemId = getItemId(record);
-      if (!itemId) return;
-      
-      // Special handling for initial load - preserve existing original states
-      if (isInitialLoad.value) {
-        const itemData = record.item || record;
-        if (itemData && typeof itemData === 'object' && !blockOriginalStates.value.has(itemId)) {
-          updateOriginalState(itemId, { ...itemData });
-          // On initial load, items are clean unless marked otherwise
-          if (!pastedIds?.has(record.id)) {
-            markBlockDirty(itemId, false);
-          }
-        }
-      } else if (!isInternalUpdate.value || isAfterSave) {
-        // For non-initial loads OR after save events
-        const itemData = record.item || record;
-        if (itemData && typeof itemData === 'object') {
-          // After a save, ALWAYS update original state to the new saved state
-          if (isAfterSave) {
-            updateOriginalState(itemId, { ...itemData });
-            markBlockDirty(itemId, false);
-          } else if (!blockOriginalStates.value.has(itemId)) {
-            // For new blocks without original state
-            updateOriginalState(itemId, { ...itemData });
-            // Set clean unless already marked dirty
-            if (!blockDirtyStates.value.has(itemId)) {
-              markBlockDirty(itemId, false);
-            }
-          } else {
-            // Block exists with original state - preserve dirty state if it exists
-            if (!blockDirtyStates.value.has(itemId)) {
-              markBlockDirty(itemId, false);
-            }
-          }
-        }
-      }
-    });
-    
-    // Update original item order
-    // Skip updating order after save, as it's already updated in watchSaveEvents
-    if (!isAfterSave) {
-      const currentOrder = fullRecords
-        .map(record => record.id)
-        .filter((id): id is string | number => id !== undefined);
-      updateOriginalItemOrder(currentOrder);
-    }
-    
-    logger.log('📥 PROCESS LOADED RECORDS - Complete:', {
-      itemsCount: items.value.length,
-      dirtyStatesCount: blockDirtyStates.value.size,
-      originalStatesCount: blockOriginalStates.value.size,
-      originalOrder: originalItemOrder.value
-    });
   }
 
   /**
    * Initialize M2A data loading
    */
-  async function initialize() {
+  async function initialize(): Promise<void> {
     try {
-      // Analyze M2A structure
+      // Resolve the junction configuration first; everything below depends on it
+      loadRelationInfo();
+      if (!relation.value) return;
+
       await analyzeM2AStructure();
-      
-      // Load allowed collections
       await loadAllowedCollections();
-      
-      // Load allowed collections for existing
       await loadAllowedCollectionsForExisting();
-      
-      // Load relation info
-      await loadRelationInfo();
-      
-      // Load initial data
-      await loadFullItemData();
+      await reload(props.value);
     } catch (error) {
       logger.error('Error initializing M2A data:', error);
-      isFullyInitialized.value = true;
     }
   }
 
   return {
     // Data
     allowedCollectionsMap,
-    
-    // Data Loading
-    loadFullItemData,
-    processLoadedRecords,
-    processPasteData,
-    
+
+    // Loading
+    reload,
+    readsVersion,
+    getItemPrimaryKeyField,
+
     // M2A Structure
     analyzeM2AStructure,
     loadAllowedCollections,
     loadAllowedCollectionsForExisting,
     loadRelationInfo,
-    
+
     // Initialize
     initialize
   };
