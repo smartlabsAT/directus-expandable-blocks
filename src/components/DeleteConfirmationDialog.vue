@@ -532,12 +532,13 @@ function getGroupKey(group: Pick<ItemUsageGroup, 'collection' | 'field'>, index:
   return JSON.stringify(['group', index, group.collection, group.field]);
 }
 
-/** "N items of <collection> reference this block in <field>" */
+/** "N items of <collection> reference this block in <field>" - "at least N" when the server cut the answer off */
 function groupText(group: ItemUsageGroup): string {
   const count = group.locations.length;
+  const atLeast = group.complete === false ? 'at least ' : '';
   return count === 1
-    ? `1 item of ${group.collection} references this block in ${group.field}`
-    : `${count} items of ${group.collection} reference this block in ${group.field}`;
+    ? `${atLeast}1 item of ${group.collection} references this block in ${group.field}`
+    : `${atLeast}${count} items of ${group.collection} reference this block in ${group.field}`;
 }
 
 /** The titles of the group's items that were loaded, or nothing */

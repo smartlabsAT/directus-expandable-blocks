@@ -342,7 +342,7 @@ describe('RelationChecker', () => {
     const ownJunctionRow = { id: 10, pages_id: PAGE_ID, item: '1', collection: 'content_text', sort: 1 };
     const GALLERY_SIZE = 20;
 
-    function nativeChecker(tables: Record<string, Array<Record<string, unknown>>>, options: { displayTemplates?: Record<string, string> } = {}) {
+    function nativeChecker(tables: Record<string, Array<Record<string, unknown>>>, options: { displayTemplates?: Record<string, string>; queryLimitMax?: number } = {}) {
       const fake = createNativeUsageApi({
         relations: [...m2aRelations(PAGE_COLLECTION, 'content', ['content_text']), aliased('articles', 'hero', 'articles'), aliased('gallery_items', 'gallery', 'items')],
         tables: { pages_content: [ownJunctionRow], ...tables },
@@ -371,6 +371,18 @@ describe('RelationChecker', () => {
       expect(result.groups![0]).toMatchObject({ collection: 'gallery_items', field: 'gallery' });
       expect(result.groups![0].locations).toHaveLength(GALLERY_SIZE);
       expect(result).toMatchObject({ totalCount: GALLERY_SIZE + 1, canDelete: false });
+    });
+
+    it('passes on that the server cut a group off (unverified, not complete)', async () => {
+      const LIMIT = 5;
+      const children = Array.from({ length: GALLERY_SIZE }, (_, index) => ({ id: index + 1, gallery: 1 }));
+      const { checker } = nativeChecker({ gallery_items: children }, { queryLimitMax: LIMIT });
+
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'check-failed', canDelete: false });
+      expect(result.groups).toEqual([expect.objectContaining({ collection: 'gallery_items', field: 'gallery', complete: false })]);
+      expect(result.groups![0].locations).toHaveLength(LIMIT);
     });
 
     it('lists no group when no row references the item', async () => {

@@ -792,6 +792,16 @@ describe('DeleteConfirmationDialog', () => {
       expect(buttons(wrapper)).toEqual(['Cancel', 'Force Delete']);
     });
 
+    it('says "at least" for a group the server cut off', async () => {
+      const cut = { ...gallery, complete: false };
+      const usageInfo = { ...withGroups([cut]), hasUncheckedUsage: true, uncheckedReason: 'check-failed' as const };
+      const wrapper = createWrapper({ item: mockItem, usageInfo, currentPageId: 5, currentPageCollection: 'pages' });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.find('.usage-group').text()).toContain(`at least ${GALLERY_SIZE} items of gallery_items reference this block in gallery`);
+      expect(wrapper.findAll('input.location-checkbox')).toHaveLength(1);
+    });
+
     it('needs every group and every other usage acknowledged', async () => {
       const article = { collection: 'articles', id: 3, field: 'blocks', title: 'News', junction_id: 11 };
       const usageInfo = { ...withGroups([hero, gallery]), locations: [ownRow, article], totalCount: 2 + 1 + GALLERY_SIZE };

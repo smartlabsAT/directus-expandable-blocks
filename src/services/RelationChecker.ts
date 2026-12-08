@@ -40,6 +40,8 @@ export interface ItemUsageGroup {
   field: string;
   /** The referencing items; `title` only where it was loaded */
   locations: ItemUsageLocation[];
+  /** false: the server cut the answer off - at least these items reference the item; else unset */
+  complete?: false;
 }
 
 export interface ItemUsageInfo {
@@ -154,7 +156,7 @@ function usageIdentity(location: Pick<ItemUsageLocation, 'collection' | 'id' | '
 /** What identifies the groups when two checks are compared: their relation and items, in any order */
 function groupIdentities(info: ItemUsageInfo): string[] {
   return (info.groups ?? [])
-    .map((group) => JSON.stringify([group.collection, group.field, group.locations.map((location) => String(location.id)).sort()]))
+    .map((group) => JSON.stringify([group.collection, group.field, group.complete !== false, group.locations.map((location) => String(location.id)).sort()]))
     .sort();
 }
 
@@ -263,7 +265,8 @@ function toUsageGroups(groups: UsageGroup[] | undefined): ItemUsageGroup[] {
       id: location.id,
       field: location.field ?? group.field,
       ...(location.title ? { title: location.title } : {})
-    }))
+    })),
+    ...(group.complete === false ? { complete: false as const } : {})
   }));
 }
 

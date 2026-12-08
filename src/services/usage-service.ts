@@ -122,6 +122,8 @@ export interface UsageGroup {
   /** Their M2O field holding the item's key */
   field: string;
   locations: UsageLocation[];
+  /** false: the server cut the answer off (or did not count it) - more items may reference the item; else unset */
+  complete?: false;
 }
 
 export type ItemUsageEntry =
@@ -266,13 +268,19 @@ function unverifiedEntry(entry: ItemUsageEntry, reason: UsageFailureReason): Ite
   };
 }
 
-/** The locations grouped by their collection and field, in the order they were found */
-function groupLocations(locations: UsageLocation[]): UsageGroup[] {
+/** Key of the group of a referencing collection and field */
+const groupKey = (collection: string, field: string): string => JSON.stringify([collection, field]);
+
+/**
+ * The locations grouped by their collection and field, in the order they were found
+ * @param cut - Keys (groupKey) of the relations whose answer was cut off: their groups are not complete
+ */
+function groupLocations(locations: UsageLocation[], cut: ReadonlySet<string>): UsageGroup[] {
   const groups = new Map<string, UsageGroup>();
   for (const location of locations) {
     const field = location.field ?? '';
-    const key = JSON.stringify([location.collection, field]);
-    const group = groups.get(key) ?? { collection: location.collection, field, locations: [] };
+    const key = groupKey(location.collection, field);
+    const group = groups.get(key) ?? { collection: location.collection, field, locations: [], ...(cut.has(key) ? { complete: false as const } : {}) };
     group.locations.push(location);
     groups.set(key, group);
   }
@@ -429,11 +437,16 @@ export class UsageService {
     if (references.length === 0) return entries;
 
     // Complete for every role as far as the rows go: partial access is already the entry's own reason
-    const found = entriesFromAnswers(items, await this.loadAnswers(references, items), true);
+    const answers = await this.loadAnswers(references, items);
+    const found = entriesFromAnswers(items, answers, true);
+    // An answer that failed but kept rows was cut off by the server's limit (or not counted): "at least" its rows
+    const cut = new Set(answers
+      .filter((answer) => answer.failure && answer.rows.length > 0)
+      .map((answer) => groupKey(answer.reference.collection, answer.reference.itemField)));
     return new Map(Array.from(entries, ([key, entry]) => {
       const referenced = found.get(key);
       if (!referenced) return [key, entry];
-      const groups = groupLocations(referenced.locations ?? []);
+      const groups = groupLocations(referenced.locations ?? [], cut);
       const grouped: ItemUsageEntry = groups.length > 0 ? { ...entry, groups } : entry;
       return [key, referenced.status === 'verified' ? grouped : unverifiedEntry(grouped, referenced.reason)];
     }));

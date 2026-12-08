@@ -554,6 +554,18 @@ describe('UsageService', () => {
       expect((await service.fetchUsage([block])).get('content_text:1')).not.toHaveProperty('groups');
     });
 
+    it('marks a group the server cut off (filter_count above the rows) as not complete', async () => {
+      const LIMIT = 5;
+      const { service } = serviceFor({ relations, tables: { gallery_items: children }, queryLimitMax: LIMIT });
+
+      expect((await service.fetchUsage([block], { force: true, o2mReferences: true })).get('content_text:1')).toEqual({
+        status: 'unverified',
+        reason: 'error',
+        locations: [],
+        groups: [{ ...childGroup, locations: childGroup.locations.slice(0, LIMIT), complete: false }]
+      });
+    });
+
     it('is not verified when such a relation cannot be read; the groups found stay', async () => {
       const { service } = serviceFor({ relations, tables: { gallery_items: children }, failures: { articles: HTTP_FORBIDDEN } });
 
