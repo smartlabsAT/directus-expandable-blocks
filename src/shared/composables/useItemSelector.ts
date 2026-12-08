@@ -10,6 +10,8 @@ import { DEFAULT_ITEM_SELECTOR_CONFIG } from '../types/ItemSelectorConfig';
 import { createScopedLogger } from '../../utils/logger-wrapper';
 import { resolvePrimaryKeyField } from '../../utils/primary-key';
 import { createKeyedRecord, ownValue } from '../../utils/keyed-records';
+import { getUsageService, usageKey, type ItemRef, type UsageLocation } from '../../services/usage-service';
+import { createUsageSchema, type UsageSchema } from '../../services/usage-relations';
 
 /** Matches a bracketed logger prefix such as "[LayoutBlocks]" and captures its inner name. */
 const BRACKETED_PREFIX_PATTERN = /^\[(.*)\]$/;
@@ -39,9 +41,17 @@ export function useItemSelector(
   // Create scoped logger with configurable prefix (createScopedLogger adds the brackets itself)
   const logger = createScopedLogger(finalConfig.loggerPrefix.replace(BRACKETED_PREFIX_PATTERN, '$1'));
   
-  const { useCollectionsStore, useFieldsStore } = useStores();
+  const { useCollectionsStore, useFieldsStore, useRelationsStore, useUserStore } = useStores();
   const collectionsStore = useCollectionsStore();
   const fieldsStore = useFieldsStore?.();
+  /**
+   * The data model the usage of the listed items is read from (#7, the native usage check); a host without a
+   * relations store shows no usage - never a false "not used"
+   */
+  const relationsStore = useRelationsStore?.();
+  const usageSchema: UsageSchema | null = relationsStore
+    ? createUsageSchema({ relationsStore, fieldsStore, userStore: useUserStore?.(), collectionsStore })
+    : null;
   /** Usage of the listed items by primary key (own entries only: see createKeyedRecord) */
   const itemRelations = ref<Record<string, any[]>>(createKeyedRecord<any[]>());
   
@@ -657,8 +667,27 @@ export function useItemSelector(
     }
   }
 
+  /** Usage of the item grouped by the collections of the places that use it, as the usage popover lists it */
+  function groupUsage(locations: UsageLocation[], complete: boolean): any[] {
+    const byCollection = new Map<string, any>();
+    locations.forEach((location) => {
+      const group = byCollection.get(location.collection) ?? {
+        collection: location.collection,
+        field: location.field || 'unknown',
+        count: 0,
+        items: [],
+        complete
+      };
+      group.count++;
+      group.items.push({ ...location });
+      byCollection.set(location.collection, group);
+    });
+    return Array.from(byCollection.values());
+  }
+
   /**
-   * Load detailed item information including usage data
+   * Load the usage of the listed items through the shared native usage service (#7). Usage that is not
+   * verified shows the places found, marked as not complete; without the data model none is shown.
    */
   async function loadItemDetails(itemIds: (string | number)[]) {
     if (!selectedCollection.value || itemIds.length === 0) return;
@@ -673,51 +702,27 @@ export function useItemSelector(
     loadingDetails.value = true;
 
     try {
-      const items = await apiClient.loadItemsWithRelations(
-        collection,
-        itemIds,
-        ['*.*'],
-        resolvePrimaryKeyField(fieldsStore, collection)
-      );
+      const usageApi = api ?? apiClient.getApi?.();
+      if (!usageSchema || !usageApi) {
+        itemRelations.value = createKeyedRecord<any[]>();
+        return;
+      }
+      const refs: ItemRef[] = itemIds
+        .filter((id) => id !== null && id !== undefined && id !== '')
+        .map((id) => ({ collection, id }));
+      const entries = await getUsageService(usageApi, usageSchema).fetchUsage(refs);
 
       if (requestId !== currentRequestId.value || collection !== selectedCollection.value) {
           return;
       }
 
-      const primaryKeyField = resolvePrimaryKeyField(fieldsStore, collection);
       // A key such as "__proto__" or "constructor" must become an entry of its own (G4 #6)
       const transformedRelations = createKeyedRecord<any[]>();
-
-      items.forEach((item: any) => {
-        if (item.usage_summary?.total_count > 0 && item.usage_locations) {
-          const byCollection = new Map<string, any>();
-          
-          item.usage_locations.forEach((location: any) => {
-            const collectionKey = location.collection;
-            
-            if (!byCollection.has(collectionKey)) {
-              byCollection.set(collectionKey, {
-                collection: collectionKey,
-                field: location.field || 'unknown',
-                count: 0,
-                items: []
-              });
-            }
-            
-            const group = byCollection.get(collectionKey);
-            group.count++;
-            
-            group.items.push({
-              id: location.id,
-              title: location.title || location.path || `ID: ${location.id}`,
-              path: location.path,
-              edit_url: location.edit_url,
-              status: location.status,
-              ...location
-            });
-          });
-
-          transformedRelations[item[primaryKeyField]] = Array.from(byCollection.values());
+      refs.forEach((ref) => {
+        const entry = entries.get(usageKey(ref));
+        const locations = entry?.locations ?? [];
+        if (entry && locations.length > 0) {
+          transformedRelations[String(ref.id)] = groupUsage(locations, entry.status === 'verified');
         }
       });
 

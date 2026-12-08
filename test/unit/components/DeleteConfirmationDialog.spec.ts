@@ -676,7 +676,9 @@ describe('DeleteConfirmationDialog', () => {
     });
 
     it.each([
-      ['no-permission', 'permission'],
+      ['partial-access', 'Only administrators can see every place'],
+      ['versions', 'A saved content version may still use it'],
+      ['no-permission', 'not allowed to read every place'],
       ['check-failed', 'usage check failed'],
       ['missing-reference', 'does not reference a stored item'],
       [undefined, 'could not be checked']
@@ -687,18 +689,6 @@ describe('DeleteConfirmationDialog', () => {
       expect(notice.text()).toContain('Cannot verify item usage');
       expect(notice.text()).toContain(expectedText);
       expect(notice.text()).not.toContain('expandable-blocks-api');
-    });
-
-    it('points to expandable-blocks-api only when it is not available', () => {
-      const wrapper = createWrapper({ item: mockItem, usageInfo: uncheckedUsage('usage-api-unavailable') });
-
-      expect(wrapper.find('.unchecked-usage-notice').text()).toContain('expandable-blocks-api');
-    });
-
-    it('says that usage is tracked only for collections whose primary key is id (G4 #8)', () => {
-      const wrapper = createWrapper({ item: mockItem, usageInfo: uncheckedUsage('unsupported-key') });
-
-      expect(wrapper.find('.unchecked-usage-notice').text()).toContain('primary key field named "id"');
     });
 
     it('keeps requiring the risk acknowledgement before deleting permanently', async () => {
@@ -713,6 +703,46 @@ describe('DeleteConfirmationDialog', () => {
 
       await confirmButton.trigger('click');
       expect(wrapper.emitted('confirm')?.[0]).toEqual([{ deleteContent: true, otherUsages: 0 }]);
+    });
+  });
+
+  describe('usage that is not verified but found places (R52, #5)', () => {
+    const ownRow = { collection: 'pages', id: 'page-123', field: 'content', title: 'Home', junction_id: 10 };
+    const article = { collection: 'articles', id: 3, field: 'blocks', title: 'News', junction_id: 10 };
+    const partial = (locations: ItemUsageInfo['locations']): ItemUsageInfo => ({
+      totalCount: locations.length,
+      currentPageUsage: true,
+      locations,
+      canDelete: locations.length === 1,
+      deletedRowIndex: 0,
+      hasUncheckedUsage: true,
+      uncheckedReason: 'partial-access'
+    });
+    const buttons = (wrapper: ReturnType<typeof createWrapper>) => wrapper.findAll('.v-button').map((button) => button.text());
+
+    it('lists every place found with the reason, and needs the other usages and the risk acknowledged', async () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: partial([ownRow, article]), currentPageCollection: 'pages' });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.find('.unchecked-usage-notice').text()).toContain('Only administrators can see every place');
+      expect(wrapper.findAll('.location-title').map((title) => title.text())).toEqual(['Home', 'News']);
+      expect(wrapper.findAll('input.location-checkbox')).toHaveLength(1);
+      expect(buttons(wrapper)).toEqual(['Cancel']);
+
+      await wrapper.find('.risk-checkbox input').setValue(true);
+      expect(buttons(wrapper)).toEqual(['Cancel']);
+      await wrapper.find('input.location-checkbox').trigger('change');
+      expect(buttons(wrapper)).toEqual(['Cancel', 'Delete at Own Risk']);
+    });
+
+    it('lists the block\'s own row as well and needs only the risk acknowledged when it is the only place found', async () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: partial([ownRow]), currentPageCollection: 'pages' });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.findAll('.location-title').map((title) => title.text())).toEqual(['Home']);
+      expect(wrapper.findAll('input.location-checkbox')).toHaveLength(0);
+      await wrapper.find('.risk-checkbox input').setValue(true);
+      expect(buttons(wrapper)).toEqual(['Cancel', 'Delete at Own Risk']);
     });
   });
 

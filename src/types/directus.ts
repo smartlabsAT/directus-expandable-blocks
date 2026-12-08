@@ -57,6 +57,8 @@ export interface DirectusFieldsStore {
 
 export interface DirectusRelationsStore {
   getRelationsForField: (collection: string, field: string) => DirectusRelation[];
+  /** Every relation the user can see (state of the Directus 11/12 app store) */
+  relations?: DirectusRelation[];
 }
 
 export interface DirectusCollectionsStore {

@@ -57,14 +57,14 @@
             >
               <div>
                 <template v-if="usageData.externalCount > 0 && usageData.internalCount > 0">
-                  Used in {{ usageData.externalCount }} other {{ usageData.externalCount === 1 ? 'place' : 'places' }}
+                  Used in {{ atLeast }}{{ usageData.externalCount }} other {{ usageData.externalCount === 1 ? 'place' : 'places' }}
                   and {{ usageData.internalCount }} more {{ usageData.internalCount === 1 ? 'time' : 'times' }} in this page
                 </template>
                 <template v-else-if="usageData.externalCount > 0">
-                  Used in {{ usageData.externalCount }} other {{ usageData.externalCount === 1 ? 'place' : 'places' }}
+                  Used in {{ atLeast }}{{ usageData.externalCount }} other {{ usageData.externalCount === 1 ? 'place' : 'places' }}
                 </template>
                 <template v-else>
-                  Used {{ usageData.internalCount }} more {{ usageData.internalCount === 1 ? 'time' : 'times' }} in this page
+                  Used {{ atLeast }}{{ usageData.internalCount }} more {{ usageData.internalCount === 1 ? 'time' : 'times' }} in this page
                 </template>
                 - changes will affect all references
               </div>
@@ -140,6 +140,8 @@ interface Props {
       title?: string;
     }>;
     usageSummary?: Record<string, unknown>;
+    /** false: places the role cannot read may be missing (R52) - the counts are shown as "at least" */
+    complete?: boolean;
   } | null;
   /** Required-field errors of this block, shown at its fields */
   validationErrors?: InlineValidationError[];
@@ -153,6 +155,9 @@ const props = withDefaults(defineProps<Props>(), { readOnlyReason: 'collection' 
 
 /** What the read-only notice says (null: none, e.g. while the item's permission is being checked) */
 const readOnlyNotice = computed(() => READ_ONLY_NOTICES[props.readOnlyReason]);
+
+/** Usage that is not verified is shown as the places found at least (R52) */
+const atLeast = computed(() => (props.usageData?.complete === false ? 'at least ' : ''));
 
 // The related item record; while `item` is only a primary key (or empty) the junction row is edited.
 const itemData = computed<ItemRecord | JunctionRecord>(() =>

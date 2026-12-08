@@ -223,6 +223,7 @@ const {
   updateItemStatus,
   onSort,
   checkItemUsage,
+  loadUsageTitles,
   deleteItemWithConfirmation,
   hasClearTarget,
   permanentDeleteBlocker,
@@ -379,9 +380,10 @@ interface UsageAnswer {
   error: string | null;
 }
 
-async function checkUsageOf(item: JunctionRecord): Promise<UsageAnswer> {
+/** @param options.titles - Load the titles of the places (default true; see usageUnchangedSince) */
+async function checkUsageOf(item: JunctionRecord, options: { titles?: boolean } = {}): Promise<UsageAnswer> {
   try {
-    return { usageInfo: await checkItemUsage(item), error: null };
+    return { usageInfo: await checkItemUsage(item, options), error: null };
   } catch (error) {
     logDebug('Error checking item usage', { error });
     return { usageInfo: null, error: USAGE_CHECK_FAILED_MESSAGE };
@@ -437,12 +439,19 @@ async function handleDeleteConfirm(options: { deleteContent: boolean; otherUsage
 async function usageUnchangedSince(item: JunctionRecord, shownUsage: ItemUsageInfo): Promise<boolean> {
   const request = ++deleteUsageRequest;
   deleteUsageLoading.value = true;
-  const answer = await checkUsageOf(item);
-  if (request !== deleteUsageRequest || !deleteDialog.value) {
+  // Titles do not count for the comparison: they are loaded only for an answer that is shown instead
+  const answer = await checkUsageOf(item, { titles: false });
+  const stillOpen = () => request === deleteUsageRequest && deleteDialog.value;
+  if (!stillOpen()) {
     logDebug('Permanent delete not run: the delete dialog was closed or opened for another block meanwhile');
     return false;
   }
   if (answer.usageInfo && isSameUsage(shownUsage, answer.usageInfo)) return true;
+
+  if (answer.usageInfo) {
+    answer.usageInfo = await loadUsageTitles(answer.usageInfo);
+    if (!stillOpen()) return false;
+  }
 
   // A failed check is answered as unverified usage (checkItemUsage does not reject): it is told apart from a
   // usage that changed, and deleting then needs the own-risk acknowledgement (Fix round 1 #3)

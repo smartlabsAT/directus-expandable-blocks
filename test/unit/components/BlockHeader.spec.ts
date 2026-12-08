@@ -233,4 +233,21 @@ describe('BlockHeader.vue', () => {
       expect(wrapper.find('.item-id').text()).toBe('ID: abc-123');
     });
   });
+
+  describe('usage found for a role without admin access (R52)', () => {
+    it('shows the count found without claiming it is complete', () => {
+      const wrapper = createWrapper({ usageData: { usageCount: 2, externalCount: 2, internalCount: 0, complete: false } });
+
+      const chip = wrapper.find('.usage-indicator');
+      expect(chip.text()).toBe('2+');
+      expect(chip.attributes('data-tooltip')).toBe('Used in at least 2 other places');
+    });
+
+    it('shows a complete count as it is', () => {
+      const wrapper = createWrapper({ usageData: { usageCount: 2, externalCount: 2, internalCount: 0, complete: true } });
+
+      expect(wrapper.find('.usage-indicator').text()).toBe('2');
+      expect(wrapper.find('.usage-indicator').attributes('data-tooltip')).toBe('Used in 2 other places');
+    });
+  });
 });

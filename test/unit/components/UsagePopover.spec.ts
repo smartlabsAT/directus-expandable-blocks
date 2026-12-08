@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
+import { useApi } from '@directus/extensions-sdk';
 import UsagePopover from '@/components/UsagePopover.vue';
+import { getUsageService } from '@/services/usage-service';
+import type { DirectusApiInstance } from '@/services/api-client.types';
+import { createNativeUsageApi } from '../../helpers/fake-usage-api';
 
 // A no-op tooltip directive so the template's v-tooltip usages resolve during mount.
 const tooltip = { mounted() {}, updated() {}, unmounted() {} };
@@ -118,5 +122,92 @@ describe('UsagePopover.vue usage that is no list (G4 #6)', () => {
     });
 
     expect(wrapper.find('.usage-chip').text()).toBe('0');
+  });
+});
+
+describe('UsagePopover.vue places found and their titles', () => {
+  const pages = (complete?: boolean) => ({
+    collection: 'pages',
+    field: 'content',
+    count: 2,
+    items: [{ id: 5, collection: 'pages', field: 'content' }, { id: 6, collection: 'pages', field: 'content' }],
+    ...(complete === undefined ? {} : { complete })
+  });
+
+  function mountWithChip(itemRelations: unknown[]) {
+    return mount(UsagePopover, {
+      props: { itemRelations: itemRelations as never },
+      global: {
+        directives: { tooltip },
+        stubs: {
+          'v-menu': { template: '<div><slot name="activator" :toggle="() => {}" /><slot /></div>' },
+          'v-chip': { emits: ['click'], template: '<span class="usage-chip" @click="$emit(\'click\', $event)"><slot /></span>' },
+          'v-list': clickable('v-list'),
+          'v-list-item': clickable('v-list-item'),
+          'v-list-item-content': clickable('v-list-item-content'),
+          'v-list-item-title': clickable('v-list-item-title'),
+          'v-list-item-icon': true,
+          'v-list-item-subtitle': true,
+          'v-button': true,
+          'v-icon': true,
+          'v-divider': true,
+        },
+      },
+    });
+  }
+
+  it('shows the places found of usage that is not complete as "at least" (R52)', () => {
+    const wrapper = mountWithChip([pages(false)]);
+
+    expect(wrapper.find('.usage-chip').text()).toBe('2+');
+    expect(wrapper.text()).toContain('This item is used at least in:');
+  });
+
+  it('shows complete usage as it is', () => {
+    const wrapper = mountWithChip([pages(true)]);
+
+    expect(wrapper.find('.usage-chip').text()).toBe('2');
+    expect(wrapper.text()).toContain('This item is used in:');
+  });
+
+  it('loads the titles of the places when it is opened, once; a place without one keeps its key', async () => {
+    const fake = createNativeUsageApi({
+      relations: [],
+      tables: { pages: [{ id: 5, title: 'Home' }] },
+      displayTemplates: { pages: '{{title}}' }
+    });
+    getUsageService(fake.api as unknown as DirectusApiInstance, fake.schema);
+    vi.mocked(useApi).mockReturnValueOnce(fake.api as never);
+    const wrapper = mountWithChip([pages()]);
+    expect(fake.titleGets()).toHaveLength(0);
+
+    await wrapper.find('.usage-chip').trigger('click');
+    await flushPromises();
+    await wrapper.find('.usage-chip').trigger('click');
+    await flushPromises();
+
+    expect(fake.titleGets()).toHaveLength(1);
+    expect(wrapper.findAll('.usage-item-title').map((title) => title.text())).toEqual(['Home', '#6']);
+  });
+
+  it('loads titles again when the places it lists change', async () => {
+    const fake = createNativeUsageApi({
+      relations: [],
+      tables: { pages: [{ id: 5, title: 'Home' }, { id: 7, title: 'Contact' }] },
+      displayTemplates: { pages: '{{title}}' }
+    });
+    getUsageService(fake.api as unknown as DirectusApiInstance, fake.schema);
+    vi.mocked(useApi).mockReturnValueOnce(fake.api as never);
+    const wrapper = mountWithChip([pages()]);
+    await wrapper.find('.usage-chip').trigger('click');
+    await flushPromises();
+
+    const moved = { ...pages(), count: 3, items: [...pages().items, { id: 7, collection: 'pages', field: 'content' }] };
+    await wrapper.setProps({ itemRelations: [moved] as never });
+    await wrapper.find('.usage-chip').trigger('click');
+    await flushPromises();
+
+    expect(fake.titleGets()).toHaveLength(2);
+    expect(wrapper.findAll('.usage-item-title').map((title) => title.text())).toEqual(['Home', '#6', 'Contact']);
   });
 });

@@ -27,6 +27,24 @@ export function isCollectionActive(collectionInfo: CollectionStatusLike | null |
   return status === undefined || status === null || status === ACTIVE_COLLECTION_STATUS;
 }
 
+/** The parts of the Directus user store that tell whether the current user has admin access */
+export interface AdminUserStoreLike {
+  isAdmin?: boolean;
+  currentUser?: { admin_access?: boolean | null; role?: { admin_access?: boolean | null } | null } | null;
+}
+
+/**
+ * Whether the current user has admin access. Since Directus 11 admin access is granted by policies, not by
+ * the role: the user store (11.x and 12.x) exposes it as the `isAdmin` getter, derived from
+ * `currentUser.admin_access` (loaded from /policies/me/globals). `role.admin_access` only existed before
+ * Directus 11 and is kept as the last fallback.
+ */
+export function isAdminUser(userStore: AdminUserStoreLike | null | undefined): boolean {
+  if (userStore?.isAdmin === true) return true;
+  if (userStore?.currentUser?.admin_access === true) return true;
+  return userStore?.currentUser?.role?.admin_access === true;
+}
+
 export interface RowAccessDeps {
   permissionsStore: {
     getPermission?: (collection: string, action: 'read') => { access?: string | null } | null | undefined;

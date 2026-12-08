@@ -1571,7 +1571,7 @@ describe('useBlockActions', () => {
 
       await actions.checkItemUsage({ id: '4', collection: 'content_text', item: { uuid: 'a1', title: 'Custom key' } });
 
-      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 'a1', '4');
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 'a1', '4', {});
     });
 
     it('names the junction row of a saved block, so other blocks of the item need an acknowledgement (R46)', async () => {
@@ -1580,7 +1580,7 @@ describe('useBlockActions', () => {
 
       await actions.checkItemUsage(usageItem);
 
-      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 1, '1');
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 1, '1', {});
     });
 
     it('names no junction row for a block that is not saved yet (R46)', async () => {
@@ -1590,19 +1590,28 @@ describe('useBlockActions', () => {
 
       await actions.checkItemUsage({ id: 'temp_1', collection: 'content_text', item: { id: 1, title: 'Linked' } });
 
-      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 1, null);
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 1, null, {});
     });
 
-    it('tells the usage check the primary key of each block collection (G4 #8)', async () => {
+    it('checks without titles when asked to: the re-check before a permanent delete (R42)', async () => {
       mockRelationCheckerUsage.mockResolvedValueOnce({ totalCount: 0, currentPageUsage: false, locations: [], canDelete: true });
+      const actions = useBlockActions(ctx);
+
+      await actions.checkItemUsage(usageItem, { titles: false });
+
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 1, '1', { titles: false });
+    });
+
+    it('gives the usage check the data model it reads the usage from (Task 14)', async () => {
+      mockRelationCheckerUsage.mockResolvedValueOnce({ totalCount: 0, currentPageUsage: false, locations: [], canDelete: true });
+      ctx.deps.usageSchema = { relations: vi.fn(() => []), primaryKeyFieldOf: vi.fn(() => 'slug') };
       ctx.deps.getItemPrimaryKeyField = vi.fn((collection: string) => (collection === 'content_text' ? 'slug' : 'id'));
       const actions = useBlockActions(ctx);
 
       await actions.checkItemUsage({ id: '4', collection: 'content_text', item: { slug: 'hero', title: 'Hero' } });
 
-      const primaryKeyFieldOf = vi.mocked(RelationChecker).mock.calls.at(-1)![4] as (collection: string) => string;
-      expect(primaryKeyFieldOf('content_text')).toBe('slug');
-      expect(primaryKeyFieldOf('other')).toBe('id');
+      expect(vi.mocked(RelationChecker).mock.calls.at(-1)![4]).toBe(ctx.deps.usageSchema);
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 'hero', '4', {});
     });
 
     // Regression test for #72: when the usage check throws, the result must not
@@ -1634,8 +1643,8 @@ describe('useBlockActions', () => {
       const actions = useBlockActions(ctx);
       await actions.checkItemUsage(usageItem);
 
-      // ... and the primary key of the block collections (G4 #8: a key other than id cannot be checked)
-      expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages', ctx.deps.props.field, ctx.deps.getItemPrimaryKeyField);
+      // ... and the data model the usage is read from (Task 14)
+      expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages', ctx.deps.props.field, ctx.deps.usageSchema);
     });
 
     // TS F6: these branches used to return null, which left DeleteConfirmationDialog
@@ -1647,7 +1656,7 @@ describe('useBlockActions', () => {
       const actions = useBlockActions(ctx);
       const result = await actions.checkItemUsage({ id: '3', collection: 'content_text', item: 42 });
 
-      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 42, '3');
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 42, '3', {});
       expect(result).toEqual(usage);
     });
 

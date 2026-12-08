@@ -80,7 +80,7 @@
       v-tooltip="usageTooltip"
     >
       <v-icon name="link" x-small />
-      {{ usageData ? (usageData.externalCount + usageData.internalCount) : usageCount }}
+      {{ usageData ? (usageData.externalCount + usageData.internalCount) : usageCount }}{{ usageData?.complete === false ? '+' : '' }}
     </v-chip>
     <div
       v-else-if="hasAnyUsageIndicator"
@@ -134,6 +134,8 @@ interface Props {
     usageCount: number;
     externalCount: number;
     internalCount: number;
+    /** false: places the role cannot read may be missing (R52) - the count is shown as "at least" */
+    complete?: boolean;
   };
   hasAnyUsageIndicator?: boolean;
   canRead?: boolean;
@@ -154,13 +156,14 @@ const usageTooltip = computed(() => {
   
   const externalCount = props.usageData?.externalCount || 0;
   const internalCount = props.usageData?.internalCount || 0;
+  const atLeast = props.usageData.complete === false ? 'at least ' : '';
   
   if (externalCount > 0 && internalCount > 0) {
-    return `Used in ${externalCount} other ${externalCount === 1 ? 'place' : 'places'} and ${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
+    return `Used in ${atLeast}${externalCount} other ${externalCount === 1 ? 'place' : 'places'} and ${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
   } else if (externalCount > 0) {
-    return `Used in ${externalCount} other ${externalCount === 1 ? 'place' : 'places'}`;
+    return `Used in ${atLeast}${externalCount} other ${externalCount === 1 ? 'place' : 'places'}`;
   } else {
-    return `Used ${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
+    return `Used ${atLeast}${internalCount} more ${internalCount === 1 ? 'time' : 'times'} in this page`;
   }
 });
 </script>

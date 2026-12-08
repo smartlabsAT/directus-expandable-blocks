@@ -1,38 +1,55 @@
 /**
  * Usage Service
  *
- * Loads "where is this item used" information from the optional
- * expandable-blocks-api extension. Its endpoint
- * `POST /expandable-blocks-api/:collection/detail` accepts many ids per request,
- * so usage is loaded per collection instead of per block.
+ * Tells where items are used, read through the Directus API from every relation that can reference them
+ * (Task 14): the junctions of M2A and M2M fields and the collections with an M2O to them - whatever the
+ * data model, without the expandable-blocks-api extension. The relations come from the data model the
+ * service is given (usage-relations.ts: the Directus relations store).
  *
  * One service exists per Directus API instance (i.e. per app session), so all
  * interfaces, the delete dialog and the API client share:
- * - batching: one request per collection, chunked to USAGE_BATCH_MAX_IDS ids
+ * - batching: one request per referencing relation for all items asked together (an M2A junction is asked
+ *   for all its collections at once), chunked to USAGE_BATCH_MAX_IDS items
  * - bounded concurrency: at most USAGE_MAX_CONCURRENT_REQUESTS requests in flight
  * - de-duplication: concurrent lookups of the same item share one request - except a forced lookup,
  *   which always sends its own (an older request may predate a change of the usage)
  * - a TTL cache: re-renders and repeated loads do not hit the API again; only the latest request
  *   of an item writes it
- * - rate-limit handling: HTTP 429 is retried once after a back-off; a lookup
- *   that still fails is reported as "unverified" - never as "not used"
+ * - rate-limit handling: HTTP 429 is retried once after a back-off
  *
- * The endpoint finds items by a primary key field named `id` only. Items of a
- * collection with another primary key are never sent to it (they would be reported
- * as missing): their usage is "unverified" (G4 #8). No native Directus endpoint
- * reports usage, so there is no other path for them (known issue).
+ * Usage is "verified" only for an admin and only when every relation that can hold the item answered
+ * completely. A client cannot see what the role may not read (relations hidden from its relations store,
+ * junction rows filtered by item permissions): for every other role the usages found are returned as
+ * "unverified" (partial-access, R52). A failed or forbidden request, rows cut off or unreadable and rows in a
+ * place the role cannot see make it "unverified" too - never "not used"; the usages found are kept (#5).
+ * The delete dialog also asks whether a saved content version of a collection that can use the item exists
+ * (#4): such a version may still use it.
  */
 
 import { logDebug, logWarn } from '../utils/logger-wrapper';
-import { createApiAvailabilityChecker, type ApiAvailabilityChecker } from './api-availability-checker';
 import type { DirectusApiInstance } from './api-client.types';
-import { encodedPath } from '../utils/url-safety';
 import { createRequestSlots, type RequestSlots } from '../utils/request-slots';
-import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
+import { createKeyedRecord, ownValue } from '../utils/keyed-records';
+import {
+  chunkUsageItems,
+  findUsageReferences,
+  itemsPath,
+  readUsageRow,
+  usageRequest,
+  type UsageReference,
+  type UsageSchema
+} from './usage-relations';
 
-/** Maximum number of item ids sent in one /detail request. */
+/** Maximum number of items asked for in one usage request. */
 export const USAGE_BATCH_MAX_IDS = 100;
-/** Maximum number of /detail requests in flight at the same time. */
+/**
+ * Maximum length of the encoded query of one usage request: well below the 8 KiB request line servers and
+ * proxies accept (#8: 99 UUID keys must not produce a 414).
+ */
+export const USAGE_MAX_QUERY_LENGTH = 4000;
+/** Maximum number of keys asked for in one title request (best effort: no length check needed below it) */
+export const USAGE_TITLE_BATCH_MAX_KEYS = 50;
+/** Maximum number of usage requests in flight at the same time. */
 export const USAGE_MAX_CONCURRENT_REQUESTS = 3;
 /** How long verified usage is reused before it is requested again. */
 export const USAGE_CACHE_TTL_MS = 60_000;
@@ -44,11 +61,14 @@ export const USAGE_CACHE_MAX_ENTRIES = 2000;
 export const USAGE_RETRY_DEFAULT_DELAY_MS = 2_000;
 /** Upper bound for a server-provided Retry-After delay. */
 export const USAGE_RETRY_MAX_DELAY_MS = 10_000;
-/** Usage is computed server-side; only the primary key column is needed. */
-export const USAGE_REQUEST_FIELDS: readonly string[] = ['id'];
 
+const HTTP_FORBIDDEN = 403;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const MS_PER_SECOND = 1000;
+/** Directus' system collection of content versions (and Directus 12 drafts) */
+const VERSIONS_COLLECTION = 'directus_versions';
+/** Whether one version exists is enough */
+const VERSION_PROBE_LIMIT = 1;
 
 export interface UsageLocation {
   id: string | number;
@@ -72,18 +92,26 @@ export interface UsageSummary {
 }
 
 /**
- * Why usage could not be verified:
- * - unavailable: the expandable-blocks-api extension is not installed (health 404)
+ * Why usage is not verified:
  * - rate-limited: HTTP 429, also after the single retry
- * - error: any other failure, incl. an inconclusive health probe
- * - missing: the API answered but did not return the item
- * - unsupported-key: the collection's primary key is not `id`, which the API looks items up by (not asked)
+ * - forbidden: the role may not read rows or fields of a relation that can hold the item (HTTP 403, fields
+ *   missing from the answer), or the item is used in a place the role cannot see
+ * - error: any other failure (network, 5xx, an unreadable or cut-off answer, the relations cannot be listed)
+ * - versions: a saved content version of a collection that can use the item exists (delete dialog only)
+ * - partial-access: every request answered, but the user is no admin: places the role cannot read are missing
  */
-export type UsageFailureReason = 'unavailable' | 'rate-limited' | 'error' | 'missing' | 'unsupported-key';
+export type UsageFailureReason = 'rate-limited' | 'forbidden' | 'error' | 'versions' | 'partial-access';
+
+/** The reason reported when an item is not verified for several reasons: the most specific one */
+const FAILURE_PRECEDENCE: readonly UsageFailureReason[] = ['forbidden', 'rate-limited', 'error', 'versions', 'partial-access'];
+
+/** Reasons that are the complete answer for the role (cached like verified usage), not a failure */
+const ANSWER_REASONS: ReadonlySet<UsageFailureReason> = new Set(['partial-access']);
 
 export type ItemUsageEntry =
   | { status: 'verified'; locations: UsageLocation[]; summary: UsageSummary }
-  | { status: 'unverified'; reason: UsageFailureReason };
+  /** `locations`: the usages found all the same (#5); always set by the service */
+  | { status: 'unverified'; reason: UsageFailureReason; locations?: UsageLocation[] };
 
 export interface ItemRef {
   collection: string;
@@ -97,10 +125,10 @@ export interface FetchUsageOptions {
    */
   force?: boolean;
   /**
-   * Primary key field of a collection. Items of a collection whose key is not `id` are not sent to the
-   * API (see 'unsupported-key'); without it every collection is assumed to be keyed by `id`.
+   * Also ask whether a saved content version of a collection that can use the items exists (#4): then their
+   * usage is not verified. For the delete dialog; the answer is not cached.
    */
-  primaryKeyFieldOf?: (collection: string) => string;
+  versions?: boolean;
 }
 
 interface CacheEntry {
@@ -108,11 +136,16 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-interface DetailRow {
-  id?: string | number;
-  usage_locations?: unknown;
-  usage_summary?: Partial<UsageSummary>;
+/** What a usage request answers: the rows and, as asked for, the number of all matching rows */
+interface UsageResponseBody {
+  data?: unknown;
+  meta?: { filter_count?: unknown };
 }
+
+/** The answer to the usage request of one reference for some items: its rows, or why there are none */
+type ReferenceAnswer =
+  | { reference: UsageReference; items: ItemRef[]; rows: unknown[] }
+  | { reference: UsageReference; items: ItemRef[]; failure: UsageFailureReason };
 
 /** Stable cache key of an item. */
 export function usageKey(ref: ItemRef): string {
@@ -121,6 +154,12 @@ export function usageKey(ref: ItemRef): string {
 
 function statusOf(error: any): number | undefined {
   return error?.response?.status;
+}
+
+function failureOf(error: unknown): UsageFailureReason {
+  const status = statusOf(error);
+  if (status === HTTP_TOO_MANY_REQUESTS) return 'rate-limited';
+  return status === HTTP_FORBIDDEN ? 'forbidden' : 'error';
 }
 
 function readHeader(headers: any, name: string): string | undefined {
@@ -156,17 +195,120 @@ function chunk<T>(values: T[], size: number): T[][] {
   return chunks;
 }
 
+/** The failure of an item that is worse (more specific) than the one it already has */
+function worseFailure(current: UsageFailureReason | undefined, next: UsageFailureReason): UsageFailureReason {
+  if (!current) return next;
+  return FAILURE_PRECEDENCE.indexOf(next) < FAILURE_PRECEDENCE.indexOf(current) ? next : current;
+}
+
+/** Counts of the locations per value of one of their properties (values come from item data: keyed record) */
+function countBy(locations: UsageLocation[], key: (location: UsageLocation) => string | undefined): Record<string, number> {
+  const counts = createKeyedRecord<number>();
+  for (const location of locations) {
+    const value = key(location);
+    if (value !== undefined) counts[value] = (ownValue(counts, value) ?? 0) + 1;
+  }
+  return counts;
+}
+
+function verifiedEntry(locations: UsageLocation[]): ItemUsageEntry {
+  return {
+    status: 'verified',
+    locations,
+    summary: {
+      total_count: locations.length,
+      by_collection: countBy(locations, (location) => location.collection),
+      by_field: countBy(locations, (location) => location.field)
+    }
+  };
+}
+
+function failedEntries(items: ItemRef[], reason: UsageFailureReason): Map<string, ItemUsageEntry> {
+  return new Map(items.map((item) => [usageKey(item), { status: 'unverified', reason, locations: [] } as ItemUsageEntry]));
+}
+
+/** An entry that is not verified for the reason (the more specific one wins), keeping the usages found */
+function unverifiedEntry(entry: ItemUsageEntry, reason: UsageFailureReason): ItemUsageEntry {
+  return {
+    status: 'unverified',
+    reason: entry.status === 'unverified' ? worseFailure(entry.reason, reason) : reason,
+    locations: entry.locations ?? []
+  };
+}
+
+/**
+ * The rows of an answer: a list, or the single object a singleton collection answers with (#6) - one row
+ * when it has a key, none when it is the collection's defaults (no matching item). Null for anything else.
+ */
+function rowsOf(data: unknown, primaryKeyField: string): unknown[] | null {
+  if (Array.isArray(data)) return data;
+  if (typeof data !== 'object' || data === null) return null;
+  const key = (data as Record<string, unknown>)[primaryKeyField];
+  return key === null || key === undefined ? [] : [data];
+}
+
+/**
+ * The usage entry of every item from the answers of its requests: the locations of the rows that hold it -
+ * not verified (with the most specific reason) when a request asked for it failed, its rows cannot be read,
+ * a row is in a place the role cannot see, or the answers are not complete for the role (R52).
+ */
+function entriesFromAnswers(items: ItemRef[], answers: ReferenceAnswer[], complete: boolean): Map<string, ItemUsageEntry> {
+  const locations = new Map<string, UsageLocation[]>(items.map((item) => [usageKey(item), []]));
+  const failures = new Map<string, UsageFailureReason>();
+  const fail = (key: string, reason: UsageFailureReason) => failures.set(key, worseFailure(failures.get(key), reason));
+
+  for (const answer of answers) {
+    const requestedKeys = new Set(answer.items.map(usageKey));
+    if ('failure' in answer) {
+      requestedKeys.forEach((key) => fail(key, answer.failure));
+      continue;
+    }
+    for (const row of answer.rows) {
+      const reading = readUsageRow(answer.reference, row);
+      if (reading.kind === 'unreadable') {
+        logWarn('Usage rows cannot be read - usage is reported as unverified', { collection: answer.reference.collection });
+        requestedKeys.forEach((key) => fail(key, 'forbidden'));
+        break;
+      }
+      if (reading.kind === 'none') continue;
+      const key = usageKey(reading.item);
+      // Only the items this request asked for: the same key of another collection is another item
+      if (!requestedKeys.has(key)) continue;
+      if (reading.kind === 'hidden') {
+        fail(key, 'forbidden');
+      } else {
+        locations.get(key)?.push(reading.location);
+      }
+    }
+  }
+
+  const entries = new Map<string, ItemUsageEntry>();
+  locations.forEach((found, key) => {
+    const failure = failures.get(key) ?? (complete ? null : 'partial-access');
+    entries.set(key, failure ? { status: 'unverified', reason: failure, locations: found } : verifiedEntry(found));
+  });
+  return entries;
+}
+
 export class UsageService {
   private readonly api: DirectusApiInstance;
-  private readonly availability: ApiAvailabilityChecker;
+  private schema: UsageSchema | null;
   private readonly cache = new Map<string, CacheEntry>();
   private readonly inFlight = new Map<string, Promise<ItemUsageEntry>>();
-  /** At most USAGE_MAX_CONCURRENT_REQUESTS /detail requests in flight */
+  /** At most USAGE_MAX_CONCURRENT_REQUESTS usage requests in flight */
   private readonly withRequestSlot: RequestSlots = createRequestSlots(USAGE_MAX_CONCURRENT_REQUESTS);
 
-  constructor(api: DirectusApiInstance) {
+  /**
+   * @param schema - The data model the usage is read from; without one no usage can be verified
+   */
+  constructor(api: DirectusApiInstance, schema?: UsageSchema | null) {
     this.api = api;
-    this.availability = createApiAvailabilityChecker(api);
+    this.schema = schema ?? null;
+  }
+
+  /** Check usage with this data model from now on (every caller of a session passes the same stores) */
+  setSchema(schema: UsageSchema): void {
+    this.schema = schema;
   }
 
   /**
@@ -176,17 +318,12 @@ export class UsageService {
   async fetchUsage(refs: ItemRef[], options: FetchUsageOptions = {}): Promise<Map<string, ItemUsageEntry>> {
     const result = new Map<string, ItemUsageEntry>();
     const pending = new Map<string, Promise<ItemUsageEntry>>();
-    const idsByCollection = new Map<string, Array<string | number>>();
+    const toLoad = new Map<string, ItemRef>();
     const now = Date.now();
 
     for (const ref of refs) {
       const key = usageKey(ref);
-      if (result.has(key) || pending.has(key)) continue;
-
-      if (options.primaryKeyFieldOf && options.primaryKeyFieldOf(ref.collection) !== DEFAULT_PRIMARY_KEY_FIELD) {
-        result.set(key, { status: 'unverified', reason: 'unsupported-key' });
-        continue;
-      }
+      if (result.has(key) || pending.has(key) || toLoad.has(key)) continue;
 
       const cached = this.cache.get(key);
       if (!options.force && cached && cached.expiresAt > now) {
@@ -199,129 +336,177 @@ export class UsageService {
         pending.set(key, running);
         continue;
       }
-
-      const ids = idsByCollection.get(ref.collection) || [];
-      ids.push(ref.id);
-      idsByCollection.set(ref.collection, ids);
+      toLoad.set(key, ref);
     }
 
-    // Register every in-flight promise synchronously so concurrent callers join them
-    idsByCollection.forEach((ids, collection) => {
-      for (const idChunk of chunk(ids, USAGE_BATCH_MAX_IDS)) {
-        const batch = this.withRequestSlot(() => this.loadChunk(collection, idChunk))
-          .catch((error: unknown) => {
-            logWarn('Usage lookup failed unexpectedly', { collection, error: String(error) });
-            return this.toEntries(collection, idChunk, null, 'error');
-          });
-        for (const id of idChunk) {
-          const key = usageKey({ collection, id });
-          const entryPromise: Promise<ItemUsageEntry> = batch.then((entries) => {
-            const entry = entries.get(key) || { status: 'unverified', reason: 'missing' } as ItemUsageEntry;
-            // Only the latest request of the item is cached: an older one answering last (a forced lookup
-            // was sent meanwhile) must not replace the newer answer
-            if (this.inFlight.get(key) === entryPromise) {
-              this.remember(key, entry);
-              this.inFlight.delete(key);
-            }
-            return entry;
-          });
-          this.inFlight.set(key, entryPromise);
-          pending.set(key, entryPromise);
-        }
-      }
-    });
+    if (toLoad.size > 0) {
+      // Register every in-flight promise synchronously so concurrent callers join them
+      const items = [...toLoad.values()];
+      const batch = this.loadBatch(items).catch((error: unknown) => {
+        logWarn('Usage lookup failed unexpectedly', { itemCount: items.length, error: String(error) });
+        return failedEntries(items, 'error');
+      });
+      toLoad.forEach((_ref, key) => {
+        const entryPromise: Promise<ItemUsageEntry> = batch.then((entries) => {
+          const entry = entries.get(key) ?? { status: 'unverified', reason: 'error' } as ItemUsageEntry;
+          // Only the latest request of the item is cached: an older one answering last (a forced lookup
+          // was sent meanwhile) must not replace the newer answer
+          if (this.inFlight.get(key) === entryPromise) {
+            this.remember(key, entry);
+            this.inFlight.delete(key);
+          }
+          return entry;
+        });
+        this.inFlight.set(key, entryPromise);
+        pending.set(key, entryPromise);
+      });
+    }
 
     await Promise.all(Array.from(pending, async ([key, promise]) => {
       result.set(key, await promise);
     }));
-    return result;
+    return options.versions ? this.withVersions(refs, result) : result;
   }
 
-  private async loadChunk(collection: string, ids: Array<string | number>): Promise<Map<string, ItemUsageEntry>> {
-    const apiStatus = await this.availability.getCustomApiStatus();
-    if (apiStatus !== 'available') {
-      // 'missing' = not installed; 'unknown' = the probe failed (e.g. 429) - not proof of absence
-      return this.toEntries(collection, ids, null, apiStatus === 'missing' ? 'unavailable' : 'error');
-    }
+  /**
+   * The entries, not verified where a saved content version of a collection that can use the items exists
+   * (#4) or that cannot be asked. One request for all such collections; the cache is left as it is.
+   */
+  private async withVersions(refs: ItemRef[], entries: Map<string, ItemUsageEntry>): Promise<Map<string, ItemUsageEntry>> {
+    const relations = this.schema?.relations() ?? null;
+    if (!this.schema || !relations) return entries;
+    const references = findUsageReferences(relations, new Set(refs.map((ref) => ref.collection)), this.schema.primaryKeyFieldOf);
+    const parents = [...new Set(references.flatMap((reference) => (reference.parent ? [reference.parent.collection] : [])))];
+    if (parents.length === 0) return entries;
+
+    let reason: UsageFailureReason | null;
     try {
-      const rows = await this.postDetail(collection, ids);
-      return this.toEntries(collection, ids, rows, null);
-    } catch (error: any) {
-      const reason: UsageFailureReason = statusOf(error) === HTTP_TOO_MANY_REQUESTS ? 'rate-limited' : 'error';
-      // One warning per batch (not per item); the logger is silent in production unless debug is enabled
+      const params = { filter: JSON.stringify({ collection: { _in: parents } }), fields: 'id', limit: VERSION_PROBE_LIMIT };
+      const versions = (await this.withRequestSlot(() => this.getWithRetry(itemsPath(VERSIONS_COLLECTION), params)))?.data;
+      reason = !Array.isArray(versions) ? 'error' : versions.length > 0 ? 'versions' : null;
+    } catch (error: unknown) {
+      reason = failureOf(error);
+      logWarn('Saved content versions could not be checked - usage is reported as unverified', { status: statusOf(error), reason });
+    }
+    if (!reason) return entries;
+    const notVerified = reason;
+    return new Map(Array.from(entries, ([key, entry]) => [key, unverifiedEntry(entry, notVerified)]));
+  }
+
+  /**
+   * The locations with the titles of their items: one request per collection with the keys of
+   * its items, the title from the collection's display template or title field. Best effort - a location
+   * whose title cannot be loaded keeps none (shown as "collection #key"); the usage itself is unchanged.
+   */
+  async loadTitles(locations: UsageLocation[]): Promise<UsageLocation[]> {
+    const schema = this.schema;
+    const titles = schema?.titles;
+    if (!schema || !titles) return locations;
+    const keysByCollection = new Map<string, Map<string, string | number>>();
+    for (const location of locations) {
+      if (location.title || !titles.fieldsOf(location.collection)) continue;
+      const keys = keysByCollection.get(location.collection) ?? new Map<string, string | number>();
+      keys.set(String(location.id), location.id);
+      keysByCollection.set(location.collection, keys);
+    }
+
+    const found = new Map<string, string>();
+    const requests = Array.from(keysByCollection, ([collection, keys]) =>
+      chunk([...keys.values()], USAGE_TITLE_BATCH_MAX_KEYS).map((chunkKeys) => ({ collection, keys: chunkKeys }))).flat();
+    await Promise.all(requests.map(({ collection, keys }) => this.withRequestSlot(async () => {
+      const primaryKeyField = schema.primaryKeyFieldOf(collection);
+      const fields = [...new Set([primaryKeyField, ...(titles.fieldsOf(collection) ?? [])])];
+      try {
+        const params = { filter: JSON.stringify({ [primaryKeyField]: { _in: keys } }), fields: fields.join(','), limit: keys.length };
+        const rows = rowsOf((await this.getWithRetry(itemsPath(collection), params))?.data, primaryKeyField) ?? [];
+        for (const row of rows) {
+          const item = row as Record<string, unknown>;
+          const title = titles.titleOf(collection, item);
+          if (title) found.set(usageKey({ collection, id: item[primaryKeyField] as string | number }), title);
+        }
+      } catch (error: unknown) {
+        logDebug('Titles of usage locations could not be loaded', { collection, status: statusOf(error) });
+      }
+    })));
+    return locations.map((location) => {
+      const title = location.title ? undefined : found.get(usageKey(location));
+      return title ? { ...location, title } : location;
+    });
+  }
+
+  /**
+   * The usage of the items: one request per reference and chunk of items (see the file comment). An item
+   * is verified when every request asked for it answered with rows the check can read.
+   */
+  private async loadBatch(items: ItemRef[]): Promise<Map<string, ItemUsageEntry>> {
+    const relations = this.schema?.relations() ?? null;
+    if (!this.schema || !relations) {
+      logWarn('Usage cannot be checked: the relations of the data model are not available', { itemCount: items.length });
+      return failedEntries(items, 'error');
+    }
+    const references = findUsageReferences(relations, new Set(items.map((item) => item.collection)), this.schema.primaryKeyFieldOf);
+    const requests = references.flatMap((reference) => {
+      const held = items.filter((item) => reference.targets.includes(item.collection));
+      return chunkUsageItems(reference, held, USAGE_BATCH_MAX_IDS, USAGE_MAX_QUERY_LENGTH)
+        .map((requested) => ({ reference, items: requested }));
+    });
+    const answers = await Promise.all(requests.map(({ reference, items: requested }) =>
+      this.withRequestSlot(() => this.loadReference(reference, requested))));
+    return entriesFromAnswers(items, answers, this.schema.isAdmin?.() === true);
+  }
+
+  /** The rows of a reference that hold one of the items, or why they could not be read */
+  private async loadReference(reference: UsageReference, items: ItemRef[]): Promise<ReferenceAnswer> {
+    try {
+      const { path, params } = usageRequest(reference, items);
+      const body = await this.getWithRetry(path, params);
+      const rows = rowsOf(body?.data, reference.primaryKeyField);
+      if (!rows) return { reference, items, failure: 'error' };
+      // The server caps limit=-1 at its QUERY_LIMIT_MAX: rows left out are usages nobody saw. Without the
+      // count of all matching rows, rows that came back cannot be known to be all of them.
+      const matching = body?.meta?.filter_count === undefined || body?.meta?.filter_count === null
+        ? Number.NaN
+        : Number(body.meta.filter_count);
+      if (Number.isFinite(matching) ? matching > rows.length : rows.length > 0) {
+        logWarn('Usage rows may be incomplete (cut off by the query limit, or not counted) - usage is reported as unverified', {
+          collection: reference.collection,
+          rowCount: rows.length,
+          matching
+        });
+        return { reference, items, failure: 'error' };
+      }
+      return { reference, items, rows };
+    } catch (error: unknown) {
+      const failure = failureOf(error);
+      // One warning per request (not per item); the logger is silent in production unless debug is enabled
       logWarn('Usage lookup failed - usage is reported as unverified', {
-        collection,
-        itemCount: ids.length,
+        collection: reference.collection,
+        itemCount: items.length,
         status: statusOf(error),
-        reason
+        reason: failure
       });
-      return this.toEntries(collection, ids, null, reason);
+      return { reference, items, failure };
     }
   }
 
-  private async postDetail(collection: string, ids: Array<string | number>): Promise<DetailRow[]> {
-    const url = encodedPath`/expandable-blocks-api/${collection}/detail`;
-    const payload = { ids, fields: [...USAGE_REQUEST_FIELDS] };
+  /** The body of a GET (`{ data, meta }`); HTTP 429 is retried once after a back-off */
+  private async getWithRetry(path: string, params: Record<string, unknown>): Promise<UsageResponseBody | undefined> {
     try {
-      const response = await this.api.post(url, payload);
-      return this.rowsOf(response);
+      return (await this.api.get(path, { params }))?.data;
     } catch (error: any) {
       if (statusOf(error) !== HTTP_TOO_MANY_REQUESTS) {
         throw error;
       }
       const delayMs = retryDelayMs(error);
-      logDebug('Usage lookup rate-limited, retrying once', { collection, delayMs });
+      logDebug('Usage lookup rate-limited, retrying once', { path, delayMs });
       await wait(delayMs);
-      const response = await this.api.post(url, payload);
-      return this.rowsOf(response);
+      return (await this.api.get(path, { params }))?.data;
     }
-  }
-
-  private rowsOf(response: any): DetailRow[] {
-    const rows = response?.data?.data;
-    return Array.isArray(rows) ? rows : [];
-  }
-
-  /** The usage entry of every id of a chunk, from the API rows or the failure (cached by fetchUsage) */
-  private toEntries(
-    collection: string,
-    ids: Array<string | number>,
-    rows: DetailRow[] | null,
-    failure: UsageFailureReason | null
-  ): Map<string, ItemUsageEntry> {
-    const rowsById = new Map<string, DetailRow>();
-    (rows || []).forEach((row) => {
-      if (row && row.id !== undefined && row.id !== null) {
-        rowsById.set(String(row.id), row);
-      }
-    });
-
-    const entries = new Map<string, ItemUsageEntry>();
-    for (const id of ids) {
-      const key = usageKey({ collection, id });
-      const row = rowsById.get(String(id));
-      let entry: ItemUsageEntry;
-      if (failure) {
-        entry = { status: 'unverified', reason: failure };
-      } else if (!row) {
-        entry = { status: 'unverified', reason: 'missing' };
-      } else if (!Array.isArray(row.usage_locations)) {
-        entry = { status: 'unverified', reason: 'error' };
-      } else {
-        const locations = row.usage_locations as UsageLocation[];
-        entry = {
-          status: 'verified',
-          locations,
-          summary: { ...row.usage_summary, total_count: row.usage_summary?.total_count ?? locations.length }
-        };
-      }
-      entries.set(key, entry);
-    }
-    return entries;
   }
 
   private remember(key: string, entry: ItemUsageEntry): void {
-    const ttl = entry.status === 'verified' ? USAGE_CACHE_TTL_MS : USAGE_FAILURE_TTL_MS;
+    const isAnswer = entry.status === 'verified' || ANSWER_REASONS.has(entry.reason);
+    const ttl = isAnswer ? USAGE_CACHE_TTL_MS : USAGE_FAILURE_TTL_MS;
     // Re-insert so Map order stays "oldest first" for eviction
     this.cache.delete(key);
     this.cache.set(key, { entry, expiresAt: Date.now() + ttl });
@@ -335,12 +520,17 @@ export class UsageService {
 
 const services = new WeakMap<object, UsageService>();
 
-/** Shared usage service of a Directus API instance (one per app session). */
-export function getUsageService(api: DirectusApiInstance): UsageService {
+/**
+ * Shared usage service of a Directus API instance (one per app session).
+ * @param schema - The data model to check usage with; when given, the service uses it from now on
+ */
+export function getUsageService(api: DirectusApiInstance, schema?: UsageSchema): UsageService {
   let service = services.get(api);
   if (!service) {
-    service = new UsageService(api);
+    service = new UsageService(api, schema);
     services.set(api, service);
+  } else if (schema) {
+    service.setSchema(schema);
   }
   return service;
 }

@@ -1,5 +1,6 @@
 import { defineInterface } from '@directus/extensions-sdk';
 import InterfaceComponent from './interface.vue';
+import { SYSTEM_COLLECTION_PREFIX } from './services/item-copy-schema';
 
 // Export shared components for use in other extensions
 export * from './exports';
@@ -47,7 +48,7 @@ const interfaceConfig = {
       return allCollections
         .filter((col: any) => {
           return (
-            !col.collection.startsWith('directus_') &&
+            !col.collection.startsWith(SYSTEM_COLLECTION_PREFIX) &&
             col.meta?.hidden !== true &&
             col.collection !== 'extra_undefined' // Filter out the junction collection
           );

@@ -4,7 +4,7 @@
  * Collection names, primary keys and URLs handled by this extension partly come from
  * item data that any editor can write (an M2A junction row's `collection` value is not
  * validated by Directus unless the related item is nested in the same payload, pasted
- * blocks come from the clipboard, usage data comes from the companion API). These
+ * blocks come from the clipboard, usage locations come from junction rows). These
  * helpers make sure such values can never change the structure of a request path or
  * open a non-http(s) URL.
  */

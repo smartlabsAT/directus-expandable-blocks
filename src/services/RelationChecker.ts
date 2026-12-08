@@ -7,6 +7,7 @@ import {
   type UsageLocation
 } from './usage-service';
 import type { DirectusApiInstance } from './api-client.types';
+import type { UsageSchema } from './usage-relations';
 
 export interface ItemUsageLocation {
   collection: string;
@@ -19,13 +20,13 @@ export interface ItemUsageLocation {
 
 /**
  * Why the usage of an item could not be verified (set together with hasUncheckedUsage).
- * - usage-api-unavailable: the expandable-blocks-api extension is not installed/reachable
- * - no-permission: the item could not be read with the current user's permissions
- * - check-failed: the usage request failed or returned no usage data
+ * - no-permission: the current user may not read every place that can use the item
+ * - check-failed: a usage request failed, or the relations of the data model are not known
  * - missing-reference: the block carries no item/collection that could be checked
- * - unsupported-key: the collection's primary key is not `id`, the only key the usage API looks items up by
+ * - partial-access: the user is no admin - places the role cannot read are not listed (R52)
+ * - versions: a saved content version may still use the item (#4)
  */
-export type UsageUncheckedReason = 'usage-api-unavailable' | 'no-permission' | 'check-failed' | 'missing-reference' | 'unsupported-key';
+export type UsageUncheckedReason = 'no-permission' | 'check-failed' | 'missing-reference' | 'partial-access' | 'versions';
 
 export interface ItemUsageInfo {
   totalCount: number;
@@ -93,7 +94,7 @@ export function partitionUsageLocations<T extends Pick<ItemUsageLocation, 'colle
   return partition;
 }
 
-/** A junction key as the usage API sends it; null/undefined when it sends none */
+/** The junction key of a usage location; null/undefined for a usage without junction row (a plain m2o) */
 type JunctionKey = string | number | null | undefined;
 
 const hasJunctionKey = (key: JunctionKey): key is string | number => key !== null && key !== undefined && key !== '';
@@ -101,8 +102,8 @@ const hasJunctionKey = (key: JunctionKey): key is string | number => key !== nul
 /**
  * Where the junction row a delete removes is listed (R46). A usage is identified by its parent item
  * (collection and key), the field and the junction key - never by the junction key alone: two fields of one
- * item use different junction collections whose keys may be equal (G3 fix 2 #5). A usage API that sends no
- * junction keys cannot tell the rows of the field apart: the first of them stands for the block.
+ * item use different junction collections whose keys may be equal (G3 fix 2 #5). The field is the parent's
+ * alias field the native usage check names (Task 14).
  * @param deletedJunctionKey - Key of the block's junction row; null for a block that is not saved yet
  * @param field - The field being edited; unknown (null), no row can be identified
  * @returns The index in `locations`, or null when none of them is the row being deleted
@@ -114,16 +115,10 @@ function deletedRowIndexOf(
   deletedJunctionKey: JunctionKey
 ): number | null {
   if (!hasJunctionKey(deletedJunctionKey) || !field) return null;
-  const inField = locations
-    .map((location, index) => ({ location, index }))
-    .filter(({ location }) => isSameUsageLocation(location, current) && location.field === field);
-  const own = inField.find(({ location }) =>
+  const index = locations.findIndex((location) =>
+    isSameUsageLocation(location, current) && location.field === field &&
     hasJunctionKey(location.junction_id) && String(location.junction_id) === String(deletedJunctionKey));
-  if (own) return own.index;
-  if (inField.length > 0 && inField.every(({ location }) => !hasJunctionKey(location.junction_id))) {
-    return inField[0].index;
-  }
-  return null;
+  return index === -1 ? null : index;
 }
 
 /** What identifies a usage when two checks are compared: the place and the junction row linking the item */
@@ -182,36 +177,41 @@ export interface BlockUsageInfo {
     by_collection: Record<string, number>;
     by_status: Record<string, number>;
   };
+  /** false: the usage is not verified - places the role cannot read (or that failed to load) may be missing */
+  complete?: boolean;
 }
 
 /**
- * Block-list view of verified usage: places outside the item being edited plus additional
- * uses on it (the block itself is one use). Null when there is nothing to show or the usage
- * is not verified.
+ * Block-list view of usage: places outside the item being edited plus additional uses on it (the block
+ * itself is one use). Usage that is not verified shows the places found, as not complete (R52). Null when
+ * there is nothing to show.
  */
 export function toBlockUsageInfo(
   entry: ItemUsageEntry,
   current: UsageLocationRef | null | undefined
 ): BlockUsageInfo | null {
-  if (entry.status !== 'verified') {
+  const locations = entry.locations ?? [];
+  if (locations.length === 0) {
     return null;
   }
-  const { current: onCurrent, external } = partitionUsageLocations(entry.locations, current);
+  const { current: onCurrent, external } = partitionUsageLocations(locations, current);
   const externalCount = external.length;
   const internalCount = onCurrent.length > 0 ? onCurrent.length - 1 : 0;
   if (externalCount === 0 && internalCount === 0) {
     return null;
   }
+  const summary = entry.status === 'verified' ? entry.summary : null;
   return {
     usageCount: externalCount + internalCount,
     externalCount,
     internalCount,
     externalLocations: external.map((location) => ({ ...location })),
     usageSummary: {
-      total_count: entry.summary.total_count || entry.locations.length,
-      by_collection: { ...(entry.summary.by_collection || {}) },
-      by_status: { ...(entry.summary.by_status || {}) }
-    }
+      total_count: summary?.total_count || locations.length,
+      by_collection: { ...(summary?.by_collection || {}) },
+      by_status: { ...(summary?.by_status || {}) }
+    },
+    complete: entry.status === 'verified'
   };
 }
 
@@ -223,33 +223,33 @@ interface DirectusAPI {
 
 /** How a usage-service failure is explained to the user (see UsageUncheckedReason). */
 const UNCHECKED_REASON_BY_FAILURE: Record<UsageFailureReason, UsageUncheckedReason> = {
-  unavailable: 'usage-api-unavailable',
   'rate-limited': 'check-failed',
   error: 'check-failed',
-  missing: 'no-permission',
-  'unsupported-key': 'unsupported-key'
+  forbidden: 'no-permission',
+  'partial-access': 'partial-access',
+  versions: 'versions'
 };
 
 export class RelationChecker {
   private api: DirectusAPI;
   private currentPage: UsageLocationRef | null;
   private currentField: string | null;
-  private primaryKeyFieldOf?: (collection: string) => string;
+  private schema?: UsageSchema;
 
   /**
    * @param currentPageId - Primary key of the item being edited
    * @param currentPageCollection - Collection of the item being edited; without it,
    *   usage locations are matched by id only (legacy behaviour)
    * @param currentField - The field being edited: identifies the row a delete removes (see checkItemUsage)
-   * @param primaryKeyFieldOf - Primary key field of a collection: items of a collection whose key is not
-   *   `id` cannot be checked (see FetchUsageOptions); without it every collection is assumed to use `id`
+   * @param schema - The data model the usage is read from (relations, primary keys); without it the shared
+   *   usage service checks with the one it was given before (see getUsageService)
    */
   constructor(
     api: DirectusAPI,
     currentPageId?: string | number | null,
     currentPageCollection?: string | null,
     currentField?: string | null,
-    primaryKeyFieldOf?: (collection: string) => string
+    schema?: UsageSchema
   ) {
     this.api = api;
     // Key presence is != null: a parent whose key is 0 is a current page (G4 fix 2 #10)
@@ -257,30 +257,63 @@ export class RelationChecker {
       ? { id: currentPageId, collection: currentPageCollection ?? null }
       : null;
     this.currentField = currentField ?? null;
-    this.primaryKeyFieldOf = primaryKeyFieldOf;
+    this.schema = schema;
   }
 
   /**
-   * Check where an item is being used across the system.
+   * Check where an item is being used across the system - for the delete dialog: also whether a saved
+   * content version may still use it (#4), with the titles of the places (best effort).
    * Always asks the API (no cache): a deletion must not rely on stale usage.
    * @param deletedJunctionKey - The junction row the delete dialog is opened for (R46): every usage other
    *   than it - other blocks of the item on the current item included - needs an acknowledgement. null for
    *   a block that is not saved yet; omitted, every usage on the current item counts as the block's own.
+   * @param options.titles - Load the titles of the places (default true); the re-check before the delete
+   *   (R42) only compares the usage and loads them only for an answer it shows (see withLocationTitles)
    */
   async checkItemUsage(
     collection: string,
     itemId: string | number,
-    deletedJunctionKey?: string | number | null
+    deletedJunctionKey?: string | number | null,
+    options: { titles?: boolean } = {}
   ): Promise<ItemUsageInfo> {
     const ref = { collection, id: itemId };
-    const entries = await this.fetchEntries([ref]);
+    const entries = await this.fetchEntries([ref], true);
     const entry = entries.get(usageKey(ref));
-    return entry ? this.toUsageInfo(entry, deletedJunctionKey) : createUncheckedUsageInfo('check-failed');
+    if (!entry) return createUncheckedUsageInfo('check-failed');
+    return this.toUsageInfo(options.titles === false ? entry : await this.withTitles(entry), deletedJunctionKey);
+  }
+
+  /** The usage of a check made without titles, with the titles of its places where they can be loaded */
+  async withLocationTitles(info: ItemUsageInfo): Promise<ItemUsageInfo> {
+    if (info.locations.length === 0) return info;
+    try {
+      const titled = await this.usageService().loadTitles(info.locations.map(({ title: _title, ...location }) => location));
+      return { ...info, locations: info.locations.map((location, index) => ({ ...location, title: titled[index]?.title ?? location.title })) };
+    } catch (error) {
+      logDebug('Titles of usage locations could not be loaded', { error: String(error) });
+      return info;
+    }
+  }
+
+  /** The entry with the titles of its places, where they can be loaded (never changes the usage itself) */
+  private async withTitles(entry: ItemUsageEntry): Promise<ItemUsageEntry> {
+    if (!entry.locations?.length) return entry;
+    try {
+      const locations = await this.usageService().loadTitles(entry.locations);
+      return { ...entry, locations };
+    } catch (error) {
+      logDebug('Titles of usage locations could not be loaded', { error: String(error) });
+      return entry;
+    }
+  }
+
+  private usageService() {
+    return getUsageService(this.api as unknown as DirectusApiInstance, this.schema);
   }
 
   /**
-   * Check multiple items at once - one request per collection through the shared usage
-   * service (fresh, de-duplicated, HTTP 429 retried once, never a native fallback).
+   * Check multiple items at once - one request per relation that can reference them through the shared
+   * usage service (fresh, de-duplicated, HTTP 429 retried once).
    */
   async checkMultipleItemsUsage(items: Array<{ collection: string; id: string | number }>): Promise<Map<string, ItemUsageInfo>> {
     const results = new Map<string, ItemUsageInfo>();
@@ -295,25 +328,40 @@ export class RelationChecker {
     return results;
   }
 
-  /** Fresh usage entries (never cached, see checkItemUsage); empty when the service failed unexpectedly */
-  private async fetchEntries(items: Array<{ collection: string; id: string | number }>): Promise<Map<string, ItemUsageEntry>> {
+  /**
+   * Fresh usage entries (never cached, see checkItemUsage); empty when the service failed unexpectedly
+   * @param versions - Also check saved content versions (delete dialog, #4)
+   */
+  private async fetchEntries(items: Array<{ collection: string; id: string | number }>, versions = false): Promise<Map<string, ItemUsageEntry>> {
     try {
-      return await getUsageService(this.api as unknown as DirectusApiInstance)
-        .fetchUsage(items, { force: true, primaryKeyFieldOf: this.primaryKeyFieldOf });
+      return await this.usageService().fetchUsage(items, { force: true, versions });
     } catch (error) {
       logError('Failed to check item usage', error, { itemCount: items.length });
       return new Map();
     }
   }
 
+  /**
+   * The usage as the dialog shows it. Usage that is not verified keeps the places found (#5): they are listed
+   * with the reason, and every other usage among them still needs its acknowledgement.
+   */
   private toUsageInfo(entry: ItemUsageEntry, deletedJunctionKey?: string | number | null): ItemUsageInfo {
     if (entry.status !== 'verified') {
       logDebug('Item usage could not be verified', { reason: entry.reason });
-      return createUncheckedUsageInfo(UNCHECKED_REASON_BY_FAILURE[entry.reason]);
+      const unchecked = { hasUncheckedUsage: true, uncheckedReason: UNCHECKED_REASON_BY_FAILURE[entry.reason] };
+      if (!entry.locations?.length) return createUncheckedUsageInfo(unchecked.uncheckedReason);
+      return { ...this.toCheckedUsageInfo(entry.locations, entry.locations.length, deletedJunctionKey), ...unchecked };
     }
+    return this.toCheckedUsageInfo(entry.locations, entry.summary.total_count || entry.locations.length, deletedJunctionKey);
+  }
 
+  private toCheckedUsageInfo(
+    usageLocations: UsageLocation[],
+    totalCount: number,
+    deletedJunctionKey?: string | number | null
+  ): ItemUsageInfo {
     // Keep ALL locations (including the current page); junction_id keeps them unique
-    const locations: ItemUsageLocation[] = entry.locations.map((location) => ({
+    const locations: ItemUsageLocation[] = usageLocations.map((location) => ({
       collection: location.collection,
       id: location.id,
       field: location.field || 'unknown',
@@ -323,7 +371,7 @@ export class RelationChecker {
     }));
     const { current, external } = partitionUsageLocations(locations, this.currentPage);
     const info: ItemUsageInfo = {
-      totalCount: entry.summary.total_count || locations.length,
+      totalCount,
       currentPageUsage: current.length > 0,
       locations,
       canDelete: external.length === 0 // Can delete if no external usage

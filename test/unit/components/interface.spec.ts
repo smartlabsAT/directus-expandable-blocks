@@ -140,6 +140,7 @@ const mockExpandableBlocks = {
   permanentDeleteBlocker: vi.fn(() => null),
   captureScope: vi.fn(() => ({ primaryKey: '1', versionKey: null, generation: 0 })),
   checkItemUsage: vi.fn().mockResolvedValue(NO_USAGE),
+  loadUsageTitles: vi.fn(async (usageInfo: unknown) => usageInfo),
   duplicateItem: vi.fn(),
   discardChanges: vi.fn(),
   updateItemStatus: vi.fn(),

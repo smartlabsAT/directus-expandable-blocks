@@ -13,7 +13,7 @@ const WILDCARD = '*';
 /** Separates an a2o field from the collection a path scopes it to ("item:text") */
 const SCOPE_SEPARATOR = ':';
 /** Prefix of Directus' system collections (directus_files, directus_users, ...) */
-const SYSTEM_COLLECTION_PREFIX = 'directus_';
+export const SYSTEM_COLLECTION_PREFIX = 'directus_';
 /** Field specials Directus gives relational alias fields (data model: setSpecialForLocalType) */
 const ALIAS_SPECIALS: readonly string[] = ['o2m', 'm2m', 'files', 'm2a', 'translations'];
 /** Field specials Directus gives relational fields (data model: setSpecialForLocalType) */

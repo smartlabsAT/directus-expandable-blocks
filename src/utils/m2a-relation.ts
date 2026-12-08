@@ -30,7 +30,8 @@ export interface M2ARelationConfig {
   deselectAction: DeselectAction;
 }
 
-interface RelationLike {
+/** A relation as the Directus relations store lists it (the parts the extension reads) */
+export interface RelationLike {
   collection: string;
   field: string;
   related_collection: string | null;

@@ -11,6 +11,8 @@ import { usageKey } from '@/services/usage-service';
 import {
   buildJunctionRows,
   createFakeUsageApi,
+  provideFakeRelations,
+  requestedItemKeys,
   PARENT_COLLECTION,
   PARENT_FIELD,
   PARENT_ID,
@@ -39,6 +41,8 @@ function warnUnlessUnresolvedComponent(message: string, _instance: unknown, trac
 interface MountExtras {
   /** Usage per `${collection}:${id}` answered by the fake usage API */
   usageByKey?: Record<string, UsageLocationFixture[]>;
+  /** The relations store lists the fake's relations: the usage of the blocks is checked (Task 14) */
+  usageRelations?: boolean;
   /** Render the real delete dialog instead of a stub */
   realDialog?: boolean;
   /** Props that replace the defaults (value, version, ...) */
@@ -58,6 +62,7 @@ function mountInterface(
   extras: MountExtras = {}
 ): { wrapper: VueWrapper; release: () => void; get: ReturnType<typeof vi.fn>; fake: ReturnType<typeof createFakeUsageApi> } {
   const fake = createFakeUsageApi({ junctionRows: rows, usageByKey: extras.usageByKey });
+  if (extras.usageRelations) provideFakeRelations(fake, onTestFinished);
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -1537,38 +1542,42 @@ describe('field value changes', () => {
         { id: 51, collection: PARENT_COLLECTION, field: PARENT_FIELD }
       ]
     };
-    const DETAIL_URL = /^\/expandable-blocks-api\/[^/]+\/detail$/;
+    /** A usage request: a GET of the rows that hold item keys (Task 14) */
+    const isUsageRequest = (config: unknown) => requestedItemKeys(config).length > 0;
 
     /**
      * A clean field with the real dialog. The server computes the answer of a usage check started afterwards
      * when it is sent (from `usage`, which a test may change); the answer arrives at answer(ids) - the
-     * oldest pending check of these ids first.
+     * oldest pending check of these ids first. A check sends one request per junction of the fake.
      */
     async function mountWithHeldUsageChecks(
       usage: Record<string, UsageLocationFixture[]> = usageByKey,
       rows: FakeJunctionRow[] = buildJunctionRows(3, BLOCK_COLLECTIONS)
     ) {
-      const mounted = mountInterface(rows, false, { usageByKey: usage, realDialog: true });
+      const mounted = mountInterface(rows, false, { usageByKey: usage, realDialog: true, usageRelations: true });
       wrapper = mounted.wrapper;
       await vi.advanceTimersByTimeAsync(SETTLE_MS);
       const pending: Array<{ ids: string; release: () => void }> = [];
-      const post = mounted.fake.api.post;
-      mounted.fake.api.post = vi.fn(async (url: string, body?: { ids?: unknown[] }, config?: unknown) => {
-        const answer = post(url, body, config as never);
-        if (DETAIL_URL.test(url)) {
-          await new Promise<void>((release) => pending.push({ ids: (body?.ids ?? []).join(','), release }));
+      const requestsPerCheck = () => new Set(mounted.fake.relations().map((relation) => relation.collection)).size;
+      const get = mounted.fake.api.get;
+      mounted.fake.api.get = vi.fn(async (url: string, config?: unknown) => {
+        const answer = get(url, config as never);
+        if (isUsageRequest(config)) {
+          await new Promise<void>((release) => pending.push({ ids: requestedItemKeys(config).join(','), release }));
         }
         return answer;
-      }) as typeof post;
+      }) as typeof get;
       const list = mounted.wrapper.findComponent(BlockList);
       const dialog = mounted.wrapper.findComponent(DeleteConfirmationDialog);
       return {
         ...mounted,
         dialog,
-        pendingChecks: () => pending.map(({ ids }) => ids),
+        pendingChecks: () => pending.filter((_entry, index) => index % requestsPerCheck() === 0).map(({ ids }) => ids),
         answer: async (ids: string) => {
-          const [check] = pending.splice(pending.findIndex((entry) => entry.ids === ids), 1);
-          check.release();
+          for (let request = 0; request < requestsPerCheck(); request++) {
+            const [check] = pending.splice(pending.findIndex((entry) => entry.ids === ids), 1);
+            check.release();
+          }
           await vi.advanceTimersByTimeAsync(10);
         },
         requestDelete: async (index: number) => {
@@ -1720,11 +1729,11 @@ describe('field value changes', () => {
       await m.requestDelete(1);
       await m.answer('2');
       await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
-      // The usage API fails from now on (no 429: not retried)
-      const held = m.fake.api.post;
-      m.fake.api.post = vi.fn(async (url: string, body?: unknown, config?: unknown) => {
-        if (DETAIL_URL.test(url)) throw Object.assign(new Error('Server Error'), { response: { status: 500 } });
-        return held(url, body as never, config as never);
+      // The usage requests fail from now on (no 429: not retried)
+      const held = m.fake.api.get;
+      m.fake.api.get = vi.fn(async (url: string, config?: unknown) => {
+        if (isUsageRequest(config)) throw Object.assign(new Error('Server Error'), { response: { status: 500 } });
+        return held(url, config as never);
       }) as typeof held;
 
       await m.dialog.findAll('v-button').find((button) => button.text() === 'Delete Permanently')!.trigger('click');
@@ -1804,12 +1813,82 @@ describe('field value changes', () => {
       await m.answer('2');
       await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
 
+      // Listed per junction: content_blocks (this block, page 60), then footer (this page, page 60)
       const rows = m.dialog.findAll('.location-item-with-check');
-      expect(rows.map((row) => row.find('input.location-checkbox').exists())).toEqual([true, false, true, true]);
+      expect(rows.map((row) => row.find('input.location-checkbox').exists())).toEqual([false, true, true, true]);
       const checkboxes = m.dialog.findAll('input.location-checkbox');
       for (const checkbox of checkboxes.slice(0, 2)) await checkbox.trigger('change');
       expect(m.buttons()).toEqual(['Cancel']);
       await checkboxes[2].trigger('change');
+      expect(m.buttons()).toEqual(['Cancel', 'Force Delete']);
+    });
+
+    it('loads the titles of the places for the answer shown - not for an unchanged re-check before the delete', async () => {
+      const m = await mountWithHeldUsageChecks({});
+      const titleRequests = () => m.fake.requests.filter((request) => request.url === `/items/${PARENT_COLLECTION}`).length;
+      await m.requestDelete(1);
+      await m.answer('2');
+      expect(titleRequests()).toBe(1);
+
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Delete Permanently')!.trigger('click');
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(m.deletes()).toEqual([`/items/${BLOCK_COLLECTIONS[0]}/2`]);
+      expect(titleRequests()).toBe(1);
+    });
+
+    it('loads the titles for a re-check answer that differs and is shown instead of deleting', async () => {
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [{ id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD }]
+      };
+      const m = await mountWithHeldUsageChecks(usage);
+      const titleRequests = () => m.fake.requests.filter((request) => request.url === `/items/${PARENT_COLLECTION}`).length;
+      await m.requestDelete(1);
+      await m.answer('2');
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      usage['content_text:2'] = [...usage['content_text:2'], { id: 60, collection: PARENT_COLLECTION, field: PARENT_FIELD }];
+
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Delete Permanently')!.trigger('click');
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(m.deletes()).toEqual([]);
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 2 });
+      expect(titleRequests()).toBe(2);
+    });
+
+    it('offers "Delete permanently" without acknowledgement when the block\'s own row is the only usage (Task 14)', async () => {
+      const m = await mountWithHeldUsageChecks({});
+      await m.requestDelete(1);
+      await m.answer('2');
+
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 1 });
+      expect(m.dialog.findAll('input.location-checkbox')).toHaveLength(0);
+      expect(m.buttons()).toEqual(['Cancel', 'Delete Permanently']);
+    });
+
+    it('asks to acknowledge a usage in another collection\'s M2A field before deleting (Codex counterexample, Task 14)', async () => {
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [
+          { id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD },
+          { id: 3, collection: 'articles', field: 'blocks' }
+        ]
+      };
+      const m = await mountWithHeldUsageChecks(usage);
+      await m.requestDelete(1);
+      await m.answer('2');
+
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 2 });
+      expect(m.dialog.findAll('input.location-checkbox')).toHaveLength(1);
+      expect(m.dialog.text()).toContain('articles #3');
+      expect(m.buttons()).toEqual(['Cancel']);
+      await m.dialog.find('input.location-checkbox').trigger('change');
       expect(m.buttons()).toEqual(['Cancel', 'Force Delete']);
     });
 

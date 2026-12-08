@@ -7,7 +7,9 @@ vi.mock('@/utils/logger-wrapper', () => ({
 }));
 
 import { createApiClient } from '@/services/api-client';
-import { USAGE_RETRY_DEFAULT_DELAY_MS } from '@/services/usage-service';
+import { getUsageService, USAGE_RETRY_DEFAULT_DELAY_MS } from '@/services/usage-service';
+import type { DirectusApiInstance } from '@/services/api-client.types';
+import { createNativeUsageApi, m2aRelations } from '../../helpers/fake-usage-api';
 import { logError } from '@/utils/logger-wrapper';
 
 const COLLECTION = 'content_block';
@@ -127,40 +129,80 @@ describe('DirectusApiClient', () => {
     });
   });
 
-  describe('getItemUsage', () => {
-    it('returns the usage reported by the expandable-blocks-api detail endpoint', async () => {
-      const usageLocations = [{ collection: 'pages', id: 5, field: 'content' }];
-      const api = createApi(baseRoutes(), {
-        [`/expandable-blocks-api/${COLLECTION}/detail`]: ok([
-          { id: 1, usage_locations: usageLocations, usage_summary: { total_count: 1 } }
-        ])
+  describe('getAvailableFeatures', () => {
+    it('reports usage checking as available natively when availability checks are off (Task 14)', async () => {
+      const client = createApiClient(createApi(baseRoutes()) as any, { checkApiAvailability: false });
+
+      expect(await client.getAvailableFeatures()).toMatchObject({
+        relationChecking: true,
+        usageTracking: true,
+        deleteProtection: true,
+        usageSummary: true,
+        cascadeDelete: false,
+        hasCustomApi: false
       });
-      const client = createApiClient(api as any);
+    });
+
+    it('answers isFeatureAvailable like getAvailableFeatures when availability checks are off', async () => {
+      const client = createApiClient(createApi(baseRoutes()) as any, { checkApiAvailability: false });
+      const features = await client.getAvailableFeatures();
+
+      for (const feature of Object.keys(features) as Array<keyof typeof features>) {
+        expect(await client.isFeatureAvailable(feature), feature).toBe(features[feature]);
+      }
+    });
+  });
+
+  describe('getItemUsage', () => {
+    const usageRow = { id: 10, pages_id: 5, item: '1', collection: COLLECTION, sort: 1 };
+
+    /** A fake API whose shared usage service knows the data model (as after an interface was mounted) */
+    function nativeUsageApi(options: { forced429Count?: number } = {}) {
+      const fake = createNativeUsageApi({
+        relations: m2aRelations('pages', 'content', [COLLECTION]),
+        tables: { pages_content: [usageRow] },
+        ...options
+      });
+      getUsageService(fake.api as unknown as DirectusApiInstance, fake.schema);
+      return fake;
+    }
+
+    it('returns the usage found through the relations of the data model (Task 14)', async () => {
+      const fake = nativeUsageApi();
+      const client = createApiClient(fake.api as any);
 
       const usage = await client.getItemUsage(COLLECTION, 1);
 
-      expect(usage).toMatchObject({ total_count: 1, locations: usageLocations });
+      const locations = [{ collection: 'pages', id: 5, field: 'content', junction_id: 10, sort: 1 }];
+      expect(usage).toMatchObject({ total_count: 1, locations, usage_locations: locations, can_delete: true });
+      expect(fake.extensionRequests()).toHaveLength(0);
     });
 
-    // A rate-limited /detail call is retried once and then reported as "unknown" (null) -
-    // never as "used nowhere", and without a native fallback request.
-    it('returns null instead of zero usage when the detail endpoint stays rate-limited', async () => {
+    // A rate-limited usage request is retried once and then reported as "unknown" (null) -
+    // never as "used nowhere".
+    it('returns null instead of zero usage when a usage request stays rate-limited', async () => {
       vi.useFakeTimers();
       try {
-        const api = createApi(baseRoutes(), {
-          [`/expandable-blocks-api/${COLLECTION}/detail`]: () => { throw httpError(429); }
-        });
-        const client = createApiClient(api as any);
+        const fake = nativeUsageApi({ forced429Count: 2 });
+        const client = createApiClient(fake.api as any);
 
         const pending = client.getItemUsage(COLLECTION, 1);
         await vi.advanceTimersByTimeAsync(USAGE_RETRY_DEFAULT_DELAY_MS);
 
         expect(await pending).toBeNull();
-        expect(api.post).toHaveBeenCalledTimes(2);
-        expect(api.get).not.toHaveBeenCalledWith(`/items/${COLLECTION}`, expect.anything());
+        expect(fake.usageGets()).toHaveLength(2);
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('returns null without a request when no data model is known to check the usage with', async () => {
+      const api = createApi(baseRoutes());
+      const client = createApiClient(api as any);
+
+      expect(await client.getItemUsage(COLLECTION, 1)).toBeNull();
+      expect(api.get).not.toHaveBeenCalled();
+      expect(api.post).not.toHaveBeenCalled();
     });
   });
   describe('writes that must not be repeated on their own (G3 fix 2 #4)', () => {

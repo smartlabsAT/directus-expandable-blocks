@@ -15,6 +15,7 @@ import { deepClone } from '../utils/state-helpers';
 import { onItemSaved } from '../services/item-saves';
 import { itemRefOf } from '../utils/m2a-patch';
 import { getUsageService, usageKey, type ItemRef } from '../services/usage-service';
+import { createUsageSchema } from '../services/usage-relations';
 import { toBlockUsageInfo, type BlockUsageInfo } from '../services/RelationChecker';
 import { createItemPermissions, type LoadItemPermissionsResult } from '../services/item-permissions';
 import { itemReadOnlyReason, type ReadOnlyReason } from '../utils/read-only-reason';
@@ -81,9 +82,11 @@ export function useExpandableBlocks(
   // The server store reports the host's Directus version (hydrated by the app before any interface mounts)
   const serverStore = stores.useServerStore ? (stores.useServerStore() as { info?: { version?: string } }) : null;
 
-  // Initialize M2A Helper and the shared (session-wide) usage service
+  // Initialize M2A Helper and the shared (session-wide) usage service, which reads the usage of the blocks
+  // through every relation of the data model that can reference them (Task 14)
   const m2aHelper = new M2AHelper(api, stores);
-  const usageService = getUsageService(api);
+  const usageSchema = createUsageSchema({ relationsStore, fieldsStore, userStore, collectionsStore });
+  const usageService = getUsageService(api, usageSchema);
   // Update permissions of single items, for collections whose update permission has an item filter (#8)
   const itemPermissions = createItemPermissions(api);
 
@@ -329,7 +332,8 @@ export function useExpandableBlocks(
         m2aHelper,
         deepEqual
       },
-      getItemPrimaryKeyField
+      getItemPrimaryKeyField,
+      usageSchema
     },
     ui: {
       deleteDialog,
@@ -807,8 +811,8 @@ export function useExpandableBlocks(
 
   /**
    * Load usage data for existing blocks.
-   * Uses one batched request per collection via the shared, cached usage
-   * service (never one request per block) and skips item sets it already loaded.
+   * Uses one batched request per relation that can reference the blocks via the shared, cached usage
+   * service (never one request per block or collection) and skips item sets it already loaded.
    * @param options.force - Bypass cached usage, e.g. after the parent item was saved
    */
   async function loadBlockUsageData(options: { force?: boolean } = {}): Promise<void> {
@@ -820,28 +824,27 @@ export function useExpandableBlocks(
     lastUsageSignature = signature;
 
     try {
-      // Collections not keyed by id cannot be checked by the usage API (G4 #8)
-      const entries = await usageService.fetchUsage(refs, { force: options.force, primaryKeyFieldOf: getItemPrimaryKeyField });
+      const entries = await usageService.fetchUsage(refs, { force: options.force });
       // Usages on the item being edited are matched by collection AND id
       const currentItem = { collection: props.collection, id: props.primaryKey };
       const nextUsageData: Record<string, BlockUsageInfo> = { ...blockUsageDataStore.value };
-      let complete = true;
+      let failed = false;
 
       entries.forEach((entry, key) => {
-        if (entry.status !== 'verified') {
-          // Unknown is not "unused": keep the last known data and allow a later retry
-          complete = false;
-          return;
-        }
+        // Partial access is the complete answer for the role (R52): its places are shown, not asked again
+        const isAnswer = entry.status === 'verified' || entry.reason === 'partial-access';
+        failed = failed || !isAnswer;
+        // The places found are shown as "at least" when the usage is not verified
         const usage = toBlockUsageInfo(entry, currentItem);
         if (usage) {
           nextUsageData[key] = usage;
-        } else {
+        } else if (isAnswer) {
           delete nextUsageData[key];
         }
+        // else: unknown is not "unused" - keep the last known data and allow a later retry
       });
 
-      if (!complete && lastUsageSignature === signature) {
+      if (failed && lastUsageSignature === signature) {
         lastUsageSignature = null;
       }
       // Update once with a raw object to avoid deep reactivity on large pages
@@ -948,6 +951,7 @@ export function useExpandableBlocks(
     updateItemStatus: blockActions.updateItemStatus,
     onSort: blockActions.onSort,
     checkItemUsage: blockActions.checkItemUsage,
+    loadUsageTitles: blockActions.loadUsageTitles,
     deleteItemWithConfirmation: blockActions.deleteItemWithConfirmation,
     permanentDeleteBlocker: blockActions.permanentDeleteBlocker,
     

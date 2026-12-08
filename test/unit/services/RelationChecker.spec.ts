@@ -10,7 +10,8 @@ import {
 import { USAGE_RETRY_DEFAULT_DELAY_MS, type ItemUsageEntry } from '@/services/usage-service';
 import {
   createFakeUsageApi,
-  HTTP_NOT_FOUND,
+  HTTP_FORBIDDEN,
+  HTTP_SERVER_ERROR,
   type FakeUsageApiOptions,
   type UsageLocationFixture
 } from '../../helpers/fake-usage-api';
@@ -35,7 +36,7 @@ function checkerFor(
   pageField: string | null = 'content'
 ) {
   const fake = createFakeUsageApi(options);
-  return { fake, checker: new RelationChecker(fake.api, pageId, pageCollection, pageField) };
+  return { fake, checker: new RelationChecker(fake.api, pageId, pageCollection, pageField, fake.schema) };
 }
 
 describe('RelationChecker', () => {
@@ -135,14 +136,6 @@ describe('RelationChecker', () => {
         expect(result).toMatchObject({ canDelete: false, deletedRowIndex: null });
       });
 
-      it('lets the first row on the page stand for the block when the usage API sends no junction keys', async () => {
-        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onOtherPage, onPage, onPage] } });
-
-        const result = await checker.checkItemUsage('content_text', 1, 10);
-
-        expect(result).toMatchObject({ canDelete: false, deletedRowIndex: 1 });
-      });
-
       it('takes the row of the field being edited for the block - never another field\'s row with the same junction key (G3 fix 2 #5)', async () => {
         const footer: UsageLocationFixture = { ...onPage, field: 'footer', junction_id: 10 };
         const { checker } = checkerFor({ usageByKey: { 'content_text:1': [footer, onPageRow(10)] } });
@@ -152,12 +145,9 @@ describe('RelationChecker', () => {
         expect(result).toMatchObject({ canDelete: false, deletedRowIndex: 1 });
       });
 
-      it('names no row when the usage API does not name the field, or the field being edited is unknown (G3 fix 2 #5)', async () => {
-        const withoutField: UsageLocationFixture = { id: PAGE_ID, collection: PAGE_COLLECTION, junction_id: 10 };
-        const named = checkerFor({ usageByKey: { 'content_text:1': [withoutField] } }).checker;
+      it('names no row when the field being edited is unknown (G3 fix 2 #5)', async () => {
         const unnamed = checkerFor({ usageByKey: { 'content_text:1': [onPageRow(10)] } }, PAGE_ID, PAGE_COLLECTION, null).checker;
 
-        expect(await named.checkItemUsage('content_text', 1, 10)).toMatchObject({ canDelete: false, deletedRowIndex: null });
         expect(await unnamed.checkItemUsage('content_text', 1, 10)).toMatchObject({ canDelete: false, deletedRowIndex: null });
       });
 
@@ -177,8 +167,8 @@ describe('RelationChecker', () => {
       await checker.checkItemUsage('content_text', 1);
       await checker.checkItemUsage('content_text', 1);
 
-      expect(fake.detailPosts()).toHaveLength(2);
-      expect(fake.healthGets()).toHaveLength(1);
+      expect(fake.usageGets()).toHaveLength(2);
+      expect(fake.extensionRequests()).toHaveLength(0);
     });
 
     it('flags check-failed - never "unused" - when the API stays rate-limited', async () => {
@@ -188,43 +178,139 @@ describe('RelationChecker', () => {
       await vi.advanceTimersByTimeAsync(USAGE_RETRY_DEFAULT_DELAY_MS);
 
       expect(await pending).toEqual(createUncheckedUsageInfo('check-failed'));
-      expect(fake.detailPosts()).toHaveLength(2);
-      expect(fake.nativeContentGets()).toHaveLength(0);
+      expect(fake.usageGets()).toHaveLength(2);
     });
 
-    it('flags check-failed when the usage request fails', async () => {
+    it('flags check-failed when a usage request fails', async () => {
+      const network = checkerFor();
+      network.fake.api.get.mockRejectedValueOnce(new Error('Network Error'));
+      const server = checkerFor({ usageByKey: { 'content_text:1': [onOtherPage] }, failures: { pages_content: HTTP_SERVER_ERROR } });
+
+      expect(await network.checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
+      expect(await server.checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
+    });
+
+    it('flags check-failed when the API answered without rows', async () => {
       const { fake, checker } = checkerFor();
-      fake.api.post.mockRejectedValueOnce(new Error('Network Error'));
+      fake.api.get.mockResolvedValueOnce({ status: 200, statusText: '', data: {} });
 
       expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
     });
 
-    it('flags check-failed when the API returned no usage data', async () => {
-      const { fake, checker } = checkerFor();
-      fake.api.post.mockResolvedValueOnce({ status: 200, statusText: '', data: { data: [{ id: 1 }] } });
+    it('flags no-permission when the role may not read a relation that can hold the item (own-risk path)', async () => {
+      const { checker } = checkerFor({
+        usageByKey: { 'content_text:1': [onPage, { id: POST_ID, collection: 'posts', field: 'content' }] },
+        failures: { posts_content: HTTP_FORBIDDEN }
+      });
+
+      // The usage found is kept: shown with the reason, never only the own-risk text (#5)
+      expect(await checker.checkItemUsage('content_text', 1, 10)).toMatchObject({
+        hasUncheckedUsage: true,
+        uncheckedReason: 'no-permission',
+        totalCount: 1,
+        locations: [expect.objectContaining({ collection: PAGE_COLLECTION, id: PAGE_ID, field: 'content' })]
+      });
+    });
+
+    it('flags check-failed without a request when the relations of the data model are not known', async () => {
+      const fake = createFakeUsageApi();
+      const checker = new RelationChecker(fake.api, PAGE_ID, PAGE_COLLECTION, 'content');
 
       expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
+      expect(fake.requests).toHaveLength(0);
+    });
+  });
+
+  describe('the native usage check (Task 14)', () => {
+    const inArticle: UsageLocationFixture = { id: POST_ID, collection: 'articles', field: 'blocks', junction_id: 10 };
+    const ownRow: UsageLocationFixture = { ...onPage, junction_id: 10 };
+
+    it('finds the block in pages.content and articles.blocks; "Delete permanently" requires acknowledging the article (Codex counterexample)', async () => {
+      const { fake, checker } = checkerFor({ usageByKey: { 'content_text:1': [ownRow, inArticle] } });
+
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(fake.usageGets().map((request) => request.url).sort()).toEqual(['/items/articles_blocks', '/items/pages_content', '/items/pages_content_blocks']);
+      expect(result.locations).toEqual([
+        { collection: PAGE_COLLECTION, id: PAGE_ID, field: 'content', title: `${PAGE_COLLECTION} #${PAGE_ID}`, status: undefined, junction_id: 10 },
+        { collection: 'articles', id: POST_ID, field: 'blocks', title: `articles #${POST_ID}`, status: undefined, junction_id: 10 }
+      ]);
+      // The own row is recognised by parent, field and junction key - the article's row has the same junction key
+      expect(result).toMatchObject({ totalCount: 2, currentPageUsage: true, canDelete: false, deletedRowIndex: 0 });
     });
 
-    it('flags no-permission when the API does not return the item', async () => {
-      const { fake, checker } = checkerFor();
-      fake.api.post.mockResolvedValueOnce({ status: 200, statusText: '', data: { data: [] } });
+    it('needs no acknowledgement for the block\'s own row when nothing else uses the item', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [ownRow] } });
 
-      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('no-permission'));
+      expect(await checker.checkItemUsage('content_text', 1, 10)).toMatchObject({ totalCount: 1, canDelete: true, deletedRowIndex: 0 });
     });
 
-    it('flags usage-api-unavailable without a usage request when the API is not installed', async () => {
-      const { fake, checker } = checkerFor({ healthStatus: HTTP_NOT_FOUND });
+    it('shows a role without admin access what it can read, as not verified: the own row, and every other usage to acknowledge (R52)', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [ownRow, inArticle] }, admin: false });
 
-      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('usage-api-unavailable'));
-      expect(fake.detailPosts()).toHaveLength(0);
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(result).toMatchObject({
+        hasUncheckedUsage: true,
+        uncheckedReason: 'partial-access',
+        totalCount: 2,
+        currentPageUsage: true,
+        canDelete: false,
+        deletedRowIndex: 0
+      });
+      expect(result.locations.map((location) => location.collection)).toEqual([PAGE_COLLECTION, 'articles']);
     });
 
-    it('flags check-failed (not "not installed") when the health probe itself is rate-limited', async () => {
-      const { fake, checker } = checkerFor({ limiterLimit: 0 });
+    it('is not verified when a saved content version of a collection that can use the item exists; the usages stay listed (#4)', async () => {
+      const { fake, checker } = checkerFor({
+        usageByKey: { 'content_text:1': [ownRow, inArticle] },
+        versions: [{ id: 'v1', collection: 'articles', item: '1' }]
+      });
 
-      expect(await checker.checkItemUsage('content_text', 1)).toEqual(createUncheckedUsageInfo('check-failed'));
-      expect(fake.detailPosts()).toHaveLength(0);
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(fake.versionGets()).toHaveLength(1);
+      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'versions', totalCount: 2, deletedRowIndex: 0 });
+    });
+
+    it('names the places by their titles; a place without one keeps "collection #key"', async () => {
+      const { checker } = checkerFor({
+        usageByKey: { 'content_text:1': [ownRow, inArticle] },
+        displayTemplates: { [PAGE_COLLECTION]: '{{title}}', articles: '{{title}}' },
+        parentRows: { [PAGE_COLLECTION]: [{ id: PAGE_ID, title: 'Home' }], articles: [{ id: POST_ID, title: '' }] }
+      });
+
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(result.locations.map((location) => location.title)).toEqual(['Home', `articles #${POST_ID}`]);
+      expect(result.canDelete).toBe(false);
+      expect(result.hasUncheckedUsage).toBeUndefined();
+    });
+
+    it('checks without titles when asked to (the re-check before the delete), and loads them later for an answer shown', async () => {
+      const { fake, checker } = checkerFor({
+        usageByKey: { 'content_text:1': [ownRow, inArticle] },
+        displayTemplates: { [PAGE_COLLECTION]: '{{title}}' },
+        parentRows: { [PAGE_COLLECTION]: [{ id: PAGE_ID, title: 'Home' }] }
+      });
+
+      const untitled = await checker.checkItemUsage('content_text', 1, 10, { titles: false });
+      expect(fake.titleGets()).toHaveLength(0);
+      expect(untitled.locations.map((location) => location.title)).toEqual([`${PAGE_COLLECTION} #${PAGE_ID}`, `articles #${POST_ID}`]);
+
+      const titled = await checker.withLocationTitles(untitled);
+      expect(fake.titleGets()).toHaveLength(1);
+      expect(titled.locations.map((location) => location.title)).toEqual(['Home', `articles #${POST_ID}`]);
+      expect(isSameUsage(untitled, titled)).toBe(true);
+    });
+
+    it('checks items of a collection keyed by a slug like any other (no "unsupported key" anymore)', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'hero_blocks:hero': [{ ...ownRow }, onOtherPage] } });
+
+      const result = await checker.checkItemUsage('hero_blocks', 'hero', 10);
+
+      expect(result).toMatchObject({ totalCount: 2, canDelete: false, deletedRowIndex: 0 });
+      expect(result.hasUncheckedUsage).toBeUndefined();
     });
   });
 
@@ -239,20 +325,8 @@ describe('RelationChecker', () => {
     });
   });
 
-  describe('collections whose primary key is not id (G4 #8)', () => {
-    it('says why the usage cannot be checked, without asking the usage API (it finds items by id only)', async () => {
-      const fake = createFakeUsageApi({ usageByKey: { 'hero_blocks:hero': [onOtherPage] } });
-      const checker = new RelationChecker(
-        fake.api, PAGE_ID, PAGE_COLLECTION, 'content', (collection) => (collection === 'hero_blocks' ? 'slug' : 'id')
-      );
-
-      expect(await checker.checkItemUsage('hero_blocks', 'hero')).toEqual(createUncheckedUsageInfo('unsupported-key'));
-      expect(fake.detailPosts()).toHaveLength(0);
-    });
-  });
-
   describe('checkMultipleItemsUsage', () => {
-    it('checks several items with one request per collection and the same matching rule', async () => {
+    it('checks several items with one request per referencing relation and the same matching rule', async () => {
       const { fake, checker } = checkerFor({
         usageByKey: {
           'content_text:1': [inExpandableWithSameId],
@@ -267,7 +341,8 @@ describe('RelationChecker', () => {
         { collection: 'content_image', id: 3 }
       ]);
 
-      expect(fake.detailPosts()).toHaveLength(2);
+      // pages.content_blocks, expandable.main and pages.content: each asked once for all three items
+      expect(fake.usageGets()).toHaveLength(3);
       expect(result.get('content_text:1')).toMatchObject({ currentPageUsage: false, canDelete: false });
       expect(result.get('content_text:2')).toMatchObject({ currentPageUsage: true, canDelete: true });
       expect(result.get('content_image:3')).toMatchObject({ totalCount: 0, canDelete: true });
@@ -374,8 +449,24 @@ describe('RelationChecker', () => {
       expect(usage).toMatchObject({ externalCount: 1, internalCount: 0 });
     });
 
-    it('returns null for unverified usage', () => {
+    it('returns null for unverified usage without places found', () => {
       expect(toBlockUsageInfo({ status: 'unverified', reason: 'rate-limited' }, current)).toBeNull();
+      expect(toBlockUsageInfo({ status: 'unverified', reason: 'error', locations: [] }, current)).toBeNull();
+    });
+
+    it('shows the places found of usage that is not verified, as not complete (R52)', () => {
+      const usage = toBlockUsageInfo({
+        status: 'unverified',
+        reason: 'partial-access',
+        locations: [{ collection: 'pages', id: 5 }, { collection: 'pages', id: 7 }]
+      }, current);
+
+      expect(usage).toMatchObject({ usageCount: 1, externalCount: 1, internalCount: 0, complete: false });
+      expect(usage?.usageSummary).toEqual({ total_count: 2, by_collection: {}, by_status: {} });
+    });
+
+    it('marks verified usage as complete', () => {
+      expect(toBlockUsageInfo(verified([{ collection: 'pages', id: 5 }, { collection: 'pages', id: 7 }]), current)?.complete).toBe(true);
     });
   });
 });

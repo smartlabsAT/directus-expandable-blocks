@@ -14,6 +14,7 @@ import type { M2ARelationConfig } from '../utils/m2a-relation';
 import type { AppliedValue } from '../utils/m2a-changes';
 import type { ItemTarget } from '../utils/m2a-patch';
 import type { M2AFieldValue } from '../composables/useBlockState';
+import type { UsageSchema } from '../services/usage-relations';
 
 /** The item a content version context belongs to; primaryKey null for a singleton */
 export interface VersionItemRef {
@@ -96,6 +97,8 @@ export interface BlockDependencies {
   };
   /** Primary key field of a block collection */
   getItemPrimaryKeyField: (collection: string) => string;
+  /** The data model the usage check reads (relations, primary keys); absent in partial contexts */
+  usageSchema?: UsageSchema;
 }
 
 /**

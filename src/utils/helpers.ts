@@ -82,6 +82,33 @@ export function extractItemTitle(item: ItemRecord | JunctionRecord): string {
   return 'Untitled Block';
 }
 
+/** A placeholder of a Directus display template: {{ field }} */
+const TEMPLATE_PLACEHOLDER = /{{\s*([^{}]*?)\s*}}/g;
+/** A placeholder naming a field of the item itself (no relational path such as `author.name`) */
+const PLAIN_FIELD_NAME = /^\w+$/;
+
+/**
+ * The fields of a display template whose placeholders all name fields of the item itself; null for a
+ * template with a relational path or without placeholders (or no template).
+ */
+export function simpleTemplateFields(template: string | null | undefined): string[] | null {
+  if (!template) return null;
+  const fields = Array.from(template.matchAll(TEMPLATE_PLACEHOLDER), (match) => match[1]);
+  if (fields.length === 0 || !fields.every((field) => PLAIN_FIELD_NAME.test(field))) return null;
+  return [...new Set(fields)];
+}
+
+/** A simple display template (see simpleTemplateFields) rendered from an item; null when all its fields are empty */
+export function renderSimpleTemplate(template: string, item: Record<string, unknown>): string | null {
+  const valueOf = (field: string): string => {
+    const value = item[field];
+    return value === null || value === undefined || typeof value === 'object' ? '' : String(value);
+  };
+  const fields = simpleTemplateFields(template) ?? [];
+  if (fields.every((field) => valueOf(field).trim() === '')) return null;
+  return template.replace(TEMPLATE_PLACEHOLDER, (_match, field: string) => valueOf(field)).trim();
+}
+
 /**
  * Detect which title field actually exists in the item
  */

@@ -387,9 +387,10 @@ export class DirectusApiClient implements IDirectusApiClient {
   }
 
   /**
-   * Get usage information for an item (requires external API).
-   * Returns null when usage cannot be verified (API missing, rate-limited or
-   * failing) - never a fake "not used" result.
+   * Get usage information for an item, read through every relation of the data model that can reference
+   * it (the shared usage service; its data model is given by the interface). Returns null when usage cannot
+   * be verified (no data model known, a request rate-limited, forbidden or failing) - never a fake "not used"
+   * result.
    */
   async getItemUsage(
     collection: string,
@@ -433,11 +434,12 @@ export class DirectusApiClient implements IDirectusApiClient {
         filtering: true,
         sorting: true,
         pagination: true,
-        relationChecking: false,
-        usageTracking: false,
-        deleteProtection: false,
+        // Usage is checked natively (Task 14)
+        relationChecking: true,
+        usageTracking: true,
+        deleteProtection: true,
         cascadeDelete: false,
-        usageSummary: false,
+        usageSummary: true,
         hasCustomApi: false,
         hasNativeApi: true
       };
@@ -451,9 +453,8 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async isFeatureAvailable(feature: keyof FeatureSet): Promise<boolean> {
     if (!this.config.checkApiAvailability) {
-      // Assume basic features are available
-      const basicFeatures = ['basicCRUD', 'search', 'filtering', 'sorting', 'pagination', 'hasNativeApi'];
-      return basicFeatures.includes(feature);
+      // Without availability checks the answer is the assumed feature set (getAvailableFeatures)
+      return (await this.getAvailableFeatures())[feature] === true;
     }
     
     return this.availabilityChecker.isFeatureAvailable(feature);

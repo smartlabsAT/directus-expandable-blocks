@@ -218,7 +218,7 @@ export interface CollectionMetadata {
   translations?: CollectionTranslations;
 }
 
-/** Usage of an item, reported by the optional expandable-blocks-api extension. */
+/** Usage of an item, read through the relations of the data model (null from getItemUsage: not verified). */
 export interface ItemUsageResult {
   locations?: any[];
   total_count?: number;
@@ -242,11 +242,21 @@ export interface FeatureSet {
   filtering: boolean;
   sorting: boolean;
   pagination: boolean;
+  /**
+   * Where items are used. Since 1.4.0 read natively through the Directus relations - available with the native
+   * API, independent of the expandable-blocks-api extension (likewise usageTracking, deleteProtection and
+   * usageSummary). For a user without admin access the usage found is never reported as complete.
+   */
   relationChecking: boolean;
+  /** Usage of items across collections (native, see relationChecking) */
   usageTracking: boolean;
+  /** Acknowledging other usages before a permanent delete (native, see relationChecking) */
   deleteProtection: boolean;
+  /** Requires the expandable-blocks-api extension */
   cascadeDelete: boolean;
+  /** Usage counts (native, see relationChecking) */
   usageSummary: boolean;
+  /** The expandable-blocks-api extension answers (item details); not needed for usage */
   hasCustomApi: boolean;
   hasNativeApi: boolean;
 }

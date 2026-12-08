@@ -60,8 +60,23 @@ describe('ApiAvailabilityChecker', () => {
     const checker = createApiAvailabilityChecker(api);
 
     expect(await checker.checkCustomApiAvailable()).toBe(false);
-    expect(await checker.isFeatureAvailable('usageTracking')).toBe(false);
+    expect(await checker.isFeatureAvailable('cascadeDelete')).toBe(false);
     expect(api.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports usage checking as available natively, without the companion extension (Task 14)', async () => {
+    const api = createApi(async (url) => ({ status: url === CUSTOM_API_HEALTH_ENDPOINT ? 404 : 200, data: {} }));
+    const checker = createApiAvailabilityChecker(api);
+
+    expect(await checker.getAvailableFeatures()).toMatchObject({
+      relationChecking: true,
+      usageTracking: true,
+      deleteProtection: true,
+      usageSummary: true,
+      cascadeDelete: false,
+      hasCustomApi: false
+    });
+    expect(await checker.isFeatureAvailable('usageTracking')).toBe(true);
   });
 
   it('re-probes an inconclusive answer (HTTP 429) only after AVAILABILITY_RETRY_AFTER_MS', async () => {
@@ -84,8 +99,8 @@ describe('ApiAvailabilityChecker', () => {
   it('does not probe the native API for custom-API features', async () => {
     const api = createApi(async () => ({ status: 200, data: {} }));
 
-    await createApiAvailabilityChecker(api).isFeatureAvailable('usageTracking');
-    await createApiAvailabilityChecker(api).isFeatureAvailable('relationChecking');
+    await createApiAvailabilityChecker(api).isFeatureAvailable('cascadeDelete');
+    await createApiAvailabilityChecker(api).isFeatureAvailable('hasCustomApi');
 
     expect(api.get).toHaveBeenCalledTimes(1);
     expect(api.get).not.toHaveBeenCalledWith(NATIVE_API_HEALTH_ENDPOINT, expect.anything());

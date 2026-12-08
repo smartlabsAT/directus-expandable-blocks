@@ -752,7 +752,17 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * returned so DeleteConfirmationDialog can explain it (null left the dialog without a
    * confirm button and without any explanation).
    */
-  async function checkItemUsage(item: JunctionRecord): Promise<ItemUsageInfo> {
+  /** The usage checker of the field being edited (R46: its item and field identify the block's own row) */
+  function relationChecker(): RelationChecker {
+    // The usage is read through the data model (Task 14)
+    return new RelationChecker(api, props.primaryKey, props.collection, props.field, ctx.deps.usageSchema);
+  }
+
+  /**
+   * @param options.titles - Load the titles of the places (default true); the re-check before a permanent delete
+   *   (R42) passes false and loads them with loadUsageTitles only for an answer it shows
+   */
+  async function checkItemUsage(item: JunctionRecord, options: { titles?: boolean } = {}): Promise<ItemUsageInfo> {
     // The item the block shows is not the one it points to once saved (R13): nothing to check
     if (!hasClearTarget(item)) return createUncheckedUsageInfo('missing-reference');
 
@@ -775,17 +785,20 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         return createUncheckedUsageInfo('missing-reference');
       }
       
-      // The field identifies the block's own usage (R46); items whose primary key is not `id` cannot be checked (G4 #8)
-      const relationChecker = new RelationChecker(api, props.primaryKey, props.collection, props.field, getItemPrimaryKeyField);
       // The junction row of a saved block: every other usage needs an acknowledgement (R46)
       const junctionKey = ctx.stateFns.getBaselineRow(getItemId(item)) ? item.id : null;
-      return await relationChecker.checkItemUsage(collection, itemId, junctionKey);
+      return await relationChecker().checkItemUsage(collection, itemId, junctionKey, options);
       
     } catch (error) {
       logError('Failed to check item usage', error);
       // Mirror RelationChecker's error contract instead of swallowing to null.
       return createUncheckedUsageInfo('check-failed');
     }
+  }
+
+  /** The usage of a check made without titles, with the titles of its places (never rejects) */
+  async function loadUsageTitles(info: ItemUsageInfo): Promise<ItemUsageInfo> {
+    return relationChecker().withLocationTitles(info);
   }
 
   /** Key of the stored item a block shows (null: none, e.g. a deleted reference or a new block) */
@@ -929,6 +942,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     onSort,
     
     // Usage Checking
-    checkItemUsage
+    checkItemUsage,
+    loadUsageTitles
   };
 }

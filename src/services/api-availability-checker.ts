@@ -24,12 +24,14 @@ export interface FeatureSet {
   sorting: boolean;             // Sort results
   pagination: boolean;          // Paginate results
   
-  // Advanced features (require custom API)
+  // Usage features (native since 1.4.0: read through the Directus relations, no custom API needed)
   relationChecking: boolean;    // Check where items are used
   usageTracking: boolean;       // Track item usage across collections
   deleteProtection: boolean;    // Prevent deletion of used items
-  cascadeDelete: boolean;       // Delete related items
   usageSummary: boolean;        // Show usage statistics
+
+  // Advanced features (require custom API)
+  cascadeDelete: boolean;       // Delete related items
   
   // API availability
   hasCustomApi: boolean;        // Custom expandable-blocks-api available
@@ -62,11 +64,7 @@ export type ApiAvailabilityStatus = 'available' | 'missing' | 'unknown';
 
 /** Features that are only available when the custom API extension is installed. */
 const CUSTOM_API_FEATURES: ReadonlyArray<keyof FeatureSet> = [
-  'relationChecking',
-  'usageTracking',
-  'deleteProtection',
   'cascadeDelete',
-  'usageSummary',
   'hasCustomApi'
 ];
 
@@ -161,12 +159,14 @@ export class ApiAvailabilityChecker {
       sorting: hasNativeApi,
       pagination: hasNativeApi,
       
+      // Usage features - native (Task 14: read through the Directus relations)
+      relationChecking: hasNativeApi,
+      usageTracking: hasNativeApi,
+      deleteProtection: hasNativeApi,
+      usageSummary: hasNativeApi,
+
       // Advanced features - require custom API
-      relationChecking: hasCustomApi,
-      usageTracking: hasCustomApi,
-      deleteProtection: hasCustomApi,
       cascadeDelete: hasCustomApi,
-      usageSummary: hasCustomApi,
       
       // API status
       hasCustomApi,

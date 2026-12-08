@@ -417,4 +417,19 @@ describe('BlockItem.vue', () => {
       expect(wrapper.find('.test-nested').exists()).toBe(false);
     });
   });
+
+  describe('usage found for a role without admin access (R52)', () => {
+    it('says the block is used in at least the places found', () => {
+      const wrapper = createWrapper({ isExpanded: true, usageData: { usageCount: 1, externalCount: 1, internalCount: 0, complete: false } });
+
+      expect(wrapper.find('.usage-warning').text()).toContain('Used in at least 1 other place');
+    });
+
+    it('says how often a block with complete usage is used', () => {
+      const wrapper = createWrapper({ isExpanded: true, usageData: { usageCount: 1, externalCount: 1, internalCount: 0 } });
+
+      expect(wrapper.find('.usage-warning').text()).toContain('Used in 1 other place');
+      expect(wrapper.find('.usage-warning').text()).not.toContain('at least');
+    });
+  });
 });

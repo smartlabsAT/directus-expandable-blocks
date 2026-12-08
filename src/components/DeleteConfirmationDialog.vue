@@ -161,10 +161,12 @@
               </label>
             </div>
             
-            <!-- Usage Details - only show when delete is selected and the item is used anywhere else -->
-            <div v-if="deleteContent && !usageInfo.hasUncheckedUsage && usageInfo.locations && usageInfo.locations.length > 0 && otherUsageCount > 0">
+            <!-- Usage Details - only show when delete is selected and the item is used anywhere else; usage that is
+                 not verified lists every place found (#5) -->
+            <div v-if="deleteContent && usageInfo.locations && usageInfo.locations.length > 0 && (otherUsageCount > 0 || usageInfo.hasUncheckedUsage)">
               <!-- Usage Warning -->
               <v-notice
+                v-if="otherUsageCount > 0"
                 type="danger"
                 icon="warning"
                 style="margin-top: 16px;"
@@ -177,7 +179,7 @@
 
               <div class="usage-summary">
                 <v-icon name="link" small />
-                <strong>Used in {{ usageInfo.totalCount }} {{ usageInfo.totalCount === 1 ? 'location' : 'locations' }}:</strong>
+                <strong>{{ usageInfo.hasUncheckedUsage ? 'Found in' : 'Used in' }} {{ usageInfo.totalCount }} {{ usageInfo.totalCount === 1 ? 'location' : 'locations' }}:</strong>
               </div>
 
               <!-- Usage locations with acknowledgment checkboxes -->
@@ -297,18 +299,18 @@ import { ownValue } from '../utils/keyed-records';
 const UNCHECKED_USAGE_CONSEQUENCE =
   'Unassigning is safe; deleting it permanently may break other places that still use it.';
 
-/** Why usage could not be verified (#72) - only the API reason mentions the extension. */
+/** Why usage could not be verified (#72) */
 const UNCHECKED_USAGE_MESSAGES: Record<UsageUncheckedReason, string> = {
-  'usage-api-unavailable':
-    'Usage tracking needs the expandable-blocks-api extension, which is not installed or not reachable.',
+  'partial-access':
+    'Only administrators can see every place that uses an item: the places you can read are listed, others may exist.',
+  versions:
+    'A saved content version may still use it: it is not checked whether its changes contain this item.',
   'no-permission':
-    'You do not have permission to read this item, so its usage could not be checked.',
+    'You are not allowed to read every place that can use this item, so its usage could not be checked completely.',
   'check-failed':
     'The usage check failed (for example a network or server error). Try again later to verify it.',
   'missing-reference':
-    'This block does not reference a stored item whose usage could be checked.',
-  'unsupported-key':
-    'Usage tracking finds items only by a primary key field named "id", and this collection uses another one.'
+    'This block does not reference a stored item whose usage could be checked.'
 };
 
 /** Fallback for results without a reason. */
@@ -427,10 +429,10 @@ const canProceed = computed(() => {
   if (!props.usageInfo) return false;
   if (props.loading) return false;
   
-  // If usage couldn't be verified and user wants to delete permanently,
-  // they must acknowledge the risk
+  // If usage couldn't be verified and user wants to delete permanently, they must acknowledge the risk -
+  // and every other usage that was found all the same (#5)
   if (props.usageInfo.hasUncheckedUsage && deleteContent.value) {
-    return acknowledgeRisk.value;
+    return acknowledgeRisk.value && (!requiresAcknowledgement.value || allAcknowledged.value);
   }
   
   // If there are other usages and user wants to delete permanently,

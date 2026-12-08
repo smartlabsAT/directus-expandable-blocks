@@ -2,10 +2,15 @@
  * Tests for shared useItemSelector composable
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useItemSelector } from '../../../src/shared/composables/useItemSelector';
 import type { ItemSelectorConfig } from '../../../src/shared/types/ItemSelectorConfig';
 import { createScopedLogger } from '../../../src/utils/logger-wrapper';
+import { createNativeUsageApi, m2aRelations } from '../../helpers/fake-usage-api';
+import type { RelationLike } from '../../../src/utils/m2a-relation';
+
+/** The relations store of the app: absent (null) in hosts without one - then no usage is shown */
+const appStores = vi.hoisted(() => ({ relations: null as RelationLike[] | null }));
 
 // Mock dependencies
 vi.mock('@directus/extensions-sdk', () => ({
@@ -20,7 +25,9 @@ vi.mock('@directus/extensions-sdk', () => ({
           icon: 'box'
         }
       }))
-    })
+    }),
+    useUserStore: () => ({ isAdmin: true }),
+    ...(appStores.relations ? { useRelationsStore: () => ({ relations: appStores.relations }) } : {})
   })
 }));
 
@@ -489,35 +496,53 @@ describe('useItemSelector (Shared)', () => {
     });
   });
 
-  describe('custom primary key', () => {
-    it('loads item details by the primary key and keys the usage relations by it', async () => {
-      const usage = { usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'pages', id: 5, field: 'blocks' }] };
-      const client = {
-        getCollectionMetadata: vi.fn().mockResolvedValue({ fields: [] }),
-        searchItems: vi.fn().mockResolvedValue({ data: [{ slug: 'hero' }, { slug: 'footer' }], meta: { filter_count: 2 } }),
-        loadItemsWithRelations: vi.fn().mockResolvedValue([{ slug: 'hero', ...usage }])
-      };
-      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+  describe('usage of the listed items (#7: native, never the companion)', () => {
+    const heroRow = { id: 10, pages_id: 5, item: 'hero', collection: 'hero_blocks', sort: 1 };
 
-      await selector.open('hero_blocks');
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      expect(client.loadItemsWithRelations).toHaveBeenCalledWith('hero_blocks', ['hero', 'footer'], ['*.*'], 'slug');
-      expect(Object.keys(selector.itemRelations.value)).toEqual(['hero']);
-    });
-
-    it('keys the usage relations by keys that are names of object properties as own entries only (G4 #6)', async () => {
-      const usage = { usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'pages', id: 5, field: 'blocks' }] };
-      const keys = ['constructor', '__proto__', 'toString', 'unused'];
+    /** A selector listing the given hero blocks, on an API whose usage requests are answered from rows */
+    async function openHeroBlocks(keys: string[], rows = [heroRow]) {
+      const fake = createNativeUsageApi({ relations: m2aRelations('pages', 'content', ['hero_blocks']), tables: { pages_content: rows } });
       const client = {
         getCollectionMetadata: vi.fn().mockResolvedValue({ fields: [] }),
         searchItems: vi.fn().mockResolvedValue({ data: keys.map((slug) => ({ slug })), meta: { filter_count: keys.length } }),
-        loadItemsWithRelations: vi.fn().mockResolvedValue(['constructor', '__proto__'].map((slug) => ({ slug, ...usage })))
+        loadItemsWithRelations: vi.fn().mockResolvedValue([])
       };
-      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
-
+      const selector = useItemSelector(fake.api, [], { apiClient: client as any });
       await selector.open('hero_blocks');
       await new Promise((resolve) => setTimeout(resolve, 0));
+      return { fake, client, selector };
+    }
+
+    afterEach(() => {
+      appStores.relations = null;
+    });
+
+    it('reads the usage through the relations of the data model, keyed by the primary key', async () => {
+      appStores.relations = m2aRelations('pages', 'content', ['hero_blocks']);
+
+      const { fake, client, selector } = await openHeroBlocks(['hero', 'footer']);
+
+      expect(client.loadItemsWithRelations).not.toHaveBeenCalled();
+      expect(fake.usageGets()).toHaveLength(1);
+      expect(Object.keys(selector.itemRelations.value)).toEqual(['hero']);
+      expect(selector.itemRelations.value.hero).toEqual([
+        expect.objectContaining({ collection: 'pages', count: 1, items: [expect.objectContaining({ id: 5, field: 'content' })] })
+      ]);
+    });
+
+    it('shows no usage - and asks for none - without the relations of the data model (never a false "not used")', async () => {
+      const { fake, client, selector } = await openHeroBlocks(['hero']);
+
+      expect(client.loadItemsWithRelations).not.toHaveBeenCalled();
+      expect(fake.usageGets()).toHaveLength(0);
+      expect(selector.itemRelations.value).toEqual({});
+    });
+
+    it('keys the usage relations by keys that are names of object properties as own entries only (G4 #6)', async () => {
+      appStores.relations = m2aRelations('pages', 'content', ['hero_blocks']);
+      const keys = ['constructor', '__proto__', 'toString', 'unused'];
+
+      const { selector } = await openHeroBlocks(keys, ['constructor', '__proto__'].map((key, index) => ({ ...heroRow, id: index + 1, item: key })));
 
       const relations = selector.itemRelations.value;
       expect(Object.keys(relations).sort()).toEqual(['__proto__', 'constructor']);

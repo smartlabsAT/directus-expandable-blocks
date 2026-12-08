@@ -1,6 +1,7 @@
 import { computed, ref, onMounted, type ComputedRef } from 'vue';
 import { useStores, useApi } from '@directus/extensions-sdk';
 import { logDebug } from '../utils/logger-wrapper';
+import { isAdminUser } from '../utils/collection-access';
 import { createApiClient } from '../services/api-client';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { ExpandableBlocksOptions } from '../types';
@@ -28,17 +29,8 @@ export function usePermissionChecks(mergedOptions: ComputedRef<ExpandableBlocksO
   const currentUser = computed(() => userStore.currentUser);
   const currentUserRole = computed(() => currentUser.value?.role);
 
-  /**
-   * Since Directus 11 admin access is granted by policies, not by the role: the user
-   * store (11.x and 12.x) exposes it as the `isAdmin` getter, derived from
-   * `currentUser.admin_access` (loaded from /policies/me/globals). `role.admin_access`
-   * only existed before Directus 11 and is kept as the last fallback.
-   */
-  const isAdmin = computed<boolean>(() => {
-    if (userStore.isAdmin === true) return true;
-    if (currentUser.value?.admin_access === true) return true;
-    return currentUser.value?.role?.admin_access === true;
-  });
+  /** Admin access of the current user (see isAdminUser) */
+  const isAdmin = computed<boolean>(() => isAdminUser(userStore));
   
   // Store for role mappings
   const roleIdToName = ref<Record<string, string>>({});

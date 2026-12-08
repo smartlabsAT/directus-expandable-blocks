@@ -4,10 +4,10 @@
       <v-chip
         x-small
         class="usage-chip"
-        @click.stop="toggle"
+        @click.stop="open(toggle)"
       >
         <v-icon name="link" x-small/>
-        {{ totalCount }}
+        {{ totalCount }}{{ complete ? '' : '+' }}
       </v-chip>
     </template>
     
@@ -18,7 +18,7 @@
           <v-icon name="info" />
         </v-list-item-icon>
         <v-list-item-content>
-          <v-list-item-title>This item is used in:</v-list-item-title>
+          <v-list-item-title>This item is used {{ complete ? '' : 'at least ' }}in:</v-list-item-title>
         </v-list-item-content>
       </v-list-item>
       
@@ -49,7 +49,7 @@
           <v-list-item-content>
             <div class="usage-item-header">
               <v-list-item-title class="usage-item-title">
-                {{ getItemTitle(usedIn) }}
+                {{ getItemTitle(usedIn, usage.collection) }}
               </v-list-item-title>
               <v-button
                 v-if="usedIn.edit_url || usedIn.id != null"
@@ -99,9 +99,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
-import { useStores } from '@directus/extensions-sdk';
+import { computed, ref, watch } from 'vue';
+import { useApi, useStores } from '@directus/extensions-sdk';
 import { extractItemTitle } from '../utils/helpers';
+import { createKeyedRecord, ownValue } from '../utils/keyed-records';
+import { logDebug } from '../utils/logger-wrapper';
+import { getUsageService, usageKey } from '../services/usage-service';
 import { getAdminItemUrl, isSameOriginUrl, openUrlInNewTab } from '../utils/url-safety';
 
 /** One segment of a usage path as returned by the expandable-blocks-api extension. */
@@ -134,6 +137,8 @@ interface UsageRelation {
   field?: string;
   count: number;
   items: UsageItem[];
+  /** false: the usage is not verified - places the role cannot read may be missing (R52) */
+  complete?: boolean;
 }
 
 interface Props {
@@ -153,6 +158,11 @@ const emit = defineEmits<{
 // Stores
 const { useCollectionsStore } = useStores();
 const collectionsStore = useCollectionsStore();
+const api = useApi();
+
+/** Titles of the places, loaded when the popover is opened the first time (by usage key) */
+const loadedTitles = ref<Record<string, string>>(createKeyedRecord<string>());
+let titlesRequested = false;
 
 // Computed
 // Only a list counts: e.g. a property inherited by a usage map is none (G4 #6)
@@ -162,9 +172,47 @@ const totalCount = computed(() => {
   return relations.value.reduce((total, usage) => total + usage.count, 0);
 });
 
+/** Whether every place is listed: usage that is not verified is shown as "at least" */
+const complete = computed(() => relations.value.every((usage) => usage.complete !== false));
+
 // Methods
-function getItemTitle(item: UsageItem): string {
-  return extractItemTitle(item) || `ID: ${item.id}`;
+function getItemTitle(item: UsageItem, collection: string): string {
+  return ownValue(loadedTitles.value, usageKey({ collection, id: item.id })) || extractItemTitle(item) || `ID: ${item.id}`;
+}
+
+// Places listed later (other usage, another item) get their titles when the popover is opened again
+watch(
+  () => relations.value.flatMap((usage) => usage.items.map((item) => usageKey({ collection: usage.collection, id: item.id }))).join('|'),
+  () => { titlesRequested = false; }
+);
+
+function open(toggle: () => void) {
+  toggle();
+  if (titlesRequested) return;
+  titlesRequested = true;
+  void loadTitles();
+}
+
+/**
+ * Titles of the places without one, through the shared usage service (one request per collection; its data
+ * model names the title fields). Best effort: a place without a title keeps its key.
+ */
+async function loadTitles(): Promise<void> {
+  const locations = relations.value.flatMap((usage) => usage.items
+    .filter((item) => !item.title && item.id !== null && item.id !== undefined)
+    .map((item) => ({ collection: usage.collection, id: item.id })));
+  if (locations.length === 0 || !api) return;
+  try {
+    const titles = createKeyedRecord<string>();
+    for (const location of await getUsageService(api).loadTitles(locations)) {
+      if (location.title) titles[usageKey(location)] = location.title;
+    }
+    loadedTitles.value = titles;
+  } catch (error) {
+    // Asked again on the next opening
+    titlesRequested = false;
+    logDebug('Titles of usage locations could not be loaded', { error: String(error) });
+  }
 }
 
 function getCollectionIcon(collection: string): string {
@@ -190,7 +238,7 @@ function handleItemClick(collection: string, item: UsageItem) {
 }
 
 function openInNewTab(collection: string, item: UsageItem) {
-  // edit_url comes from the usage API: only a same-origin http(s) URL is used, anything
+  // edit_url comes from usage data: only a same-origin http(s) URL is used, anything
   // else falls back to the admin route built from collection and primary key.
   const url = isSameOriginUrl(item.edit_url) ? item.edit_url : getAdminItemUrl(collection, item.id);
   if (url) openUrlInNewTab(url);
