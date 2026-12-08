@@ -245,6 +245,47 @@ export function findUsageReferences(
   return references;
 }
 
+/**
+ * The collections whose items hold (or show) items of the given collection in a field of their own: the
+ * collection of an M2O (an a2o: of every collection - its allowed collections may have changed, #3) and the
+ * related collection of an M2O that has an O2M alias there. M2M and M2A fields are covered through their
+ * junction: the parent shows the junction rows (O2M), a junction row holds the item.
+ */
+function holdersOf(relations: readonly RelationLike[], collection: string): string[] {
+  const holders: string[] = [];
+  for (const relation of relations) {
+    const holdsCollection = relation.related_collection
+      ? relation.related_collection === collection
+      : !!relation.meta?.one_collection_field;
+    if (holdsCollection) holders.push(relation.collection);
+    if (relation.collection === collection && relation.related_collection && relation.meta?.one_field) {
+      holders.push(relation.related_collection);
+    }
+  }
+  return holders;
+}
+
+/**
+ * Every collection whose items can reach an item of the given collections through relations - the
+ * transitive closure upwards (cycle-safe): the direct parents, the collections whose M2O, O2M, M2M or M2A
+ * fields reach those parents, and so on, junction collections included (final review #1). A saved content
+ * version of any of them can hold a nested change that uses the item: Directus stores the change of a
+ * section's blocks made in a campaign's form on the campaign's version. Every relation counts here, also the
+ * ones the usage leaves out (R53). The given collections are part of it only when they reach themselves.
+ */
+export function collectionsReaching(relations: readonly RelationLike[], collections: Iterable<string>): string[] {
+  const reached = new Set<string>();
+  const queue = [...new Set(collections)];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const holder of holdersOf(relations, next)) {
+      if (reached.has(holder)) continue;
+      reached.add(holder);
+      queue.push(holder);
+    }
+  }
+  return [...reached];
+}
+
 /** Path of the items of a collection: /items/:collection, or the own endpoint of a system collection */
 export function itemsPath(collection: string): string {
   return isSystemCollection(collection)

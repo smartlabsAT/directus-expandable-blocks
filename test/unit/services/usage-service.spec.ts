@@ -444,13 +444,48 @@ describe('UsageService', () => {
       const entries = await service.fetchUsage([block], { force: true, versions: true });
 
       expect(fake.versionGets()).toHaveLength(1);
-      expect(filterOf(fake.versionGets()[0].config)).toEqual({ collection: { _in: ['pages', 'articles'] } });
+      // Every collection that reaches the item: the parents and the junction itself (final review #1)
+      const { collection } = filterOf(fake.versionGets()[0].config) as { collection: { _in: string[] } };
+      expect([...collection._in].sort()).toEqual(['articles', 'pages', 'pages_content']);
       expect(fake.versionGets()[0].config.params).toMatchObject({ fields: 'id', limit: 1 });
       expect(entries.get('content_text:1')).toEqual({
         status: 'unverified',
         reason: 'versions',
         locations: [{ collection: 'pages', id: 5, field: 'content', junction_id: 10, sort: 1 }]
       });
+    });
+
+    it('asks for every collection that reaches the item through relations: a campaign version holding a section\'s blocks (final review #1)', async () => {
+      const campaignVersion = { id: 'v1', collection: 'campaigns', item: '9' };
+      const nested = [...m2aRelations('sections', 'blocks', COLLECTIONS), m2oRelation('campaigns', 'section', 'sections')];
+      // The same with the reverse alias sections.campaigns, which R53 leaves out of the usage
+      const aliased = [...m2aRelations('sections', 'blocks', COLLECTIONS), { ...m2oRelation('campaigns', 'section', 'sections'), meta: { one_field: 'campaigns', junction_field: null } }];
+
+      for (const relationsOfModel of [nested, aliased]) {
+        const { fake, service } = serviceFor({ relations: relationsOfModel, versions: [campaignVersion] });
+
+        const entries = await service.fetchUsage([block], { force: true, versions: true });
+
+        expect(fake.versionGets()).toHaveLength(1);
+        const { collection } = filterOf(fake.versionGets()[0].config) as { collection: { _in: string[] } };
+        expect([...collection._in].sort()).toEqual(['campaigns', 'sections', 'sections_blocks']);
+        expect(entries.get('content_text:1')).toEqual({ status: 'unverified', reason: 'versions', locations: [] });
+      }
+    });
+
+    it('never asks for versions of directus_* collections (they have none), but reaches through them', async () => {
+      const relations = [
+        ...m2aRelations('sections', 'blocks', COLLECTIONS),
+        // directus_users shows the sections a user owns; articles name their author
+        { ...m2oRelation('sections', 'owner', 'directus_users'), meta: { one_field: 'sections', junction_field: null } },
+        m2oRelation('articles', 'author', 'directus_users')
+      ];
+      const { fake, service } = serviceFor({ relations });
+
+      await service.fetchUsage([block], { force: true, versions: true });
+
+      const { collection } = filterOf(fake.versionGets()[0].config) as { collection: { _in: string[] } };
+      expect([...collection._in].sort()).toEqual(['articles', 'sections', 'sections_blocks']);
     });
 
     it('stays verified without saved versions, and never asks for them without the option (badges)', async () => {

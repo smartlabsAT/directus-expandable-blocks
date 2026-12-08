@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   chunkUsageItems,
+  collectionsReaching,
   createUsageSchema,
   findUsageReferences,
   itemsPath,
@@ -180,6 +181,46 @@ describe('usage relations', () => {
 
     it('finds nothing for a collection that no relation references', () => {
       expect(findUsageReferences([m2o('articles', 'author', 'users')], [BLOCK], byId)).toEqual([]);
+    });
+  });
+
+  describe('collectionsReaching (saved content versions, final review #1)', () => {
+    const sorted = (collections: string[]) => [...collections].sort();
+
+    it('reaches the item through every level: campaign -> M2O section -> section.blocks M2A', () => {
+      const relations = [...m2a('sections', 'blocks', [BLOCK]), m2o('campaigns', 'section', 'sections')];
+
+      expect(sorted(collectionsReaching(relations, [BLOCK]))).toEqual(['campaigns', 'sections', 'sections_blocks']);
+    });
+
+    it('follows an M2O that has a reverse alias, an O2M and an M2M as well (R53 is no limit here)', () => {
+      const relations = [
+        ...m2a('sections', 'blocks', [BLOCK]),
+        // campaigns.section with the reverse alias sections.campaigns
+        m2o('campaigns', 'section', 'sections', 'campaigns'),
+        // An O2M of newsletters: issues.newsletter -> newsletters, alias newsletters.issues
+        m2o('issues', 'newsletter', 'newsletters', 'issues'),
+        m2o('issues', 'campaign', 'campaigns'),
+        ...m2m('events', 'campaigns', 'campaigns', 'events_campaigns')
+      ];
+
+      expect(sorted(collectionsReaching(relations, [BLOCK]))).toEqual([
+        'campaigns', 'events', 'events_campaigns', 'issues', 'newsletters', 'sections', 'sections_blocks'
+      ]);
+    });
+
+    it('is safe with cycles: a tree of pages and a block that contains blocks', () => {
+      const relations = [
+        ...m2a('pages', 'content', [BLOCK]),
+        m2o('pages', 'parent', 'pages', 'children'),
+        ...m2a('expandable', 'children', ['expandable', BLOCK])
+      ];
+
+      expect(sorted(collectionsReaching(relations, [BLOCK]))).toEqual(['expandable', 'expandable_children', 'pages', 'pages_content']);
+    });
+
+    it('reaches nothing for a collection that no relation references', () => {
+      expect(collectionsReaching([m2o('articles', 'author', 'users')], [BLOCK])).toEqual([]);
     });
   });
 

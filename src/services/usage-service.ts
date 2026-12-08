@@ -30,8 +30,10 @@ import { logDebug, logWarn } from '../utils/logger-wrapper';
 import type { DirectusApiInstance } from './api-client.types';
 import { createRequestSlots, type RequestSlots } from '../utils/request-slots';
 import { createKeyedRecord, ownValue } from '../utils/keyed-records';
+import { isSystemCollection } from './item-copy-schema';
 import {
   chunkUsageItems,
+  collectionsReaching,
   findUsageReferences,
   itemsPath,
   readUsageRow,
@@ -376,18 +378,20 @@ export class UsageService {
 
   /**
    * The entries, not verified where a saved content version of a collection that can use the items exists
-   * (#4) or that cannot be asked. One request for all such collections; the cache is left as it is.
+   * (#4) or that cannot be asked. Every collection that reaches the items through relations counts, not only
+   * their direct parents (final review #1: a campaign's version stores the change of its section's blocks);
+   * directus_* collections have no versions. One request for all of them; the cache is left as it is.
    */
   private async withVersions(refs: ItemRef[], entries: Map<string, ItemUsageEntry>): Promise<Map<string, ItemUsageEntry>> {
     const relations = this.schema?.relations() ?? null;
     if (!this.schema || !relations) return entries;
-    const references = findUsageReferences(relations, new Set(refs.map((ref) => ref.collection)), this.schema.primaryKeyFieldOf);
-    const parents = [...new Set(references.flatMap((reference) => (reference.parent ? [reference.parent.collection] : [])))];
-    if (parents.length === 0) return entries;
+    const versioned = collectionsReaching(relations, refs.map((ref) => ref.collection))
+      .filter((collection) => !isSystemCollection(collection));
+    if (versioned.length === 0) return entries;
 
     let reason: UsageFailureReason | null;
     try {
-      const params = { filter: JSON.stringify({ collection: { _in: parents } }), fields: 'id', limit: VERSION_PROBE_LIMIT };
+      const params = { filter: JSON.stringify({ collection: { _in: versioned } }), fields: 'id', limit: VERSION_PROBE_LIMIT };
       const versions = (await this.withRequestSlot(() => this.getWithRetry(itemsPath(VERSIONS_COLLECTION), params)))?.data;
       reason = !Array.isArray(versions) ? 'error' : versions.length > 0 ? 'versions' : null;
     } catch (error: unknown) {
