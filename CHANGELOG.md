@@ -9,16 +9,18 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 Data-safety, styling and Directus 12 release. The block list now saves only what was
 changed, the way Directus' own Many-to-Any interface does: edits of other editors, blocks
 the user cannot see and the content of other pages are no longer touched. Required fields
-are checked, duplicates are real copies, deleting is explicit, every style is scoped to the
-extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.11.0 and
-12.5.1.
+are checked, copies are built like Directus' "Save as Copy", deleting is explicit and finds
+where an item is used through Directus' own relations, item permission rules are respected,
+every style is scoped to the extension, and the extension runs on Directus 11 and 12.
+Tested on Directus <!-- TODO(G5): tested versions -->.
 
 ### Upgrade notes
 - **New field value format**: the interface writes the same `{ create, update, delete }`
   change set as Directus' Many-to-Any interface instead of the full list of blocks. Only new
   blocks, changed fields, moves and removals are sent. Content versions and drafts saved with
   earlier releases are still read with their original meaning - also key lists that only
-  removed blocks from the end of the list.
+  removed blocks from the end of the list; a key list that cannot be matched with the version
+  locks the list instead (see Known issues).
 - **Required fields are checked**: a block with an empty required field blocks the item's
   Save and is listed in the form's error list ("Blocks → Block 3: Title → Headline: Value is
   required"), as in Directus' own interfaces. Existing blocks are only checked when they are
@@ -26,15 +28,34 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   default values and the database applies them, so only a required field without default must
   be filled in.
 - **"Delete permanently" happens immediately**: it deletes the item right away (it cannot be
-  part of the item's Save) and is disabled, with a note why, in content versions and drafts.
+  part of the item's Save), so it is offered only on a field without unsaved changes. In
+  content versions and drafts, and while the field holds changes that are not saved yet, it
+  is disabled with a note why (saving those changes could create the item again).
   "Unassign" and "Remove All Deleted References" are applied when the item is saved.
+- **Usage is checked through Directus' relations**: "Delete Everywhere", the usage badges and
+  the "Add Existing" selector find where an item is used through every Many-to-Any,
+  Many-to-Many and Many-to-One relation of the data model that can reference it. The
+  companion extension expandable-blocks-api is no longer needed for this, and the interface
+  no longer calls it: it searched only two fixed junction tables, so a block used in any other
+  field (e.g. `articles.blocks`) was reported as not used and could be deleted permanently.
+- **Usage is verified only for administrators**: a client cannot see relations and rows its
+  role may not read. Every other role sees the places it can read ("at least N", badge "N+")
+  and always confirms "Delete permanently" at its own risk ("Delete at Own Risk"). The same
+  applies to every role while a collection that can use the block has a saved content version
+  or Directus 12 draft: their changes are not searched.
+- **Copies link existing related items**: "Duplicate" and "Add Existing → Copy" link existing
+  related items by their key, like Directus' "Save as Copy". A single relation that the
+  collection's Duplication Fields expand (`author.*`, `author.name`, `seo.*`) is shared by the
+  copy and the original - a one-to-one record such as an SEO row included. A copy never
+  writes the loaded fields back into a linked item, so it needs no update permission on it.
+  Rows of related lists (translations, child rows) are still created anew for the copy, and a
+  related item that the unsaved edits create is created with it.
+- **Blocks stay read-only while item permissions are checked**: where a role's update
+  permission has an item filter (e.g. "own items only"), each block's item is checked the way
+  Directus checks items. Until the answer arrives, and when it cannot be read, the block is
+  read-only (see "Fixed – permissions").
 
-### Fixed – data safety
-- **Duplicate moved content of the original**: "Duplicate" and "Add Existing → Copy" sent the
-  keys of the original's related rows (translations, files) with the copy, so the API moved
-  them to the copy and the original - often used on many pages - lost them. Copies are now
-  built like Directus' "Save as Copy": related rows are created anew, also for blocks that
-  were just linked from the selector or come from a content version.
+### Fixed – block list and unsaved changes
 - **Blocks hidden by permissions were detached**: for editors with filtered read access a
   block they could not see was saved without its item and lost from the page. Such blocks are
   now shown as "No access", are never written and are not counted as deleted.
@@ -47,40 +68,151 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - **Junction names were guessed**: the junction collection, its fields and the sort field are
   read from the relation; a field whose relation cannot be read shows a notice instead of
   writing to a guessed collection.
-- **Content versions and drafts**: their staged blocks were not shown and the next edit
-  replaced them. The interface shows a version's or draft's changes, keeps the parts it does
-  not display (e.g. edits of blocks the user cannot read) and saves into the version. Switching
-  versions in the item header on Directus 11 is recognised, and a Directus 12 draft autosave -
-  also the first one, which creates the draft - no longer reloads the list (the cursor stays in
-  the field and new blocks stay open).
+- **Saved blocks were taken for new ones**: a block whose junction key looked temporary
+  (starting with `new_`, `temp_`, `dup_` or `existing_`, or `0`) was saved as a new block plus
+  a removal, so its junction row was created again and lost its own fields. A block counts as
+  saved when it belongs to the loaded list, whatever its key, and the ids given to new blocks
+  never collide with saved keys.
+- **Primary keys of saved blocks**: the primary key of a saved item is read-only in the block
+  form - Directus cannot rename an item through the parent's save, so a changed key would
+  write the block into another item. The key of a new block stays editable when it is not
+  generated.
 - **Pasted values were saved immediately**: a pasted raw value created junction rows through
   the API before the item was saved. It is now staged like any other change.
+- **Editing during a reload, or after a failed load**: an action confirmed while the blocks
+  reloaded was lost, and after a failed load the next edit saved the stale list over the field
+  value (e.g. over a version's staged changes). Editing is locked while the list reloads and,
+  with a notice, after a failed load.
+- **Actions that finish late**: a copy, a link or a permanent delete that finishes after the
+  item, its content version or the block list changed meanwhile, or after its block was
+  pointed to another item, is dropped with a notice ("Blocks were reloaded", "Block changed")
+  instead of landing in the other item or version - repeat it.
+- **Drag & drop without a sort field**: blocks could be dragged although the relation has no
+  sort field, and the new order was never saved. Dragging is now offered only with a sort
+  field, like in Directus' own interface.
+- **Status of new blocks**: changing the status in the header did nothing for a new block or a
+  collection whose primary key is not called `id`.
+- **Allowed collections**: without `allowedCollections` in the field options the add menu
+  stayed empty; the collections the relation allows are now offered. Collections the field
+  options name but the relation no longer allows, and singletons, are no longer offered, and
+  existing blocks of such a collection are read-only.
+- **Discard Changes** did nothing for blocks linked with "Add Existing"; it now returns them to
+  the item as it was linked. New blocks have no saved state, so it is no longer offered there.
+- **Blocks that can contain themselves** (e.g. a section block with blocks of its own,
+  sections included) made the interface analyse the block structure endlessly until the
+  browser gave up.
+
+### Fixed – copies (Duplicate, Add Existing → Copy)
+- **Duplicate moved content of the original**: "Duplicate" and "Add Existing → Copy" sent the
+  keys of the original's related rows (translations, files) with the copy, so the API moved
+  them to the copy and the original - often used on many pages - lost them. Copies are now
+  built like Directus' "Save as Copy": rows of related lists are created anew and existing
+  related items are linked by key (see Upgrade notes), also for blocks that were just linked
+  from the selector or come from a content version. A copy never moves rows of the original -
+  also not rows its unsaved edits reference by key - and links languages, files, tags and
+  records of `directus_*` collections instead of duplicating them.
+- **Unsaved edits in copies**: a copy takes the block's unsaved edits like "Save as Copy":
+  edits of its own fields and of its related lists are merged, edits of existing related items
+  stay with the original, and a related item the edits create is created with the copy.
+- **Copied lists can be edited before saving**: copied translations and other related lists
+  are staged in the form Directus' own interfaces read, so the translations or Many-to-Many
+  interface inside the unsaved copy shows the copied rows and edits them, and a second
+  translation of the same language is not created.
+- **What a copy contains**: the collection's Duplication Fields decide what is copied;
+  Many-to-Any rows are limited to the collections they name, generated primary keys are
+  cleared and manually entered ones kept, and the copy suffix is never added to relational or
+  key fields. Fields whose relation the role cannot read, and related items whose key could not
+  be loaded, are left out and reported ("Copied without some relations").
+- **Nested interfaces in unsaved blocks**: a block that is not saved yet hands `+` as its key
+  to nested native interfaces, like Directus does for new items, so they recognise items
+  already selected there; its primary key field is hidden only when the key is generated, so a
+  manual key can be entered.
+
+### Fixed – delete dialog and usage
 - **Deleting**: "Unassign" in the delete dialog deleted the junction row right away. "Delete
   permanently" deleted the junction first, ignored a failing item delete and reported
   success. "Remove All Deleted References" deleted rows immediately, also rows the user merely
   could not see. Unassigning and removing references are now staged; a permanent delete
   deletes the item first and changes nothing else when that fails (the API's message is
   shown), and says how many other places now show a deleted reference.
-- **Editing during a reload, or after a failed load**: an action confirmed while the blocks
-  reloaded was lost, and after a failed load the next edit saved the stale list over the field
-  value (e.g. over a version's staged changes). Editing is locked while the list reloads and,
-  with a notice, after a failed load.
+- **The delete dialog showed the usage of another block**: the usage check ran before the
+  dialog opened; when a second check overlapped, the dialog showed one block with the usage of
+  another and allowed "Delete permanently" without acknowledging the usages of the block
+  shown. "Delete Everywhere" now opens the dialog at once ("Checking Usage...") and only the
+  answer of the latest check counts.
+- **Usage is checked again before deleting**: "Delete permanently" checks the usage again
+  right before the delete. When the answer changed or could not be checked, nothing is
+  deleted and the dialog shows the new answer.
+- **Every other usage needs its acknowledgement**: further blocks of the same item on this
+  page or in another field were not asked for. Every usage except the block being deleted
+  ("This Block") now needs its own checkbox before a permanent delete.
+- **Writes were repeated automatically**: a delete, a create or a save of the edit drawer that
+  failed with a server error was sent again - a delete without a new usage check. Each is now
+  sent once.
+- **Usage was found in two tables only**: usage is read per relation that can reference the
+  item - every Many-to-Any junction (whatever collections it allows today), Many-to-Many and
+  translations junctions, and Many-to-One fields. A failed, forbidden or cut-off request, or a
+  place the role cannot see, makes the usage "unverified" - never "not used" - and an
+  unverified result still lists every place found. Places are named by their item's title
+  where its collection has a simple display template or a title field, collections whose
+  primary key is not `id` are checked like any other, and a block's own child rows (e.g. the
+  images of a gallery block) do not count as usages.
+- **Delete dialog when usage cannot be verified**: the dialog stayed blocked without
+  explanation when the usage check failed or the block had no stored item, and told users to
+  install expandable-blocks-api even when it was installed. It now names the actual reason
+  (only administrators see every place, the role cannot read every place, a saved content
+  version may use the item, the check failed, or the block has no stored item) and lets the
+  user confirm the risk; unverified usage is never reported as "not used"
+  ([#72](https://github.com/smartlabsAT/directus-expandable-blocks/issues/72)).
+- **Usage counted other items**: usage locations were matched by id only, so an item of
+  another collection with the same id counted as "this page".
+
+### Fixed – content versions and drafts
+- **Content versions and drafts**: their staged blocks were not shown and the next edit
+  replaced them. The interface shows a version's or draft's changes, keeps the parts it does
+  not display (e.g. edits of blocks the user cannot read) and saves into the version. Switching
+  versions in the item header on Directus 11 is recognised, and a Directus 12 draft autosave -
+  also the first one, which creates the draft - no longer reloads the list (the cursor stays in
+  the field and new blocks stay open).
+- **Staged changes are patched like Directus does**: the changes a version or draft holds - or
+  a pasted raw value, or a value written by the API or a flow - are kept as they are and in
+  their order. Edits are merged into the block's own entry or added in the order they were
+  made, and removing a block keeps its staged edit and adds the removal, as in Directus'
+  Many-to-Any interface. Staged edits of a linked item are kept also for roles without update
+  permission on its collection.
+- **Blocks pointed elsewhere by a staged change**: a block that a staged change points to
+  another item, or to a collection the relation does not allow, a singleton or none, is passed
+  on unchanged and shown read-only with only "Unassign" and Discard - edits never reach the
+  item loaded before.
+- **Switching versions** reloads the blocks every time, also when the field value stays the
+  same, so a removal stored in one version is never applied in another and a failed load in
+  one version does not lock the others.
+- **Key lists in versions**: a version saved with 1.3.x can hold a plain list of block keys.
+  It is matched against Directus' version record, and a list that cannot be matched or read
+  locks the field with a notice instead of saving a wrong removal. A nested field never reads
+  the version record of its parent item.
+- **Reordering in versions and drafts** writes the position of every block, like Directus' own
+  interface, so the saved order matches the list.
+
+### Fixed – permissions
 - **Field permissions**: inline forms showed every field as editable. Fields the user may not
   read are hidden, fields outside the create or update permission are read-only, and a role
   that may create but not update blocks can fill in its new blocks. The header changes the
   status only where the status field is writable, and "Duplicate" needs the create permission.
-- **Status of new blocks**: changing the status in the header did nothing for a new block or a
-  collection whose primary key is not called `id`.
-- **Allowed collections**: without `allowedCollections` in the field options the add menu
-  stayed empty; the collections the relation allows are now offered.
-- **Item edit drawer**: editing an item from the "Add Existing" selector saves it immediately
-  and everywhere it is used; the drawer now says so ("Save item now"), checks required fields
-  before saving and applies the field permissions like the inline forms.
-- **Discard Changes** did nothing for blocks linked with "Add Existing"; it now returns them to
-  the item as it was linked. New blocks have no saved state, so it is no longer offered there.
-- **Blocks that can contain themselves** (e.g. a section block with blocks of its own,
-  sections included) made the interface analyse the block structure endlessly until the
-  browser gave up.
+- **Item rules of update permissions**: where an update permission has an item filter (e.g.
+  only own items, or only drafts), every readable block counted as editable, and editing a
+  block the rule excludes made the whole save fail with 403. Each block's item is now checked
+  through Directus' item permissions: the block stays read-only until the answer arrives and,
+  with one warning per load ("Some blocks are read-only"), when it cannot be read; its notice
+  says why, and edits of items the user may not update are never sent. The "Add Existing" edit
+  drawer checks the item it shows the same way; an item saved there is checked again, and when
+  the user may no longer update it, the unsaved inline edits of that item are taken back with
+  a warning.
+- **Add Existing → Copy without create permission**: "Copy" was offered for collections the
+  role may not create items in, and the staged copy made the save fail with 403. It is now
+  offered only with the create permission.
+- **Admin role**: role-based options (status change, sorting, adding, deleting, duplicating)
+  did not recognise admins on Directus 11 and 12 (admin rights come from policies).
 
 ### Fixed – required fields
 - **Required block fields were saved empty** ([#89](https://github.com/smartlabsAT/directus-expandable-blocks/issues/89)):
@@ -110,23 +242,30 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - **Directus 12**: the marker of the expanded block was invisible and the sticky search bar
   and table header of the "Add Existing" drawer sat at wrong offsets.
 
-### Fixed – item selector and usage
+### Fixed – item selector and primary keys
 - **Column-width reset in the item selector**: "Reset all column widths" threw a
   `TypeError` because `ItemSelectorTable` wrapped `resetAllColumnWidths` in a bare object
   literal instead of `defineExpose`, so the method was never exposed
   ([#71](https://github.com/smartlabsAT/directus-expandable-blocks/issues/71)).
-- **Delete dialog when usage cannot be verified**: the dialog stayed blocked without
-  explanation when the usage check failed or the block had no stored item, and told users to
-  install expandable-blocks-api even when it was installed. It now names the actual reason
-  and lets the user confirm the risk; unverified usage is never reported as "not used"
-  ([#72](https://github.com/smartlabsAT/directus-expandable-blocks/issues/72)).
-- **Usage counted other items**: usage locations were matched by id only, so an item of
-  another collection with the same id counted as "this page".
+- **Primary keys other than `id`**: in collections keyed by a slug or another field, "Link"
+  and "Copy" looked items up by `id`, added nothing and closed the drawer without a word. The
+  selector now selects, links, copies and loads items by the collection's own primary key;
+  row keys, ID badges and sorting by ID use it too.
+- **Selection across pages**: only the items selected on the current page were linked or
+  copied, while the counter counted every page. The selection is now kept by key across
+  pages, like in Directus' own selection drawer.
+- **Slow searches**: switching the collection or searching again while a search was still
+  loading could show - and link - the results of the previous one. Older answers are ignored.
+- **Item edit drawer**: editing an item from the "Add Existing" selector saves it immediately
+  and everywhere it is used; the drawer now says so ("Save item now"), checks required fields
+  before saving and applies the field permissions like the inline forms. Opening it for one
+  item and then another could show the first item's data and save it into the second, and an
+  item with the key `0` opened an empty drawer.
+- **Unusual keys**: item keys such as `0` or `constructor` are handled like any other key in
+  ID badges, titles and usage counts.
 - **Selector settings of other users**: the selector read the first settings preset it found
   - possibly another user's - and saved changes into it. It now reads and writes only the
   current user's own preset.
-- **Admin role**: role-based options (status change, sorting, adding, deleting, duplicating)
-  did not recognise admins on Directus 11 and 12 (admin rights come from policies).
 - **Errors of the shared selector** never reached the console in consuming extensions, and a
   missing `loggerPrefix` crashed `useItemSelector`.
 - **Drawer width** was applied to whichever drawer the page showed first.
@@ -153,10 +292,18 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 ### Performance
 - **Usage request flood**: opening a page sent two usage requests per block (198 for 99
   blocks), which ran into the API's rate limit (429) and fell back to one heavy request per
-  block. Usage is now loaded with one request per block collection, shared and cached across
-  the session, reloaded only when the set of linked items changes, and a rate limit makes the
-  usage "unverified" instead of "not used". A 99-block page with three block collections now
-  sends three usage requests and one availability check.
+  block. Usage is now read in batches - one request per relation that can reference the
+  page's blocks, for up to 100 items and 4,000 query characters each, at most three at a
+  time - shared and cached across the session and reloaded only when the set of linked items
+  changes; a rate limit makes the usage "unverified" instead of "not used". A 99-block page in
+  a data model with 12 Many-to-Any fields sends 12 usage requests (24 with UUID keys) and no
+  availability check; every Many-to-Many or Many-to-One relation to a block collection adds
+  one, and each Expandable Blocks field on the page sends its own. The delete dialog sends the
+  same requests for its block, plus one content-version lookup and one title request per
+  collection of the places found, and repeats them right before "Delete permanently" - so the
+  check can take a second or so.
+- **Item permissions** with an item filter are read with one request per block item, at most
+  four at a time per field, and kept until the blocks are loaded again.
 - **Large lists**: the unsaved-changes markers recomputed the block order for every block on
   every keystroke; opening an item loaded the blocks twice on Directus 11.
 
@@ -176,6 +323,13 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
 - **Shared composable logging**: `useItemSelector` from `/shared` now logs through the
   extension's logger, so its output follows the `EXPANDABLE_BLOCKS_DEBUG` switch instead of
   always writing debug messages to the console.
+- **Usage without the companion in the shared API**: `useItemSelector` and
+  `getItemUsage()` read usage through the native check (the selector needs the Directus
+  app's relations store and shows no usage without it). `FeatureSet.relationChecking`,
+  `usageTracking`, `deleteProtection` and `usageSummary` report the native check;
+  `cascadeDelete` and `hasCustomApi` still report the companion.
+- **`loadItemsWithRelations`** takes an optional `primaryKeyField` (default `'id'`); items
+  of collections with another key are read through the native API.
 - **Release tooling**: scripts use pnpm; the `version` / `postversion` hooks (they staged the
   git-ignored `dist/` and pushed automatically) are gone. Releases are packed from a clean
   worktree of the tag - see "Releasing" in the README.
@@ -262,10 +416,27 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   the greater risk.
 
 ### Known issues
+
+Sorted by how likely they are to be met: normal editing first, then specific
+configurations, rare combinations, and finally pasted raw values and API use.
+
+#### Normal editing
 - **Required fields in content versions and drafts**: inside a version (Directus 11) or a
   draft (Directus 12) the errors are shown at the block and its fields, but Directus does not
   check them when it saves or publishes the version or draft - it checks nested validation
   only when the item itself is saved. Directus' own translations interface behaves the same.
+- **One permanent delete per save**: "Delete permanently" needs a field without unsaved
+  changes, so after unassigning, editing or permanently deleting a block, save or discard
+  before deleting the next item permanently.
+- **Discard in content versions and drafts**: Discard on a block returns it to the main
+  item's state, so the changes the version or draft holds for that block - junction fields
+  such as a visibility toggle included - are removed as well.
+- **Places without a title**: the usage lists show a place's title only when its collection
+  has a simple display template or a title-like field; otherwise they show "collection #key".
+- **"Select all" in the item selector** counts items selected on other pages too, like
+  Directus' own table.
+
+#### Specific configurations
 - **Nested Expandable Blocks fields**: the required-field errors of an Expandable Blocks field
   inside a block count only while that block is expanded.
 - **Roles need read access to every block collection of the field**: Directus hides a
@@ -273,6 +444,105 @@ extension, and the extension runs on Directus 11 and 12. Tested on Directus 11.1
   field cannot be edited by that role - Directus' own Many-to-Any interface fails the same way.
   The notice now names missing permissions as a cause; before it claimed that the field was
   not a Many-to-Any relation.
+- **The same item in two fields**: "Delete permanently" in one field cannot see unsaved
+  changes of the same item in another field of the form; saving them afterwards creates the
+  deleted item again. The dialog asks to save or discard other changes first.
+- **Shared one-to-one records in copies**: a one-to-one record expanded by the Duplication
+  Fields (for example an SEO row) is shared by the copy and the original, as with Directus'
+  "Save as Copy" - editing it in the copy changes it for the original too.
+- **New related items with a manual key in copies**: a related item with a manually entered
+  key that was created in the same unsaved session is linked by the copy, not created. If the
+  original no longer creates it when the item is saved, the save fails or Directus creates the
+  item holding only its key.
+- **Copied rows with a manual key**: a copied related row whose primary key was entered
+  manually keeps that key, as with "Save as Copy", so saving the copy fails on the duplicate
+  key.
+- **Manual key of an existing item in a new block**: a new block whose manually entered
+  primary key belongs to an existing item updates that item on save instead of creating one,
+  as in Directus' own interface.
+- **Item rules of delete and field permissions**: item filters of the delete permission and
+  item-specific field rules are not checked per block. "Delete permanently" follows the
+  collection's delete permission and shows the API's error when an item rule denies it; inline
+  forms use the collection's field permissions, and the server enforces the rest on save.
+- **Items saved in the edit drawer**: after an item is saved in the "Add Existing" edit
+  drawer, a block on the page that shows the same item keeps showing its previous data until
+  the blocks are loaded again.
+- **Reverse field of a Many-to-One**: a Many-to-One from another collection to a block
+  collection that has a reverse (One-to-Many) field on the block collection is taken for the
+  block's own child rows and not checked as usage; its rows show in that field of the block's
+  form.
+
+#### Rare combinations
+- **Links made during a permanent delete**: a link to the item created after the last usage
+  check and before the server deletes the item is not seen.
+- **Field changes during a permanent delete**: when the field value changes while "Delete
+  permanently" runs, the block's removal is not staged - the blocks are reloaded with a
+  warning, and the block has to be unassigned (or "Remove All Deleted References" used)
+  before saving. A value arriving then that still holds the deleted item's data can create it
+  again on save.
+- **New links to a deleted item**: linking an item that was deleted permanently in the same
+  session shows a deleted reference, but saving adds the link; remove it with "Remove
+  Reference".
+- **Items deleted before the save**: a related item that is deleted elsewhere between
+  "Duplicate" or "Add Existing" and the save is created again without content, as with
+  Directus' own "Add Existing".
+- **Nested edits in a related row before copying**: rows added to or removed from a list
+  inside a related row's drawer are not part of a copy made before saving, as with "Save as
+  Copy".
+- **Duplication Fields the role cannot read**: a Duplication Field - or the key of a related
+  item - that the role cannot read behind a relation it can read makes the copy's request fail
+  with 403, and no copy is made. Inside copied rows, a related item loaded without its key is
+  created anew, as with "Save as Copy".
+- **Copy skips unloadable items**: "Add Existing → Copy" skips an item that cannot be loaded
+  for any reason; the warning names missing read permission as the likely cause.
+- **Editing right after a version switch**: an edit made before the item of the new version
+  has loaded can carry the previous version's block changes into it - wait until the item has
+  loaded. Directus' own Many-to-Any interface most likely has the same window.
+- **Locked lists in content versions**: a list whose stored blocks cannot be matched in the
+  version is locked with a notice - a 1.3.x key list the version record does not explain, a
+  nested Expandable Blocks field whose key list differs from its loaded rows (e.g. more nested
+  blocks than the query limit), or such a key list for a role that cannot read content
+  versions. Directus 11.11 - 11.14 hand no version to interfaces, so the version record is
+  always read through the API there.
+- **Changed version records**: when another editor replaces the stored changes of a version
+  while its id, key and the field value stay the same, the blocks pick this up only with the
+  next change, version switch or page reload. A lock that exists while a Directus 12 draft is
+  not saved yet (a failed load or a locked list) also ends that way, not with the draft's
+  first save.
+- **Reloads while working**: when the blocks reload (a version switch, a value changed
+  elsewhere), the list is read-only for one round trip - a focused input can lose focus - and
+  an open dialog or drawer refuses its action ("Blocks were reloaded"); repeat it.
+- **Failed writes are not repeated**: a delete, copy or drawer save that fails - also one
+  whose answer was lost - is not sent again automatically; start it again (a delete with a new
+  usage check).
+- **Permission re-checks after a save in the selector**: when an item is denied after a save
+  in the edit drawer, only its inline edits are taken back - changes a draft or version holds
+  for it stay. When that check fails, the edits stay, the block is read-only until the next
+  load and the server decides on save.
+- **Saves in layout-blocks**: an item saved in the selector drawer of the layout-blocks
+  extension does not make Expandable Blocks fields on the page check its permission again
+  (the two extensions are separate bundles).
+- **Usage that cannot be read in one request**: when a batch matches more usage rows than the
+  server's `QUERY_LIMIT_MAX`, or a system collection endpoint returns no row count, the usage
+  is shown as unverified; in the first case the delete dialog's single-item check usually
+  gives the full answer.
+- **Cached usage answers**: with Directus' HTTP cache on, without automatic purging, behind a
+  proxy that strips the app's referer, a usage answer can be stale.
+
+#### Pasted raw values and API
+- **Staged values the interface cannot show**: a block that a pasted raw value or an
+  API-written version points to another item, an item that cannot be loaded, several updates
+  or no valid collection is read-only until saved. It shows the item loaded before and offers
+  only "Unassign" and Discard.
+- **Several blocks editing the same item**: when a staged value holds a later edit of the
+  same item through another block, that edit wins over an inline edit, as in Directus' own
+  interface.
+- **Pasted key lists on the main item**: a pasted list of block keys does not remove the
+  blocks it leaves out, as with Directus' own Many-to-Any interface - the loaded list can be
+  cut at the query limit, so a missing key is no removal.
+- **`getItemUsage()` of the exported API client** returns `null` before an interface or
+  selector has registered the data model, and for every role but administrators (usage not
+  verified).
 
 ## [1.3.6] - 2026-05-27
 
