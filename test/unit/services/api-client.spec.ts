@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@/utils/logger-wrapper', () => ({
   logDebug: vi.fn(),
@@ -161,6 +161,64 @@ describe('DirectusApiClient', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+  describe('writes that must not be repeated on their own (G3 fix 2 #4)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Every request answers 503; how often each method was called is counted */
+    function failingApi() {
+      const unavailable = () => Promise.reject(httpError(503));
+      return { get: vi.fn(unavailable), post: vi.fn(unavailable), patch: vi.fn(unavailable), delete: vi.fn(unavailable), request: vi.fn() };
+    }
+
+    async function settle<T>(promise: Promise<T>): Promise<unknown> {
+      const outcome = promise.then(() => null, (error: unknown) => error);
+      await vi.runAllTimersAsync();
+      return outcome;
+    }
+
+    it('sends a DELETE once and reports its failure - the user starts over with a new usage check', async () => {
+      const api = failingApi();
+
+      const error = await settle(createApiClient(api as never).deleteItem('content_text', 7));
+
+      expect(api.delete).toHaveBeenCalledTimes(1);
+      expect(error).toMatchObject({ response: { status: 503 } });
+    });
+
+    it('sends a create once', async () => {
+      const api = failingApi();
+      const client = createApiClient(api as never);
+
+      await settle(client.createItem('content_text', { title: 'x' }));
+      await settle(client.createPreset({ collection: 'content_text' }));
+
+      expect(api.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends an item update once: its payload may create related items (G3 fix 2 round 1)', async () => {
+      const api = failingApi();
+
+      // The item drawer's form holds relational changes such as { create: [...] }
+      const error = await settle(createApiClient(api as never).updateItem('content_text', 7, { tags: { create: [{ name: 'x' }] } }));
+
+      expect(api.patch).toHaveBeenCalledTimes(1);
+      expect(error).toMatchObject({ response: { status: 503 } });
+    });
+
+    it('still retries a preset update (sending it again changes nothing)', async () => {
+      const api = failingApi();
+
+      await settle(createApiClient(api as never).updatePreset(3, { layout_query: {} }));
+
+      expect(api.patch.mock.calls.length).toBeGreaterThan(1);
     });
   });
 });

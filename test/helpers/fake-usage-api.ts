@@ -31,6 +31,8 @@ export interface UsageLocationFixture {
   id: number | string;
   collection: string;
   field?: string;
+  /** Key of the junction row that links the item there (expandable-blocks-api sends it) */
+  junction_id?: number | string;
 }
 
 export interface FakeJunctionRow {

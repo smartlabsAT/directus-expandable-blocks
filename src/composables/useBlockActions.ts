@@ -9,6 +9,7 @@ import { createApiClient } from '../services/api-client';
 import { buildItemCopy, buildLocalItemCopy, type ItemCopyDeps } from '../services/item-copy';
 import { diffItemFields, isAllowedCollection, keyString, rowIdsInUse, uniqueRowId } from '../utils/m2a-changes';
 import { isSameTarget, type ItemTarget } from '../utils/m2a-patch';
+import { isFirstDraftSave } from '../utils/content-version';
 import type { IDirectusApiClient } from '../services/api-client.types';
 import type { ItemUsageInfo } from '../services/RelationChecker';
 import type { JunctionRecord, ItemRecord, PrimaryKey } from '../types';
@@ -16,12 +17,15 @@ import type { ExpandableBlocksContext } from '../types/composable-context';
 
 /**
  * What an action that awaits a request (or stays open in a dialog or drawer) was started for: the
- * parent item, the content version and the load of the list. When one of them differs once the action
- * continues, its result belongs to something else and is not applied (G1 P2 #3).
+ * parent item, the content version - its key and the record Directus hands over for it - and the load of
+ * the list. When one of them differs once the action continues, its result belongs to something else and
+ * is not applied (G1 P2 #3, G3 fix 2 #6).
  */
 export interface ActionScope {
   primaryKey: string;
   versionKey: string | null;
+  /** Id of the version record (null: none handed over; optional for scopes built elsewhere) */
+  versionId?: string | number | null;
   generation: number;
   /** The item the block an action was prepared for pointed to then (R27; see captureScope) */
   target?: ItemTarget;
@@ -82,7 +86,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
   /**
    * Whether the list must not be edited: a read-only field, a reload in progress (it would replace
-   * the edit) or a failed load (the list may be stale)
+   * the edit) or a failed load (the list may be stale, or locked in a content version, R44)
    */
   function isLocked(): boolean {
     return !!props.disabled || isReloading.value || !!ctx.state.loadFailed?.value;
@@ -96,23 +100,31 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     return {
       primaryKey: String(props.primaryKey),
       versionKey: ctx.ui.versionKey?.value ?? null,
+      versionId: ctx.ui.versionId?.value ?? null,
       generation: ctx.state.reloadGeneration?.value ?? 0,
       ...(row ? { target: targetOf(row) } : {})
     };
   }
 
-  /**
-   * Whether the scope is still the current one. A scope that stayed open in a dialog or drawer is
-   * compared without the load: a load of the same parent item and version replaced nothing it relies on
-   * (the block it was opened for is checked on its own, see stillPreparedFor).
-   */
-  function scopeUnchanged(scope: ActionScope, options: { includeLoad: boolean }): boolean {
+  /** Whether the scope is still the current one: parent item, version key and record, load of the list */
+  function scopeUnchanged(scope: ActionScope): boolean {
     const now = captureScope();
     return (
       now.primaryKey === scope.primaryKey &&
       now.versionKey === scope.versionKey &&
-      (!options.includeLoad || now.generation === scope.generation)
+      sameVersionRecord(scope.versionId ?? null, now.versionId ?? null) &&
+      now.generation === scope.generation
     );
+  }
+
+  /**
+   * Whether the version record is still the one captured. The first save of a draft is no change: Directus 12
+   * replaces the unsaved draft ("+") by its saved record of the same key and the list is not loaded again (see
+   * useBlockWatchers) - a dialog or drawer opened before stays confirmable. A record replaced by another one is
+   * a change.
+   */
+  function sameVersionRecord(captured: string | number | null, now: string | number | null): boolean {
+    return captured === now || isFirstDraftSave(captured, now);
   }
 
   /**
@@ -122,15 +134,31 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * @param scope - Captured before the request was sent
    */
   function stillEditable(action: string, scope?: ActionScope): boolean {
-    if (!isLocked() && (!scope || scopeUnchanged(scope, { includeLoad: true }))) return true;
+    if (!isLocked() && (!scope || scopeUnchanged(scope))) return true;
     notifyWarning('Blocks were reloaded', `Please ${action} again.`);
     return false;
   }
 
-  /** Same parent item and version as a scope that stayed open in a dialog or drawer, else the user is told */
-  function stillSameParent(scope: ActionScope | undefined, action: string): boolean {
-    if (!scope || scopeUnchanged(scope, { includeLoad: false })) return true;
-    logWarn('Another parent item or version was loaded before the action ran - nothing done', { action });
+  /**
+   * A dialog or drawer confirmed while the list is locked (it reloads, its load failed or it is locked in a
+   * content version, or the field is read-only): nothing is done and the user is told - the dialog has closed
+   * already, so it must not end silently
+   */
+  function refusedWhileLocked(action: string): boolean {
+    if (!isLocked()) return false;
+    logWarn('The blocks are locked - the confirmed action was not done', { action });
+    notifyWarning('Blocks are locked', `The blocks are loading or cannot be edited right now. Please ${action} again once they can.`);
+    return true;
+  }
+
+  /**
+   * The full scope a dialog or drawer was opened in is still the current one - parent item, version key and
+   * record, load of the list (G3 fix 2 #6) - else nothing is done and the user is told. A load of the same
+   * parent and version may have replaced the rows the dialog was prepared for (another version record).
+   */
+  function stillSameScope(scope: ActionScope | undefined, action: string): boolean {
+    if (!scope || scopeUnchanged(scope)) return true;
+    logWarn('The blocks were loaded again or another parent item or version was loaded before the action ran - nothing done', { action });
     notifyWarning('Blocks were reloaded', `Please ${action} again.`);
     return false;
   }
@@ -578,10 +606,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Add existing items from another collection
    * @param collection - The collection name
    * @param selectedItems - Array of full item objects to add
-   * @param scope - Parent item and version the selector was opened in (see captureScope)
+   * @param scope - Scope the selector was opened in: parent item, version, load (see captureScope)
    */
   function addExistingItems(collection: string, selectedItems: ItemRecord[], scope?: ActionScope): void {
-    if (isLocked() || !stillSameParent(scope, 'add the items') || !allowsBlocksOf(collection)) return;
+    if (refusedWhileLocked('add the items') || !stillSameScope(scope, 'add the items') || !allowsBlocksOf(collection)) return;
 
     if (!isValidPrimaryKey(props.primaryKey)) {
       notifyWarning('Save Required', 'Please save the item first before adding blocks.');
@@ -644,10 +672,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * Add items as new copies (duplicates)
    * @param collection - The collection name
    * @param selectedItems - Array of full item objects to copy
-   * @param openedIn - Parent item and version the selector was opened in (see captureScope)
+   * @param openedIn - Scope the selector was opened in: parent item, version, load (see captureScope)
    */
   async function addAsNewItems(collection: string, selectedItems: ItemRecord[], openedIn?: ActionScope): Promise<void> {
-    if (isLocked() || !stillSameParent(openedIn, 'add the copies') || !allowsBlocksOf(collection)) return;
+    if (refusedWhileLocked('add the copies') || !stillSameScope(openedIn, 'add the copies') || !allowsBlocksOf(collection)) return;
     // A copy is a new item: it needs the create permission (the drawer hides the button without it)
     if (!(ctx.permissions?.canCreateCollection?.(collection) ?? true)) {
       logWarn('No create permission for the collection - no copies added', { collection });
@@ -747,8 +775,11 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         return createUncheckedUsageInfo('missing-reference');
       }
       
-      const relationChecker = new RelationChecker(api, props.primaryKey, props.collection, getItemPrimaryKeyField);
-      return await relationChecker.checkItemUsage(collection, itemId);
+      // The field identifies the block's own usage (R46); items whose primary key is not `id` cannot be checked (G4 #8)
+      const relationChecker = new RelationChecker(api, props.primaryKey, props.collection, props.field, getItemPrimaryKeyField);
+      // The junction row of a saved block: every other usage needs an acknowledgement (R46)
+      const junctionKey = ctx.stateFns.getBaselineRow(getItemId(item)) ? item.id : null;
+      return await relationChecker.checkItemUsage(collection, itemId, junctionKey);
       
     } catch (error) {
       logError('Failed to check item usage', error);
@@ -818,20 +849,21 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * @param _index - Position when the dialog opened; the block is matched by id because the list
    *   may have changed since
    * @param options.otherUsages - Places other than this item that still use the block's item
-   * @param options.scope - Parent item and version the dialog was opened in (see captureScope)
+   * @param options.scope - Scope the dialog was opened in: parent item, version, load (see captureScope)
    */
   async function deleteItemWithConfirmation(
     item: JunctionRecord,
     _index: number,
     options: { deleteContent: boolean; otherUsages?: number; scope?: ActionScope }
   ): Promise<void> {
-    if (isLocked() || !stillSameParent(options.scope, options.deleteContent ? 'delete the item' : 'unassign the block')) return;
+    const action = options.deleteContent ? 'delete the item' : 'unassign the block';
+    if (refusedWhileLocked(action) || !stillSameScope(options.scope, action)) return;
 
     const rowId = getItemId(item);
     const scope = captureScope();
     // Both ways act on the block the dialog was opened for (R16), pointing to the item it pointed to then
     // (R27): unassigning it after an external value pointed it to another item would remove that assignment
-    const current = stillPreparedFor(item, options.deleteContent ? 'delete the item' : 'unassign the block', {
+    const current = stillPreparedFor(item, action, {
       needsClearTarget: options.deleteContent,
       target: options.scope?.target
     });
@@ -847,7 +879,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       // the load of the list and the field value - is the field still clean and its block's removal the
       // only change; otherwise nothing is emitted or marked in a state that may belong to another item or
       // value (Codex-7 #3), and the blocks are loaded again to show what is left
-      const unchanged = !isLocked() && scopeUnchanged(scope, { includeLoad: true }) &&
+      const unchanged = !isLocked() && scopeUnchanged(scope) &&
         deepEqual(props.value, confirmedValue) &&
         preparedRow(item, { needsClearTarget: true, target: confirmedTarget }) !== null;
       if (!unchanged) {

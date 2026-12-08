@@ -145,6 +145,11 @@ export function isEmptyChanges(changes: M2AChanges): boolean {
   return changes.create.length === 0 && changes.update.length === 0 && changes.delete.length === 0;
 }
 
+/** A plain list of junction keys, as Directus loads an o2m field and older releases stored it */
+export function isKeyList(value: unknown): value is PrimaryKey[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string' || typeof entry === 'number');
+}
+
 export function isChangesObject(value: unknown): value is M2AChanges {
   return isItemObject(value) && !Array.isArray(value) && ['create', 'update', 'delete'].some((key) => key in value);
 }
@@ -743,6 +748,54 @@ export function stageUnloadedLinksAsCreates(
     ...(applied.unloadedTargets ?? []),
     ...unloaded.map((link) => renamed.get(String(link.rowId)) ?? String(link.rowId)),
   ]);
+}
+
+/**
+ * A load that applies the value the list already shows keeps the ids of its unchanged new rows (G3 fix 2 #9):
+ * the expanded editor of a new block stays open, e.g. when Directus saves a draft and hands the same value
+ * over again. A row the value creates takes the id of a shown new row of the same kind (new item or link),
+ * collection and item data - each shown id once, in order, never one another row of the result uses.
+ * @param shownRows - The rows shown before the load
+ */
+export function keepNewRowIds(applied: AppliedValue, shownRows: readonly JunctionRecord[], baseline: ReadonlyMap<string, BaselineRow>): void {
+  const candidates = shownRows.filter((row) => isNewRow(row, baseline));
+  if (candidates.length === 0) return;
+  const sameNewRow = (shown: JunctionRecord, row: JunctionRecord): boolean =>
+    shown.collection === row.collection &&
+    isExistingLink(shown.id) === isExistingLink(row.id) &&
+    deepEqual(stripForCreate((shown.item ?? {}) as ItemRecord), stripForCreate((row.item ?? {}) as ItemRecord));
+
+  const takenIds = rowIdsInUse(baseline, applied.rows);
+  const kept = new Set<string>();
+  const renamed = new Map<string, string>();
+  applied.rows = applied.rows.map((row) => {
+    if (!isNewRow(row, baseline)) return row;
+    const rowId = String(row.id);
+    const match = candidates.find((shown) => {
+      const shownId = String(shown.id);
+      return !kept.has(shownId) && (shownId === rowId || !takenIds.has(shownId)) && sameNewRow(shown, row);
+    });
+    if (!match) return row;
+    const id = String(match.id);
+    kept.add(id);
+    if (id === rowId) return row;
+    takenIds.add(id);
+    renamed.set(rowId, id);
+    return { ...row, id: match.id };
+  });
+  if (renamed.size === 0) return;
+
+  const rekey = <T>(map: Map<string, T>): Map<string, T> =>
+    new Map([...map].map(([rowId, entry]) => [renamed.get(rowId) ?? rowId, entry]));
+  applied.origins = rekey(applied.origins);
+  applied.linkBaselines = rekey(applied.linkBaselines);
+  applied.pendingLinks = applied.pendingLinks.map((link) => {
+    const id = renamed.get(String(link.rowId));
+    return id === undefined ? link : { ...link, rowId: id };
+  });
+  if (applied.unloadedTargets) {
+    applied.unloadedTargets = new Set([...applied.unloadedTargets].map((rowId) => renamed.get(rowId) ?? rowId));
+  }
 }
 
 function rowFromBaseline(base: BaselineRow): JunctionRecord {

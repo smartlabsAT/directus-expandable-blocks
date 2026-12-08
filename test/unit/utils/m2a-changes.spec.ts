@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   buildM2AChanges, SORT_OFFSET, applyM2AValue, legacyArrayToChanges, diffItemFields,
   isEmptyChanges, isPersistedRow, createEmptyChanges, collectAutoFields, withoutEntryAutoFields, withoutVersionStamps,
-  uniqueRowId, rowIdsInUse, stageUnloadedLinksAsCreates,
+  uniqueRowId, rowIdsInUse, stageUnloadedLinksAsCreates, keepNewRowIds,
   type AppliedValue, type BaselineRow, type ChangesContext,
 } from '@/utils/m2a-changes';
 import { createStagedPatch, emitM2AChanges, withoutStagedEntries } from '@/utils/m2a-patch';
@@ -1701,5 +1701,42 @@ describe('ordinary blocks with the G1-2 changes (regression)', () => {
         delete: [],
       });
     }
+  });
+});
+
+describe('keepNewRowIds (G3 fix 2 #9)', () => {
+  const base = baselineOf(A, B);
+  const createOf = (title: string) => ({ collection: 'headline', item: { title } });
+  const applyCreates = (...titles: string[]) =>
+    applyM2AValue(base, { create: titles.map(createOf), update: [], delete: [] }, ctx());
+
+  it('gives the rows of an identical value the ids of the new rows shown, and re-keys what belongs to them', () => {
+    const shown = [display(A), display(B), { id: 'new_1', collection: 'headline', item: { title: 'One' } }, { id: 'new_2', collection: 'headline', item: { title: 'Two' } }];
+    const applied = applyCreates('One', 'Two');
+    const originsBefore = [...applied.origins.values()];
+
+    keepNewRowIds(applied, shown, base);
+
+    expect(applied.rows.map((r) => r.id)).toEqual([1, 2, 'new_1', 'new_2']);
+    expect([...applied.origins.keys()]).toEqual(['new_1', 'new_2']);
+    expect([...applied.origins.values()]).toEqual(originsBefore);
+  });
+
+  it('keeps the generated id of a row whose item differs from every new row shown', () => {
+    const shown = [display(A), display(B), { id: 'new_1', collection: 'headline', item: { title: 'One' } }];
+    const applied = applyCreates('Changed');
+
+    keepNewRowIds(applied, shown, base);
+
+    expect(applied.rows.map((r) => r.id)).toEqual([1, 2, 'new_staged_0']);
+  });
+
+  it('never gives a new item the id of a link, nor a shown id to two rows', () => {
+    const shown = [display(A), display(B), { id: 'existing_9', collection: 'headline', item: { title: 'One' } }, { id: 'new_1', collection: 'headline', item: { title: 'Two' } }];
+    const applied = applyCreates('One', 'Two', 'Two');
+
+    keepNewRowIds(applied, shown, base);
+
+    expect(applied.rows.map((r) => r.id)).toEqual([1, 2, 'new_staged_0', 'new_1', 'new_staged_2']);
   });
 });

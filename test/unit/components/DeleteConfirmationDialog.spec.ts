@@ -414,6 +414,26 @@ describe('DeleteConfirmationDialog', () => {
       expect(buttons.length).toBe(1); // Only cancel button
     });
 
+    it('starts over when a new usage check starts while it is open: no choice or acknowledgment carries over (#3)', async () => {
+      const wrapper = createWrapper({ usageInfo: mockUsageInfo, item: mockItem });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      for (const checkbox of wrapper.findAll('input.location-checkbox')) await checkbox.trigger('change');
+      expect(wrapper.findAll('.v-button')[1].text()).toBe('Force Delete');
+
+      // Another block's check starts and answers with locations of the same keys
+      const otherItem: JunctionRecord = { id: 'junction-2', collection: 'content_text', item: { id: 2, title: 'Other' } };
+      await wrapper.setProps({ item: otherItem, usageInfo: null, loading: true });
+      expect(wrapper.findAll('.v-button').map((button) => button.text())).toEqual(['Cancel']);
+      await wrapper.setProps({ usageInfo: { ...mockUsageInfo }, loading: false });
+
+      expect((wrapper.findAll('input[type="radio"]')[0].element as HTMLInputElement).checked).toBe(true);
+      expect(wrapper.findAll('.v-button')[1].text()).toBe('Unassign');
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      expect(wrapper.findAll('.v-button').map((button) => button.text())).toEqual(['Cancel']);
+      expect(wrapper.findAll('input.location-checkbox').map((box) => (box.element as HTMLInputElement).checked))
+        .toEqual([false, false]);
+    });
+
     it.skip('should not show confirm button when canProceed is false', () => {
       const wrapper = createWrapper({ 
         usageInfo: mockUsageInfo, // canDelete is false
@@ -533,6 +553,113 @@ describe('DeleteConfirmationDialog', () => {
       const buttons = wrapper.findAll('.v-button');
       expect(buttons).toHaveLength(2);
       expect(buttons[1].text()).toBe('Force Delete');
+    });
+  });
+
+  describe('the check made when "Delete permanently" was confirmed (R42)', () => {
+    it('says the usage changed and has to be confirmed again', () => {
+      const wrapper = createWrapper({ usageInfo: mockUsageInfo, item: mockItem, recheck: 'changed' });
+
+      expect(wrapper.text()).toContain('The usage of this item changed');
+      expect(wrapper.text()).toContain('Nothing was deleted');
+    });
+
+    it('says the usage could not be checked again - not that it changed (Fix round 1 #3)', () => {
+      const unchecked: ItemUsageInfo = {
+        totalCount: 0,
+        currentPageUsage: false,
+        locations: [],
+        canDelete: true,
+        hasUncheckedUsage: true,
+        uncheckedReason: 'check-failed'
+      };
+      const wrapper = createWrapper({ usageInfo: unchecked, item: mockItem, recheck: 'unverified' });
+
+      expect(wrapper.text()).toContain('could not be checked again');
+      expect(wrapper.text()).toContain('Nothing was deleted');
+      expect(wrapper.text()).not.toContain('The usage of this item changed');
+    });
+
+    it('says nothing about it otherwise', () => {
+      const wrapper = createWrapper({ usageInfo: mockUsageInfo, item: mockItem });
+
+      expect(wrapper.text()).not.toContain('The usage of this item changed');
+      expect(wrapper.text()).not.toContain('could not be checked again');
+    });
+  });
+
+  describe('usages that share a junction key (G3 fix 2 #5)', () => {
+    // Page 60 links the item in two fields; both junction rows have the key 7 (two junction collections)
+    const twoFieldsOnAnotherPage: ItemUsageInfo = {
+      totalCount: 2,
+      currentPageUsage: false,
+      locations: [
+        { collection: 'pages', id: 60, field: 'content', title: 'Page 60', junction_id: 7 },
+        { collection: 'pages', id: 60, field: 'footer', title: 'Page 60', junction_id: 7 }
+      ],
+      canDelete: false,
+      deletedRowIndex: null
+    };
+
+    it('needs each of them acknowledged before "Force Delete"', async () => {
+      const wrapper = createWrapper({ usageInfo: twoFieldsOnAnotherPage, item: mockItem, currentPageId: 5, currentPageCollection: 'pages' });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+      const checkboxes = wrapper.findAll('input.location-checkbox');
+      expect(checkboxes).toHaveLength(2);
+
+      await checkboxes[0].trigger('change');
+      expect(wrapper.findAll('.v-button')).toHaveLength(1); // only Cancel
+
+      await checkboxes[1].trigger('change');
+      expect(wrapper.findAll('.v-button')[1].text()).toBe('Force Delete');
+    });
+  });
+
+  describe('another block of the same item on the page being edited (R46)', () => {
+    // Block junction-1 is deleted; junction-2 on the same page links the same item
+    const twiceOnThisPage: ItemUsageInfo = {
+      totalCount: 2,
+      currentPageUsage: true,
+      locations: [
+        { collection: 'pages', id: 5, field: 'blocks', title: 'Current Page', junction_id: 'junction-1' },
+        { collection: 'pages', id: 5, field: 'blocks', title: 'Current Page', junction_id: 'junction-2' }
+      ],
+      canDelete: false,
+      deletedRowIndex: 0
+    };
+
+    it('asks to acknowledge the other block before "Delete permanently"', async () => {
+      const wrapper = createWrapper({ usageInfo: twiceOnThisPage, item: mockItem, currentPageId: 5, currentPageCollection: 'pages' });
+
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.text()).toContain('This item is used in 1 other location');
+      const rows = wrapper.findAll('.location-item-with-check');
+      expect(rows.map((row) => row.find('input.location-checkbox').exists())).toEqual([false, true]);
+      expect(rows[0].text()).toContain('This Block');
+      expect(wrapper.findAll('.v-button')).toHaveLength(1); // only Cancel
+
+      await wrapper.find('input.location-checkbox').trigger('change');
+      const buttons = wrapper.findAll('.v-button');
+      expect(buttons[1].text()).toBe('Force Delete');
+      await buttons[1].trigger('click');
+      expect(wrapper.emitted('confirm')![0]).toEqual([{ deleteContent: true, otherUsages: 1 }]);
+    });
+
+    it('asks to acknowledge the page itself for a block that is not saved yet', async () => {
+      const usedByAnotherBlock: ItemUsageInfo = {
+        totalCount: 1,
+        currentPageUsage: true,
+        locations: [{ collection: 'pages', id: 5, field: 'blocks', title: 'Current Page', junction_id: 'junction-2' }],
+        canDelete: false,
+        deletedRowIndex: null
+      };
+      const wrapper = createWrapper({ usageInfo: usedByAnotherBlock, item: mockItem, currentPageId: 5, currentPageCollection: 'pages' });
+
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.findAll('input.location-checkbox')).toHaveLength(1);
+      expect(wrapper.findAll('.v-button')).toHaveLength(1);
     });
   });
 

@@ -15,6 +15,12 @@ import type { AppliedValue } from '../utils/m2a-changes';
 import type { ItemTarget } from '../utils/m2a-patch';
 import type { M2AFieldValue } from '../composables/useBlockState';
 
+/** The item a content version context belongs to; primaryKey null for a singleton */
+export interface VersionItemRef {
+  collection: string;
+  primaryKey: string | null;
+}
+
 /**
  * Shared state context for all composables
  */
@@ -28,6 +34,11 @@ export interface BlockStateContext {
   reloadGeneration?: Ref<number>;
   /** The last load failed; editing stays locked until a load succeeds */
   loadFailed: Ref<boolean>;
+  /**
+   * The last load failed because the key list cannot be matched in the content version (R44); optional:
+   * partial test contexts
+   */
+  versionLocked?: Ref<boolean>;
   /** Junction rows as last loaded from the API (never mutated) */
   baseline: Ref<Map<string, BaselineRow>>;
 }
@@ -100,6 +111,16 @@ export interface BlockUIContext {
   isVersion: ComputedRef<boolean>;
   /** Key of the content version or draft being edited, null on main */
   versionKey: ComputedRef<string | null>;
+  /**
+   * Id of the version record Directus hands to the interface (null: none; "+" for a draft not saved yet).
+   * Optional: partial test contexts
+   */
+  versionId?: ComputedRef<string | number | null>;
+  /**
+   * The item the content version context belongs to (R50): the item of the version record handed over,
+   * else the item the route shows; null when unknown. Optional: partial test contexts
+   */
+  versionItem?: ComputedRef<VersionItemRef | null>;
 }
 
 /**

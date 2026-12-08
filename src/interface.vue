@@ -11,7 +11,11 @@
 
     <template v-else>
     <!-- The last load failed: the list may be stale, so editing stays locked -->
-    <v-notice v-if="loadFailed" type="danger" icon="error" class="load-failed-notice">
+    <v-notice v-if="loadFailed && versionLocked" type="warning" icon="lock" class="load-failed-notice">
+      This list cannot be edited in this content version: its stored blocks cannot be matched. Edit it on the
+      main version or ask an administrator.
+    </v-notice>
+    <v-notice v-else-if="loadFailed" type="danger" icon="error" class="load-failed-notice">
       Blocks could not be loaded. Reload the page - nothing was changed.
     </v-notice>
 
@@ -110,7 +114,8 @@
 
     <!-- Enhanced Delete Confirmation Dialog -->
     <DeleteConfirmationDialog
-      v-model="deleteDialog"
+      :model-value="deleteDialog"
+      @update:model-value="handleDeleteDialogToggle"
       :item="itemToDelete?.item || null"
       :item-title="itemToDelete ? getItemTitle(itemToDelete.item) : 'Untitled'"
       :item-icon="itemToDelete ? (getCollectionIcon(itemToDelete.item) || 'box') : 'box'"
@@ -123,6 +128,7 @@
       :allow-force-delete="mergedOptions?.allowForceDelete || false"
       :is-version="isVersion"
       :permanent-delete-blocker="deleteBlocker"
+      :recheck="deleteRecheck"
       @confirm="handleDeleteConfirm"
       @cancel="handleDeleteCancel"
     />
@@ -143,7 +149,8 @@ import ItemSelectorDrawer from './components/ItemSelectorDrawer.vue';
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog.vue';
 import type {UseExpandableBlocksProps} from './composables/useExpandableBlocks';
 import type { ActionScope } from './composables/useBlockActions';
-import type { ItemUsageInfo } from './services/RelationChecker';
+import { isSameUsage, type ItemUsageInfo, type UsageRecheck } from './services/RelationChecker';
+import type { JunctionRecord } from './types';
 import { logDebug } from './utils/logger-wrapper';
 import { notifyItemSaved } from './services/item-saves';
 
@@ -182,6 +189,7 @@ const {
   relationUnavailable,
   isReloading,
   loadFailed,
+  versionLocked,
   isVersion,
 
   // Computed
@@ -261,7 +269,7 @@ const canCreateSelected = computed(() => {
   return !!collection && canCreateCollection(collection);
 });
 
-// Parent item and version the selector drawer was opened in: its result is not applied to another one
+// Scope the selector drawer was opened in (parent item, version, load): its result is not applied to another one
 let selectorScope: ActionScope | undefined;
 
 // Override the open function to include user preferences
@@ -321,70 +329,138 @@ let deleteScope: ActionScope | undefined;
 const deleteUsageInfo = ref<ItemUsageInfo | null>(null);
 const deleteUsageLoading = ref(false);
 const deleteUsageError = ref<string | null>(null);
+/** Why the check made when "Delete permanently" was confirmed stopped the delete (R42); null: it did not */
+const deleteRecheck = ref<UsageRecheck | null>(null);
 
-// Check item usage BEFORE opening delete dialog
-async function handleShowDeleteDialog(item: any, index: number) {
+/** Shown in the delete dialog when its usage check failed */
+const USAGE_CHECK_FAILED_MESSAGE = 'Failed to check item usage. Please try again.';
+
+/**
+ * Token of the latest usage check of the delete dialog (#3): every check takes a new one and closing the
+ * dialog invalidates it. An answer is applied only while its token is the latest and the dialog is open,
+ * so an older answer never changes the block, usage or loading state the dialog shows.
+ */
+let deleteUsageRequest = 0;
+
+/**
+ * "Delete Everywhere": opens the dialog at once while the usage of the block's item is checked. The dialog
+ * is modal, so the list cannot start another check meanwhile; one that still starts replaces this one.
+ */
+async function handleShowDeleteDialog(item: JunctionRecord, index: number) {
   // The item the block shows is not the one it points to once saved (R13): only unassign is possible
   if (!hasClearTarget(item)) {
     logDebug('Delete dialog not opened: the item of the block is unclear', { index });
     return;
   }
-  logDebug('Preparing to show delete dialog', { item, index });
-  
-  // Set the item to delete; the scope keeps the item the block points to now (R27)
+  logDebug('Opening delete dialog', { item, index });
+
+  const request = ++deleteUsageRequest;
+  // The scope keeps the item the block points to now (R27)
   itemToDelete.value = { item, index };
   deleteScope = captureScope(item);
-  
-  // Load usage info first
-  deleteUsageLoading.value = true;
-  deleteUsageError.value = null;
   deleteUsageInfo.value = null;
-  
-  try {
-    const usageInfo = await checkItemUsage(item);
-    deleteUsageInfo.value = usageInfo;
-    logDebug('Item usage check complete', { usageInfo });
-    
-    // Now show the dialog with the usage info already loaded
-    deleteDialog.value = true;
-  } catch (error) {
-    deleteUsageError.value = 'Failed to check item usage. Please try again.';
-    logDebug('Error checking item usage', { error });
-    
-    // Still show dialog even on error
-    deleteDialog.value = true;
-  } finally {
-    deleteUsageLoading.value = false;
+  deleteUsageError.value = null;
+  deleteRecheck.value = null;
+  deleteUsageLoading.value = true;
+  deleteDialog.value = true;
+
+  const answer = await checkUsageOf(item);
+  if (request !== deleteUsageRequest || !deleteDialog.value) {
+    logDebug('Usage answer ignored: the delete dialog was closed or opened for another block', { index });
+    return;
   }
+  showUsageAnswer(answer);
+  logDebug('Item usage check complete', { usageInfo: answer.usageInfo });
+}
+
+/** The answer of a usage check of the delete dialog: the usage, or the message of a failed check */
+interface UsageAnswer {
+  usageInfo: ItemUsageInfo | null;
+  error: string | null;
+}
+
+async function checkUsageOf(item: JunctionRecord): Promise<UsageAnswer> {
+  try {
+    return { usageInfo: await checkItemUsage(item), error: null };
+  } catch (error) {
+    logDebug('Error checking item usage', { error });
+    return { usageInfo: null, error: USAGE_CHECK_FAILED_MESSAGE };
+  }
+}
+
+function showUsageAnswer(answer: UsageAnswer): void {
+  deleteUsageInfo.value = answer.usageInfo;
+  deleteUsageError.value = answer.error;
+  deleteUsageLoading.value = false;
+}
+
+/** Closes the delete dialog: its state is cleared and a usage answer still on its way is ignored (#3) */
+function closeDeleteDialog() {
+  deleteUsageRequest++;
+  deleteScope = undefined;
+  deleteDialog.value = false;
+  itemToDelete.value = null;
+  deleteUsageInfo.value = null;
+  deleteUsageError.value = null;
+  deleteRecheck.value = null;
+  deleteUsageLoading.value = false;
 }
 
 // Handle delete confirmation
 async function handleDeleteConfirm(options: { deleteContent: boolean; otherUsages: number }) {
+  const target = itemToDelete.value;
+  const scope = deleteScope;
   // Fail closed: without the scope of the open dialog (closed or cancelled meanwhile) nothing is done
-  if (!itemToDelete.value || !deleteScope) return;
-  
-  deleteDialog.value = false;
-  
-  await deleteItemWithConfirmation(
-    itemToDelete.value.item,
-    itemToDelete.value.index,
-    { ...options, scope: deleteScope }
-  );
-  
-  // Reset state
-  deleteScope = undefined;
-  itemToDelete.value = null;
-  deleteUsageInfo.value = null;
-  deleteUsageError.value = null;
+  if (!target || !scope) return;
+  // "Delete permanently" needs the usage answer for the block the dialog shows now (#3); unassigning
+  // does not depend on it
+  const shownUsage = deleteUsageInfo.value;
+  if (options.deleteContent && (deleteUsageLoading.value || !shownUsage)) {
+    logDebug('Permanent delete refused: the usage of the item is not checked yet', { index: target.index });
+    return;
+  }
+
+  if (options.deleteContent && shownUsage && !(await usageUnchangedSince(target.item, shownUsage))) return;
+
+  // Closed before the action runs: a dialog opened while it runs keeps its own state
+  closeDeleteDialog();
+  await deleteItemWithConfirmation(target.item, target.index, { ...options, scope });
+}
+
+/**
+ * "Delete permanently" was confirmed for the usage shown: the usage is checked again right before the item
+ * is deleted (R42) - it may have been linked elsewhere since. Only the same answer lets the delete run.
+ * Another one (or a failed check) is shown instead, to be checked and confirmed again; the dialog starts
+ * over (choices and acknowledgements reset). While the check runs the dialog shows it loading, so a second
+ * confirm is refused. Cancelling meanwhile deletes nothing.
+ */
+async function usageUnchangedSince(item: JunctionRecord, shownUsage: ItemUsageInfo): Promise<boolean> {
+  const request = ++deleteUsageRequest;
+  deleteUsageLoading.value = true;
+  const answer = await checkUsageOf(item);
+  if (request !== deleteUsageRequest || !deleteDialog.value) {
+    logDebug('Permanent delete not run: the delete dialog was closed or opened for another block meanwhile');
+    return false;
+  }
+  if (answer.usageInfo && isSameUsage(shownUsage, answer.usageInfo)) return true;
+
+  // A failed check is answered as unverified usage (checkItemUsage does not reject): it is told apart from a
+  // usage that changed, and deleting then needs the own-risk acknowledgement (Fix round 1 #3)
+  const recheck: UsageRecheck = answer.usageInfo && !answer.usageInfo.hasUncheckedUsage ? 'changed' : 'unverified';
+  logDebug('Permanent delete not run: the usage of the item is not the one shown', { recheck, usageInfo: answer.usageInfo });
+  deleteRecheck.value = recheck;
+  showUsageAnswer(answer);
+  return false;
 }
 
 // Handle delete cancel
 function handleDeleteCancel() {
-  deleteScope = undefined;
-  deleteDialog.value = false;
-  itemToDelete.value = null;
-  deleteUsageInfo.value = null;
-  deleteUsageError.value = null;
+  closeDeleteDialog();
+}
+
+/** The dialog closes itself (Cancel, Escape, a click outside it): handled like cancel */
+function handleDeleteDialogToggle(open: boolean) {
+  if (!open) closeDeleteDialog();
 }
 
 /** Coalesces bursts of block changes into one usage reload. */
@@ -425,6 +501,11 @@ onMounted(async () => {
 // Cleanup on unmount
 onUnmounted(() => {
   isMounted.value = false;
+
+  // Every pending dialog answer is void: no usage check of a dialog that is gone - in particular the check
+  // made when "Delete permanently" was confirmed - may still lead to a DELETE (G3 fix 2 #8)
+  closeDeleteDialog();
+  closeSelector();
   
   // Cancel any pending debounced calls
   debouncedLoadUsageData.cancel?.();

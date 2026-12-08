@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   RelationChecker,
   createUncheckedUsageInfo,
+  isSameUsage,
   isSameUsageLocation,
   partitionUsageLocations,
   toBlockUsageInfo
@@ -30,10 +31,11 @@ const inExpandableWithSameId: UsageLocationFixture = { id: PAGE_ID, collection: 
 function checkerFor(
   options: FakeUsageApiOptions = {},
   pageId: string | number = PAGE_ID,
-  pageCollection: string | null = PAGE_COLLECTION
+  pageCollection: string | null = PAGE_COLLECTION,
+  pageField: string | null = 'content'
 ) {
   const fake = createFakeUsageApi(options);
-  return { fake, checker: new RelationChecker(fake.api, pageId, pageCollection) };
+  return { fake, checker: new RelationChecker(fake.api, pageId, pageCollection, pageField) };
 }
 
 describe('RelationChecker', () => {
@@ -96,6 +98,77 @@ describe('RelationChecker', () => {
       const result = await checker.checkItemUsage('content_text', 1);
 
       expect(result).toMatchObject({ currentPageUsage: true, canDelete: true });
+    });
+
+    describe('the junction row being deleted (R46)', () => {
+      const onPageRow = (junctionId: number): UsageLocationFixture => ({ ...onPage, junction_id: junctionId });
+
+      it('requires acknowledging another block of the same item on the page being edited', async () => {
+        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onPageRow(10), onPageRow(11)] } });
+
+        const result = await checker.checkItemUsage('content_text', 1, 10);
+
+        expect(result).toMatchObject({ totalCount: 2, currentPageUsage: true, canDelete: false, deletedRowIndex: 0 });
+      });
+
+      it('finds the row being deleted by its junction key, wherever it is listed', async () => {
+        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onPageRow(10), onPageRow(11)] } });
+
+        const result = await checker.checkItemUsage('content_text', 1, '11');
+
+        expect(result).toMatchObject({ canDelete: false, deletedRowIndex: 1 });
+      });
+
+      it('allows deletion when the row being deleted is the only usage', async () => {
+        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onPageRow(10)] } });
+
+        const result = await checker.checkItemUsage('content_text', 1, 10);
+
+        expect(result).toMatchObject({ totalCount: 1, canDelete: true, deletedRowIndex: 0 });
+      });
+
+      it('requires acknowledging every usage for a block that is not saved yet', async () => {
+        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onPageRow(10)] } });
+
+        const result = await checker.checkItemUsage('content_text', 1, null);
+
+        expect(result).toMatchObject({ canDelete: false, deletedRowIndex: null });
+      });
+
+      it('lets the first row on the page stand for the block when the usage API sends no junction keys', async () => {
+        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onOtherPage, onPage, onPage] } });
+
+        const result = await checker.checkItemUsage('content_text', 1, 10);
+
+        expect(result).toMatchObject({ canDelete: false, deletedRowIndex: 1 });
+      });
+
+      it('takes the row of the field being edited for the block - never another field\'s row with the same junction key (G3 fix 2 #5)', async () => {
+        const footer: UsageLocationFixture = { ...onPage, field: 'footer', junction_id: 10 };
+        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [footer, onPageRow(10)] } });
+
+        const result = await checker.checkItemUsage('content_text', 1, 10);
+
+        expect(result).toMatchObject({ canDelete: false, deletedRowIndex: 1 });
+      });
+
+      it('names no row when the usage API does not name the field, or the field being edited is unknown (G3 fix 2 #5)', async () => {
+        const withoutField: UsageLocationFixture = { id: PAGE_ID, collection: PAGE_COLLECTION, junction_id: 10 };
+        const named = checkerFor({ usageByKey: { 'content_text:1': [withoutField] } }).checker;
+        const unnamed = checkerFor({ usageByKey: { 'content_text:1': [onPageRow(10)] } }, PAGE_ID, PAGE_COLLECTION, null).checker;
+
+        expect(await named.checkItemUsage('content_text', 1, 10)).toMatchObject({ canDelete: false, deletedRowIndex: null });
+        expect(await unnamed.checkItemUsage('content_text', 1, 10)).toMatchObject({ canDelete: false, deletedRowIndex: null });
+      });
+
+      it('keeps the previous rule for callers that name no row', async () => {
+        const { checker } = checkerFor({ usageByKey: { 'content_text:1': [onPageRow(10), onPageRow(11)] } });
+
+        const result = await checker.checkItemUsage('content_text', 1);
+
+        expect(result).toMatchObject({ canDelete: true });
+        expect(result.deletedRowIndex).toBeUndefined();
+      });
     });
 
     it('always asks the API: deletion must not rely on cached usage', async () => {
@@ -169,7 +242,9 @@ describe('RelationChecker', () => {
   describe('collections whose primary key is not id (G4 #8)', () => {
     it('says why the usage cannot be checked, without asking the usage API (it finds items by id only)', async () => {
       const fake = createFakeUsageApi({ usageByKey: { 'hero_blocks:hero': [onOtherPage] } });
-      const checker = new RelationChecker(fake.api, PAGE_ID, PAGE_COLLECTION, (collection) => (collection === 'hero_blocks' ? 'slug' : 'id'));
+      const checker = new RelationChecker(
+        fake.api, PAGE_ID, PAGE_COLLECTION, 'content', (collection) => (collection === 'hero_blocks' ? 'slug' : 'id')
+      );
 
       expect(await checker.checkItemUsage('hero_blocks', 'hero')).toEqual(createUncheckedUsageInfo('unsupported-key'));
       expect(fake.detailPosts()).toHaveLength(0);
@@ -196,6 +271,43 @@ describe('RelationChecker', () => {
       expect(result.get('content_text:1')).toMatchObject({ currentPageUsage: false, canDelete: false });
       expect(result.get('content_text:2')).toMatchObject({ currentPageUsage: true, canDelete: true });
       expect(result.get('content_image:3')).toMatchObject({ totalCount: 0, canDelete: true });
+    });
+  });
+
+  describe('isSameUsage (R42)', () => {
+    const here = { collection: 'pages', id: 5, field: 'content', title: 'Home', junction_id: 10 };
+    const there = { collection: 'pages', id: 6, field: 'content', title: 'About', junction_id: 20 };
+    const usage = (locations: Array<typeof here>, extra: Record<string, unknown> = {}) => ({
+      totalCount: locations.length,
+      currentPageUsage: true,
+      locations,
+      canDelete: locations.length === 1,
+      deletedRowIndex: 0,
+      ...extra
+    });
+
+    it('is the same answer for the same usages in another order, with other titles', () => {
+      expect(isSameUsage(usage([here, there]), usage([{ ...here, title: 'Renamed' }, there]))).toBe(true);
+      expect(isSameUsage(
+        usage([here, there]),
+        { ...usage([there, here]), deletedRowIndex: 1 }
+      )).toBe(true);
+    });
+
+    it('is another answer when a usage was added or removed', () => {
+      expect(isSameUsage(usage([here]), usage([here, there]))).toBe(false);
+      expect(isSameUsage(usage([here, there]), usage([here]))).toBe(false);
+    });
+
+    it('is another answer when the same place uses the item through another junction row', () => {
+      expect(isSameUsage(usage([here, there]), usage([here, { ...there, junction_id: 21 }]))).toBe(false);
+    });
+
+    it('is another answer when the row being deleted, the count or the verification differs', () => {
+      expect(isSameUsage(usage([here, there]), { ...usage([here, there]), deletedRowIndex: 1 })).toBe(false);
+      expect(isSameUsage(usage([here]), { ...usage([here]), totalCount: 2 })).toBe(false);
+      expect(isSameUsage(createUncheckedUsageInfo('check-failed'), createUncheckedUsageInfo('no-permission'))).toBe(false);
+      expect(isSameUsage(createUncheckedUsageInfo('check-failed'), createUncheckedUsageInfo('check-failed'))).toBe(true);
     });
   });
 

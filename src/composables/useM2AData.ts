@@ -5,18 +5,64 @@ import { deepClone } from '../utils/helpers';
 import { createApiClient } from '../services/api-client';
 import { createNotificationHelpers } from '../utils/notifications';
 import { resolveM2ARelation, toInternalRow, buildJunctionQueryFields, relatedCollectionResolver, DEFAULT_PRIMARY_KEY_FIELD, type M2ARelationConfig } from '../utils/m2a-relation';
-import { applyM2AValue, collectAutoFields, isAllowedCollection, keyString, legacyArrayToChanges, stageUnloadedLinksAsCreates, type AppliedValue, type ChangesContext, type PendingLink } from '../utils/m2a-changes';
+import { applyM2AValue, collectAutoFields, isAllowedCollection, isKeyList, keepNewRowIds, keyString, legacyArrayToChanges, stageUnloadedLinksAsCreates, type AppliedValue, type ChangesContext, type PendingLink } from '../utils/m2a-changes';
 import { isCollectionActive } from '../utils/collection-access';
+import { UNSAVED_VERSION_ID } from '../utils/content-version';
 import type { IDirectusApiClient } from '../services/api-client.types';
-import type { BaselineRow, CollectionInfo, ItemRecord, PrimaryKey } from '../types';
+import type { BaselineRow, CollectionInfo, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
 /** Directus endpoint of content versions */
 const VERSIONS_PATH = '/versions';
+/** Answer of the API when the role may not read what was requested */
+const HTTP_FORBIDDEN = 403;
 
-/** A plain list of junction keys, as Directus loads an o2m field and older releases stored it */
-function isKeyList(value: unknown): value is PrimaryKey[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === 'string' || typeof entry === 'number');
+/** Shown when the list is locked because its key list cannot be matched in the content version (R44) */
+const VERSION_LOCK_TITLE = 'Blocks cannot be edited in this content version';
+const VERSION_LOCK_TEXT = 'Its stored blocks cannot be matched. Edit them on the main version or ask an administrator.';
+/** Shown when the blocks could not be loaded (a reload may help) */
+const LOAD_FAILED_TITLE = 'Blocks could not be loaded';
+const LOAD_FAILED_TEXT = 'Reload the page. Nothing was changed.';
+
+/**
+ * The key list of the field cannot be matched in the content version edited (R44): no version record of
+ * the item, a delta that cannot be read or stores another value, or no read access to content versions.
+ * Unlike a failed request, loading again gives the same answer.
+ */
+class VersionListLockError extends Error {
+  constructor(reason: string) {
+    super(`The key list cannot be matched in the content version: ${reason}`);
+    this.name = 'VersionListLockError';
+  }
+}
+
+/** What is known about the content version being edited, for the item of this field (R44, R45) */
+type VersionState =
+  /** Not saved yet: Directus shows main's item */
+  | { kind: 'unsaved' }
+  /** A version record of this item; its delta null when it stores no change */
+  | { kind: 'record'; delta: Record<string, unknown> | null }
+  /** No version record of this item and version, or none whose delta can be read */
+  | { kind: 'missing' };
+
+/** A version's delta as Directus stores it: an object of changes by field, or null */
+function readDelta(holder: Record<string, unknown>): { readable: boolean; delta: Record<string, unknown> | null } {
+  if (!('delta' in holder)) return { readable: false, delta: null };
+  const delta = holder.delta;
+  if (delta === null) return { readable: true, delta: null };
+  const readable = typeof delta === 'object' && !Array.isArray(delta);
+  return { readable, delta: readable ? (delta as Record<string, unknown>) : null };
+}
+
+/**
+ * Whether a key list names exactly the loaded junction rows, each once, in any order (G3 #7): the same
+ * multiset of keys. [1, 1] for rows 1 and 2 is not the loaded list - row 2 is missing.
+ */
+function namesLoadedRows(keys: string[], baselineMap: ReadonlyMap<string, BaselineRow>): boolean {
+  if (keys.length !== baselineMap.size) return false;
+  const sortedKeys = [...keys].sort();
+  const loadedKeys = [...baselineMap.keys()].sort();
+  return sortedKeys.every((key, index) => key === loadedKeys[index]);
 }
 
 /**
@@ -29,7 +75,7 @@ function isKeyList(value: unknown): value is PrimaryKey[] {
  */
 export function useM2AData(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
-  const { isReloading, loadFailed } = ctx.state;
+  const { isReloading, loadFailed, versionLocked } = ctx.state;
   const { setBaseline, rememberValue } = ctx.stateFns;
   const { api, props, stores: { relationsStore, fieldsStore, collectionsStore, notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { mergedOptions } = ctx.ui;
@@ -37,7 +83,7 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
 
   // Create API client instance
   const apiClient: IDirectusApiClient = createApiClient(api);
-  const { notifyError } = createNotificationHelpers(notificationsStore);
+  const { notifyError, notifyWarning } = createNotificationHelpers(notificationsStore);
 
   // Computed property for allowed collections map
   const allowedCollectionsMap = computed(() => {
@@ -260,24 +306,32 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     return loaded;
   }
 
+  /** Whether the content version context belongs to this field's item (R50); unknown: no (fail closed) */
+  function ownsVersionContext(): boolean {
+    const owner = ctx.ui.versionItem?.value;
+    if (!owner || owner.collection !== props.collection) return false;
+    return owner.primaryKey === null || owner.primaryKey === String(props.primaryKey);
+  }
+
   /**
-   * A bare list of junction keys is ambiguous inside a version: Directus hands the interface main's
-   * keys - possibly cut at the query limit - when the version does not touch this field, while
-   * expandable-blocks before 1.4.0 stored the remaining keys in the version when blocks were removed
-   * from the end of the list. Only the version's own delta tells them apart: when it stores exactly
-   * this list for the field, the list is complete and means "these blocks and no others".
+   * The version being edited as Directus already hands it to the interface (R45): Directus 11.15+ passes the
+   * version record it loaded - delta included - to the interfaces of the item form, Directus 12 also one not
+   * saved yet. Null when that is not the version of this field's item (a nested form, Directus 11.11 - 11.14)
+   * or carries no readable delta: then the API is asked.
    */
-  async function versionKeyList(
-    value: unknown,
-    baselineMap: ReadonlyMap<string, BaselineRow>,
-    currentRelation: M2ARelationConfig,
-  ): Promise<unknown> {
-    const versionKey = ctx.ui.versionKey?.value;
-    if (!versionKey || !isKeyList(value)) return value;
+  function versionFromProps(versionKey: string): VersionState | null {
+    const version = props.version;
+    if (!version || version.key !== versionKey) return null;
+    if (version.id === UNSAVED_VERSION_ID) return { kind: 'unsaved' };
+    const ofThisItem = version.collection === props.collection &&
+      version.item !== null && version.item !== undefined && String(version.item) === String(props.primaryKey);
+    if (!ofThisItem) return null;
+    const { readable, delta } = readDelta(version as Record<string, unknown>);
+    return readable ? { kind: 'record', delta } : null;
+  }
 
-    const keys = value.map(String);
-    if (keys.length === baselineMap.size && keys.every((key) => baselineMap.has(key))) return value;
-
+  /** The version record of this item, read from the API. Throws when it cannot be read. */
+  async function versionFromApi(versionKey: string): Promise<VersionState> {
     try {
       const response = await api.get(VERSIONS_PATH, {
         params: {
@@ -292,14 +346,63 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
           limit: 1,
         },
       });
-      const stored = response?.data?.data?.[0]?.delta?.[props.field];
-      if (isKeyList(stored) && stored.length === keys.length && stored.every((key, index) => String(key) === keys[index])) {
-        return legacyArrayToChanges(value, baselineMap, changesContext(currentRelation));
-      }
+      const record: unknown = response?.data?.data?.[0];
+      if (!record || typeof record !== 'object') return { kind: 'missing' };
+      const { readable, delta } = readDelta(record as Record<string, unknown>);
+      return readable ? { kind: 'record', delta } : { kind: 'missing' };
     } catch (error) {
-      logger.warn('Could not read the content version - showing the blocks as loaded', error);
+      // Without the delta the list cannot be told apart from main's: showing main's blocks would let
+      // the next edit overwrite a removal stored in the version. reload locks the list instead.
+      logger.warn('Could not read the content version - locking the blocks', error);
+      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      // A role that may not read content versions gets the same answer on every load
+      if (status === HTTP_FORBIDDEN) throw ambiguousKeyList('no read access to content versions');
+      throw error;
     }
-    return value;
+  }
+
+  /** A key list whose meaning in the version is unknown: reload locks the list (fail closed) */
+  function ambiguousKeyList(reason: string): VersionListLockError {
+    logger.warn('The key list of the content version is ambiguous - locking the blocks', { field: props.field, reason });
+    return new VersionListLockError(reason);
+  }
+
+  /**
+   * A bare list of junction keys is ambiguous inside a version: Directus hands the interface main's
+   * keys - possibly cut at the query limit - when the version does not touch this field, while
+   * expandable-blocks before 1.4.0 stored the remaining keys in the version when blocks were removed
+   * from the end of the list. Only the version's own delta tells them apart (R44, R45):
+   * - a version not saved yet, or a version record whose delta does not store this field: main's list
+   *   (the blocks as loaded);
+   * - a delta storing exactly this list: the complete list, "these blocks and no others";
+   * - a nested field (the version belongs to another item, R50), no version record of this item, a delta
+   *   that cannot be read or one storing another value: unknown - throws, the list is locked.
+   * The delta comes from the version Directus hands to the interface, else from the API.
+   */
+  async function versionKeyList(
+    value: unknown,
+    baselineMap: ReadonlyMap<string, BaselineRow>,
+    currentRelation: M2ARelationConfig,
+  ): Promise<unknown> {
+    const versionKey = ctx.ui.versionKey?.value;
+    if (!versionKey || !isKeyList(value)) return value;
+
+    const keys = value.map(String);
+    if (namesLoadedRows(keys, baselineMap)) return value;
+    // A nested field: its changes sit in the version of the item it is shown in - a version record of its
+    // own item with the same key says nothing about them (R50)
+    if (!ownsVersionContext()) throw ambiguousKeyList('a nested field: the version belongs to another item');
+
+    const version = versionFromProps(versionKey) ?? (await versionFromApi(versionKey));
+    if (version.kind === 'unsaved') return value;
+    if (version.kind === 'missing') throw ambiguousKeyList('no readable version record of this item');
+    if (!version.delta || !(props.field in version.delta)) return value;
+
+    const stored = version.delta[props.field];
+    if (isKeyList(stored) && stored.length === keys.length && stored.every((key, index) => String(key) === keys[index])) {
+      return legacyArrayToChanges(value, baselineMap, changesContext(currentRelation));
+    }
+    throw ambiguousKeyList('the version stores another value for this field');
   }
 
   let loadToken = 0;
@@ -333,14 +436,26 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       // Links whose item could not be loaded: staged objects are kept as they are, and what each of
       // these links points to stays unclear
       stageUnloadedLinksAsCreates(applied, loadedLinks, baselineMap);
+      // The same new blocks as shown keep their ids, so an expanded editor stays open (G3 fix 2 #9)
+      keepNewRowIds(applied, ctx.state.items.value, baselineMap);
 
       setBaseline(rows, applied, value);
       loadFailed.value = false;
+      if (versionLocked) versionLocked.value = false;
     } catch (error) {
+      // A superseded load reports nothing: a newer one decides what is shown and whether it failed (G3 #8)
+      if (token !== loadToken) {
+        logger.debug('A superseded load of the blocks failed - ignored', { error });
+        return;
+      }
       logger.error('Failed to load blocks', error);
       // The list would show a stale state: lock editing instead of emitting it over the field value
-      if (token === loadToken) loadFailed.value = true;
-      notifyError('Blocks could not be loaded', 'Reload the page. Nothing was changed.');
+      loadFailed.value = true;
+      // A key list the version cannot explain stays so on every load: no reload advice (Fix round 1 #2)
+      const lockedByVersion = error instanceof VersionListLockError;
+      if (versionLocked) versionLocked.value = lockedByVersion;
+      if (lockedByVersion) notifyWarning(VERSION_LOCK_TITLE, VERSION_LOCK_TEXT);
+      else notifyError(LOAD_FAILED_TITLE, LOAD_FAILED_TEXT);
     } finally {
       if (token === loadToken) isReloading.value = false;
     }

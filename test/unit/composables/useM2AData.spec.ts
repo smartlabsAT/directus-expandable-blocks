@@ -40,10 +40,21 @@ interface FixtureOptions {
   versionKey?: string | null;
   /** Delta stored in that version, as GET /versions returns it */
   versionDelta?: Record<string, unknown>;
+  /** GET /versions rejects (network error) */
+  versionFails?: boolean;
+  /** GET /versions answers 403: the role may not read content versions */
+  versionForbidden?: boolean;
+  /** Records GET /versions answers with, instead of one built from versionDelta */
+  versionRecords?: Record<string, unknown>[];
+  /** The version Directus 11.15+ / 12 hands to the interface (props.version) */
+  version?: Record<string, unknown> | null;
+  /** The item the version context belongs to (R50); default: the item of this field */
+  versionItem?: { collection: string; primaryKey: string | null } | null;
 }
 
 function createM2AFixture(fixture: FixtureOptions = {}) {
   let resolveFirst: (rows: Record<string, unknown>[]) => void = () => {};
+  let rejectFirst: (error: unknown) => void = () => {};
   let firstJunctionRequest = true;
 
   const api = {
@@ -51,14 +62,17 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
       if (url === JUNCTION_PATH) {
         if (fixture.deferFirstRequest && firstJunctionRequest) {
           firstJunctionRequest = false;
-          return new Promise((resolve) => {
+          return new Promise((resolve, reject) => {
             resolveFirst = (rows) => resolve({ data: { data: rows } });
+            rejectFirst = reject;
           });
         }
         return { data: { data: fixture.baselineRows ?? [] } };
       }
       if (url === '/versions') {
-        return { data: { data: fixture.versionDelta ? [{ delta: fixture.versionDelta }] : [] } };
+        if (fixture.versionFails) throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+        if (fixture.versionForbidden) throw Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+        return { data: { data: fixture.versionRecords ?? (fixture.versionDelta ? [{ delta: fixture.versionDelta }] : []) } };
       }
       const collection = decodeURIComponent(url.replace(/^\/items\//, ''));
       return { data: { data: fixture.linkedItems?.[collection] ?? [] } };
@@ -87,6 +101,7 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
       loading: state.loading,
       isReloading: state.isReloading,
       loadFailed: state.loadFailed,
+      versionLocked: state.versionLocked,
       baseline: state.baseline
     },
     stateFns: {
@@ -104,7 +119,7 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
     deps: {
       api,
       emit,
-      props: { collection: 'pages', field: 'content_blocks', primaryKey: fixture.primaryKey ?? 123, value: undefined },
+      props: { collection: 'pages', field: 'content_blocks', primaryKey: fixture.primaryKey ?? 123, value: undefined, version: fixture.version ?? null },
       stores: {
         relationsStore: { getRelationsForField: vi.fn(() => [O2M, A2O]) },
         fieldsStore: {
@@ -134,7 +149,9 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
       canAddMoreBlocks: computed(() => true),
       availableStatuses: [],
       isVersion,
-      versionKey: computed(() => fixture.versionKey ?? null)
+      versionKey: computed(() => fixture.versionKey ?? null),
+      versionItem: computed(() =>
+        fixture.versionItem !== undefined ? fixture.versionItem : { collection: 'pages', primaryKey: String(fixture.primaryKey ?? 123) })
     },
     data: {
       relationInfo: ref(null),
@@ -156,7 +173,16 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
   const m2aData = useM2AData(ctx);
   m2aData.loadRelationInfo();
 
-  return { m2aData, api, state, ctx, options, emit, resolveFirst: (rows: Record<string, unknown>[]) => resolveFirst(rows) };
+  return {
+    m2aData,
+    api,
+    state,
+    ctx,
+    options,
+    emit,
+    resolveFirst: (rows: Record<string, unknown>[]) => resolveFirst(rows),
+    rejectFirst: (error: unknown) => rejectFirst(error)
+  };
 }
 
 const ROW_A = { id: 1, collection: 'content_text', item: { id: 11, title: 'A' }, sort: 1 };
@@ -287,6 +313,73 @@ describe('useM2AData', () => {
       });
     });
 
+    it('locks the list when the version cannot be read for a legacy key list (#12)', async () => {
+      const { m2aData, state, emit } = createM2AFixture({
+        baselineRows: [ROW_A, ROW_B],
+        versionKey: 'v1',
+        versionFails: true
+      });
+
+      // [1] may hide a removal of block 2 stored in the version: showing main's blocks would overwrite it
+      await m2aData.reload([1]);
+      state.emitCurrentState('test');
+
+      expect(state.loadFailed.value).toBe(true);
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('does not read the version for a key list equal to the baseline, even if reading would fail (#12)', async () => {
+      const { m2aData, api, state } = createM2AFixture({
+        baselineRows: [ROW_A, ROW_B],
+        versionKey: 'v1',
+        versionFails: true
+      });
+
+      await m2aData.reload([1, 2]);
+
+      expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+      expect(state.loadFailed.value).toBe(false);
+    });
+
+    it('reads the version for a key list naming one block twice and none the other (G3 #7)', async () => {
+      const { m2aData, api, state, emit } = createM2AFixture({
+        baselineRows: [ROW_A, ROW_B],
+        versionKey: 'v1',
+        versionDelta: { content_blocks: [1, 1] }
+      });
+
+      // Same length, every key loaded - but block 2 is missing: not the loaded list
+      await m2aData.reload([1, 1]);
+      state.emitCurrentState('test');
+
+      expect(api.get).toHaveBeenCalledWith('/versions', expect.anything());
+      expect(state.items.value.map((row) => row.id)).toEqual([1]);
+      expect(emit).toHaveBeenLastCalledWith('input', { create: [], update: [], delete: [2] });
+    });
+
+    it('does not read the version for the loaded keys in another order (G3 #7)', async () => {
+      const { m2aData, api, state } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], versionKey: 'v1', versionFails: true });
+
+      await m2aData.reload([2, 1]);
+
+      expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+      expect(state.loadFailed.value).toBe(false);
+    });
+
+    it('keeps the stored removal when the version answers for a legacy key list (#12 control)', async () => {
+      const { m2aData, state, emit } = createM2AFixture({
+        baselineRows: [ROW_A, ROW_B],
+        versionKey: 'v1',
+        versionDelta: { content_blocks: [1] }
+      });
+
+      await m2aData.reload([1]);
+      state.emitCurrentState('test');
+
+      expect(state.loadFailed.value).toBe(false);
+      expect(emit).toHaveBeenLastCalledWith('input', { create: [], update: [], delete: [2] });
+    });
+
     it("keeps main's key list when the version does not store this field", async () => {
       const ROW_C = { id: 3, collection: 'content_text', item: { id: 13, title: 'C' }, sort: 3 };
       const { m2aData, state } = createM2AFixture({
@@ -299,6 +392,222 @@ describe('useM2AData', () => {
       await m2aData.reload([1, 2]);
 
       expect(state.items.value.map((row) => row.id)).toEqual([1, 2, 3]);
+    });
+
+    describe('a key list that differs from the loaded rows in a version (R44)', () => {
+      it('locks the list when no version record of this item exists - a nested field: the removal sits in the page\'s version', async () => {
+        const { m2aData, api, state, emit, ctx } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'v1',
+          versionRecords: []
+        });
+
+        await m2aData.reload([1]);
+        state.emitCurrentState('test');
+
+        expect(api.get).toHaveBeenCalledWith('/versions', expect.anything());
+        expect(state.loadFailed.value).toBe(true);
+        expect(emit).not.toHaveBeenCalled();
+        expect(ctx.deps.stores.notificationsStore.add).toHaveBeenCalledTimes(1);
+      });
+
+      it('locks the list when the delta of the version record cannot be read', async () => {
+        const { m2aData, state } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], versionKey: 'v1', versionRecords: [{ id: 'v-1' }] });
+
+        await m2aData.reload([1]);
+
+        expect(state.loadFailed.value).toBe(true);
+      });
+
+      it('locks the list when the version stores another value for this field', async () => {
+        const { m2aData, state } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'v1',
+          versionDelta: { content_blocks: { create: [], update: [], delete: [1] } }
+        });
+
+        await m2aData.reload([1]);
+
+        expect(state.loadFailed.value).toBe(true);
+      });
+
+      it("shows main's blocks when the version record changes nothing", async () => {
+        const { m2aData, state } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], versionKey: 'v1', versionRecords: [{ delta: null }] });
+
+        await m2aData.reload([1]);
+
+        expect(state.loadFailed.value).toBe(false);
+        expect(state.items.value.map((row) => row.id)).toEqual([1, 2]);
+      });
+    });
+
+    describe('a nested field in a content version of another item (R50)', () => {
+      // The version belongs to landing page 1; this field belongs to item pages/123 shown inside it
+      const PAGE = { collection: 'landing_pages', primaryKey: '1' };
+
+      it.each([
+        ['its item has a version record of the same key storing that list', { versionDelta: { content_blocks: [1] } }],
+        ['its item has no version record', { versionRecords: [] }]
+      ])('locks a key list that differs from its rows without reading a version - %s', async (_case, versionFixture) => {
+        const { m2aData, api, state, emit } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'draft',
+          versionItem: PAGE,
+          ...versionFixture
+        });
+
+        await m2aData.reload([1]);
+        state.emitCurrentState('test');
+
+        expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+        expect(state.loadFailed.value).toBe(true);
+        expect(state.versionLocked.value).toBe(true);
+        expect(emit).not.toHaveBeenCalled();
+      });
+
+      it('shows a key list equal to its rows', async () => {
+        const { m2aData, state } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], versionKey: 'draft', versionItem: PAGE });
+
+        await m2aData.reload([1, 2]);
+
+        expect(state.loadFailed.value).toBe(false);
+        expect(state.items.value.map((row) => row.id)).toEqual([1, 2]);
+      });
+
+      it('locks when the item the version belongs to is unknown (fail closed)', async () => {
+        const { m2aData, api, state } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'draft',
+          versionItem: null,
+          versionDelta: { content_blocks: [1] }
+        });
+
+        await m2aData.reload([1]);
+
+        expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+        expect(state.loadFailed.value).toBe(true);
+      });
+    });
+
+    describe('the notice of a list locked in a content version (Fix round 1 #2)', () => {
+      const VERSION_LOCK_TITLE = 'Blocks cannot be edited in this content version';
+      const notices = (ctx: ExpandableBlocksContext) =>
+        (ctx.deps.stores.notificationsStore.add as ReturnType<typeof vi.fn>).mock.calls.map(([notice]) => notice);
+
+      it.each([
+        ['no version record explains the key list', { versionRecords: [] }],
+        ['the version stores another value for the field', { versionDelta: { content_blocks: [2] } }],
+        ['the role may not read content versions', { versionForbidden: true }]
+      ])('names the version, not a reload, when %s', async (_case, versionFixture) => {
+        const { m2aData, state, ctx } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], versionKey: 'v1', ...versionFixture });
+
+        await m2aData.reload([1]);
+
+        expect(state.loadFailed.value).toBe(true);
+        expect(state.versionLocked.value).toBe(true);
+        expect(notices(ctx)).toEqual([expect.objectContaining({ title: VERSION_LOCK_TITLE, type: 'warning' })]);
+        expect(JSON.stringify(notices(ctx))).not.toContain('Reload the page');
+      });
+
+      it('keeps the reload advice for a request that failed', async () => {
+        const { m2aData, state, ctx } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], versionKey: 'v1', versionFails: true });
+
+        await m2aData.reload([1]);
+
+        expect(state.loadFailed.value).toBe(true);
+        expect(state.versionLocked.value).toBe(false);
+        expect(notices(ctx)).toEqual([expect.objectContaining({ title: 'Blocks could not be loaded', text: 'Reload the page. Nothing was changed.' })]);
+      });
+
+      it('is gone once a load succeeds', async () => {
+        const { m2aData, state } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], versionKey: 'v1', versionRecords: [] });
+        await m2aData.reload([1]);
+
+        await m2aData.reload([1, 2]);
+
+        expect(state.loadFailed.value).toBe(false);
+        expect(state.versionLocked.value).toBe(false);
+      });
+    });
+
+    describe('the version Directus hands to the interface (R45)', () => {
+      const VERSION = { id: 'v-1', key: 'v1', collection: 'pages', item: '123' };
+
+      it('reads the stored delta from it - a failing request for the version changes nothing', async () => {
+        const { m2aData, api, state, emit } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'v1',
+          version: { ...VERSION, delta: { content_blocks: [1] } },
+          versionFails: true
+        });
+
+        await m2aData.reload([1]);
+        state.emitCurrentState('test');
+
+        expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+        expect(state.loadFailed.value).toBe(false);
+        expect(emit).toHaveBeenLastCalledWith('input', { create: [], update: [], delete: [2] });
+      });
+
+      it("shows main's blocks when its delta does not store this field", async () => {
+        const { m2aData, api, state } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'v1',
+          version: { ...VERSION, delta: { title: 'Edited in the version' } },
+          versionFails: true
+        });
+
+        await m2aData.reload([1]);
+
+        expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+        expect(state.loadFailed.value).toBe(false);
+        expect(state.items.value.map((row) => row.id)).toEqual([1, 2]);
+      });
+
+      it("shows main's blocks for a version not saved yet: Directus shows main's item", async () => {
+        const { m2aData, api, state } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'draft',
+          version: { id: '+', key: 'draft', name: null, type: 'global' },
+          versionFails: true
+        });
+
+        await m2aData.reload([1]);
+
+        expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
+        expect(state.loadFailed.value).toBe(false);
+        expect(state.items.value.map((row) => row.id)).toEqual([1, 2]);
+      });
+
+      it('asks the API when the version handed over belongs to another item', async () => {
+        const { m2aData, api, state, emit } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'v1',
+          version: { ...VERSION, collection: 'articles', delta: { title: 'x' } },
+          versionDelta: { content_blocks: [1] }
+        });
+
+        await m2aData.reload([1]);
+        state.emitCurrentState('test');
+
+        expect(api.get).toHaveBeenCalledWith('/versions', expect.anything());
+        expect(emit).toHaveBeenLastCalledWith('input', { create: [], update: [], delete: [2] });
+      });
+
+      it('asks the API when the version handed over carries no delta', async () => {
+        const { m2aData, api, state, emit } = createM2AFixture({
+          baselineRows: [ROW_A, ROW_B],
+          versionKey: 'v1',
+          version: VERSION,
+          versionDelta: { content_blocks: [1] }
+        });
+
+        await m2aData.reload([1]);
+        state.emitCurrentState('test');
+
+        expect(api.get).toHaveBeenCalledWith('/versions', expect.anything());
+        expect(emit).toHaveBeenLastCalledWith('input', { create: [], update: [], delete: [2] });
+      });
     });
 
     it('does not ask for a version delta on main', async () => {
@@ -486,6 +795,20 @@ describe('useM2AData', () => {
       await first;
 
       expect(state.items.value).toEqual([]);
+    });
+
+    it('reports nothing for a superseded load that fails after the newer one succeeded (G3 #8)', async () => {
+      const { m2aData, state, ctx, rejectFirst } = createM2AFixture({ deferFirstRequest: true, baselineRows: [ROW_A] });
+
+      const first = m2aData.reload(undefined);
+      await m2aData.reload(undefined);
+      // Not retried by the API client (a network error would be)
+      rejectFirst(Object.assign(new Error('Forbidden'), { response: { status: 403 } }));
+      await first;
+
+      expect(state.loadFailed.value).toBe(false);
+      expect(state.items.value.map((row) => row.id)).toEqual([1]);
+      expect(ctx.deps.stores.notificationsStore.add).not.toHaveBeenCalled();
     });
 
     it('does not name inactive collections in the query (Directus 12 license)', async () => {

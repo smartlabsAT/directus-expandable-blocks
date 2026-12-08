@@ -39,7 +39,7 @@ import type {
   DirectusNotificationsStore,
   DirectusUserStore
 } from '../types';
-import type { ExpandableBlocksContext, FieldPermissions } from '../types/composable-context';
+import type { ExpandableBlocksContext, FieldPermissions, VersionItemRef } from '../types/composable-context';
 
 // Use the UseExpandableBlocksProps from types/index.ts instead
 import type { UseExpandableBlocksProps as BaseProps } from '../types';
@@ -50,6 +50,8 @@ export interface UseExpandableBlocksProps extends BaseProps {
 
 /** Query parameter Directus uses for the content version being edited */
 const VERSION_QUERY_PARAM = 'version';
+/** Path of an item in the Directus content module: /content/:collection/:primaryKey (singletons: no key) */
+const CONTENT_ITEM_PATH = /^(?:.*\/)?content\/([^/?#]+)(?:\/([^/?#]+))?\/?(?:[?#].*)?$/;
 /** Field the block header shows and changes as the block's status */
 const STATUS_FIELD = 'status';
 /** Warning shown once per load when item permissions could not be checked (R40: the blocks stay read-only) */
@@ -148,6 +150,37 @@ export function useExpandableBlocks(
   /** Editing a content version or draft */
   const isVersion = computed(() => !!props.version || queryVersionKey() !== null);
 
+  /** Id of the version record Directus hands over (null: none) - part of every action scope (G3 fix 2 #6) */
+  const versionId = computed<string | number | null>(() => props.version?.id ?? null);
+
+  /** The item the route shows - the form's top-level item (unit tests without a router: the page URL) */
+  function routeItem(): VersionItemRef | null {
+    const param = (value: unknown): string | null => {
+      const text = Array.isArray(value) ? value[0] : value;
+      return typeof text === 'string' && text !== '' ? text : null;
+    };
+    if (route && param(route.params?.collection)) {
+      return { collection: param(route.params.collection)!, primaryKey: param(route.params.primaryKey) };
+    }
+    const path = route ? route.path : typeof window !== 'undefined' ? window.location.pathname : '';
+    const match = CONTENT_ITEM_PATH.exec(path ?? '');
+    if (!match) return null;
+    return { collection: decodeURIComponent(match[1]), primaryKey: match[2] ? decodeURIComponent(match[2]) : null };
+  }
+
+  /**
+   * The item the content version context belongs to (R50): the item of the version record Directus hands
+   * over, else - a version not saved yet, Directus 11.11 - 11.14, a nested form - the item the route shows.
+   * A field of any other item is a nested field: it never reads a version record of its own item.
+   */
+  const versionItem = computed<VersionItemRef | null>(() => {
+    const version = props.version;
+    if (version?.collection && version.item !== null && version.item !== undefined) {
+      return { collection: version.collection, primaryKey: String(version.item) };
+    }
+    return routeItem();
+  });
+
   /** Primary key field of a block collection */
   function getItemPrimaryKeyField(collection: string): string {
     return fieldsStore.getPrimaryKeyFieldForCollection?.(collection)?.field ?? DEFAULT_PRIMARY_KEY_FIELD;
@@ -196,6 +229,7 @@ export function useExpandableBlocks(
     isReloading,
     reloadGeneration,
     loadFailed,
+    versionLocked,
     baseline,
     linkBaselines,
     isBlockDirty,
@@ -259,6 +293,7 @@ export function useExpandableBlocks(
       isReloading,
       reloadGeneration,
       loadFailed,
+      versionLocked,
       baseline
     },
     stateFns: {
@@ -303,7 +338,9 @@ export function useExpandableBlocks(
       canAddMoreBlocks,
       availableStatuses,
       isVersion,
-      versionKey
+      versionKey,
+      versionId,
+      versionItem
     },
     data: {
       relationInfo,
@@ -343,7 +380,9 @@ export function useExpandableBlocks(
   const watchers = useBlockWatchers({
     props,
     state: { isOwnValue, rememberValue },
-    reload: reloadBlocks
+    reload: reloadBlocks,
+    versionKey: () => versionKey.value,
+    versionId: () => versionId.value
   });
   const uiHelpers = useUIHelpers(ctx);
 
@@ -854,6 +893,7 @@ export function useExpandableBlocks(
       itemToDelete,
       isReloading,
       loadFailed,
+      versionLocked,
       isVersion,
       mergedOptions,
       availableStatuses,

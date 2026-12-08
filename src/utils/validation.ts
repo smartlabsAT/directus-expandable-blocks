@@ -8,7 +8,9 @@
 /**
  * Key Directus 11 and 12 use for an item that does not exist yet: the native item page of a new item
  * passes it to its form, and native list interfaces stage it as the parent of a linked item (select(),
- * use-relation-multiple 393-426); the API replaces it with the new item's key (payload.ts 952-997)
+ * use-relation-multiple 393-426); the API replaces it with the new item's key (payload.ts 952-997).
+ * Not the id of a content version that is not saved yet (UNSAVED_VERSION_ID in content-version.ts), which is
+ * also "+" but names a version record, not an item.
  */
 export const NEW_ITEM_KEY = '+';
 

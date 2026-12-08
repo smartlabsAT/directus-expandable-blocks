@@ -10,7 +10,8 @@ import {
   USAGE_MAX_CONCURRENT_REQUESTS,
   USAGE_RETRY_DEFAULT_DELAY_MS,
   USAGE_RETRY_MAX_DELAY_MS,
-  type ItemRef
+  type ItemRef,
+  type ItemUsageEntry
 } from '@/services/usage-service';
 import { logWarn } from '@/utils/logger-wrapper';
 import type { DirectusApiInstance } from '@/services/api-client.types';
@@ -111,7 +112,7 @@ describe('UsageService', () => {
     expect(fake.detailPosts()).toHaveLength(2 * COLLECTIONS.length);
   });
 
-  it('shares in-flight requests between concurrent callers, even when forced', async () => {
+  it('shares in-flight requests between concurrent callers; a forced lookup sends its own (G3 #1)', async () => {
     const fake = createFakeUsageApi();
     const service = serviceFor(fake);
 
@@ -121,7 +122,81 @@ describe('UsageService', () => {
       service.fetchUsage(refs(BLOCK_COUNT), { force: true })
     ]);
 
-    expect(fake.detailPosts()).toHaveLength(COLLECTIONS.length);
+    expect(fake.detailPosts()).toHaveLength(2 * COLLECTIONS.length);
+  });
+
+  describe('a forced lookup while an older request for the item is in flight (G3 #1)', () => {
+    const item = { collection: 'content_text', id: 7 };
+    const onPage = (id: number) => ({ id, collection: 'pages', field: 'content_blocks' });
+
+    /** Each /detail answer is computed when the request is sent and arrives when the test releases it */
+    function heldApi() {
+      let usage = [onPage(1)];
+      const held: Array<() => void> = [];
+      const api = {
+        get: vi.fn(async () => ({ status: 200, data: {} })),
+        post: vi.fn(async (_url: string, body: { ids: number[] }) => {
+          const answer = {
+            status: 200,
+            data: { data: body.ids.map((id) => ({ id, usage_locations: [...usage], usage_summary: { total_count: usage.length } })) }
+          };
+          await new Promise<void>((resolve) => held.push(resolve));
+          return answer;
+        }),
+        patch: vi.fn(),
+        delete: vi.fn(),
+        request: vi.fn()
+      } as unknown as DirectusApiInstance;
+      return {
+        api,
+        setUsage: (next: ReturnType<typeof onPage>[]) => { usage = next; },
+        release: async (index: number) => {
+          held[index]();
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        sent: () => held.length
+      };
+    }
+
+    const pageIdsOf = (entry: ItemUsageEntry | undefined) =>
+      entry?.status === 'verified' ? entry.locations.map((location) => location.id) : null;
+
+    it('sends its own request and answers with what the server says now', async () => {
+      const held = heldApi();
+      const service = new UsageService(held.api);
+      const older = service.fetchUsage([item]);
+      await vi.advanceTimersByTimeAsync(0);
+      // Meanwhile the item was linked on page 2
+      held.setUsage([onPage(1), onPage(2)]);
+
+      const forced = service.fetchUsage([item], { force: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.sent()).toBe(2);
+      await held.release(0);
+      await held.release(1);
+
+      expect(pageIdsOf((await older).get(usageKey(item)))).toEqual([1]);
+      expect(pageIdsOf((await forced).get(usageKey(item)))).toEqual([1, 2]);
+    });
+
+    it('keeps the newer answer in the cache when the older request answers last', async () => {
+      const held = heldApi();
+      const service = new UsageService(held.api);
+      const older = service.fetchUsage([item]);
+      await vi.advanceTimersByTimeAsync(0);
+      held.setUsage([onPage(1), onPage(2)]);
+      const forced = service.fetchUsage([item], { force: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await held.release(1);
+      await held.release(0);
+      await Promise.all([older, forced]);
+
+      const cached = service.fetchUsage([item]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.sent()).toBe(2);
+      expect(pageIdsOf((await cached).get(usageKey(item)))).toEqual([1, 2]);
+    });
   });
 
   it('bypasses the cache with force', async () => {

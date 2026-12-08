@@ -465,7 +465,8 @@ export class DirectusApiClient implements IDirectusApiClient {
   async createItem<T = any>(collection: string, data: Partial<T>): Promise<T> {
     try {
       const itemsPath = encodedPath`/items/${collection}`;
-      const response = await this.retryRequest(() =>
+      // Sent once (see sendOnce): a create that reached the server and lost its answer would be repeated
+      const response = await this.sendOnce(() =>
         this.api.post(itemsPath, data)
       );
       
@@ -483,7 +484,9 @@ export class DirectusApiClient implements IDirectusApiClient {
   async updateItem<T = any>(collection: string, id: string | number, data: Partial<T>): Promise<T> {
     try {
       const itemPath = encodedPath`/items/${collection}/${id}`;
-      const response = await this.retryRequest(() =>
+      // Sent once (see sendOnce): the payload may hold relational changes ({ create: [...] }) - an update that
+      // reached the server and lost its answer would create the related items again
+      const response = await this.sendOnce(() =>
         this.api.patch(itemPath, data)
       );
       
@@ -501,7 +504,9 @@ export class DirectusApiClient implements IDirectusApiClient {
   async deleteItem(collection: string, id: string | number): Promise<void> {
     try {
       const itemPath = encodedPath`/items/${collection}/${id}`;
-      await this.retryRequest(() =>
+      // Sent once (see sendOnce): the delete was confirmed for the usage checked right before it; a later
+      // attempt would act on usage nobody checked (G3 fix 2 #4)
+      await this.sendOnce(() =>
         this.api.delete(itemPath)
       );
     } catch (error) {
@@ -559,7 +564,7 @@ export class DirectusApiClient implements IDirectusApiClient {
    */
   async createPreset(data: any): Promise<any> {
     try {
-      const response = await this.retryRequest(() =>
+      const response = await this.sendOnce(() =>
         this.api.post('/presets', data)
       );
       
@@ -823,6 +828,16 @@ export class DirectusApiClient implements IDirectusApiClient {
       
       throw error;
     }
+  }
+
+  /**
+   * Sends a write that must not be repeated on its own - a delete, a create or an item update (whose payload
+   * may create related items) - exactly once. Its failure is reported and the user starts over (for a delete:
+   * with a new usage check). Reads and preset updates, which can be sent again without changing their
+   * result, go through retryRequest.
+   */
+  private sendOnce<T>(request: () => Promise<T>): Promise<T> {
+    return request();
   }
 
   private defaultRetryCondition(error: any): boolean {

@@ -82,6 +82,11 @@ export function useBlockState(options: BlockStateOptions) {
   const reloadGeneration = ref(0);
   /** The last load failed: the list may be stale, so nothing is emitted until a load succeeds */
   const loadFailed = ref(false);
+  /**
+   * The last load failed because the key list of the field cannot be matched in the content version
+   * edited (R44) - a reload of the page does not change that (see useM2AData.reload)
+   */
+  const versionLocked = ref(false);
 
   // Baseline and staged values
   const baseline = shallowRef<Map<string, BaselineRow>>(new Map());
@@ -274,13 +279,21 @@ export function useBlockState(options: BlockStateOptions) {
    * created the draft
    */
   function isOwnValue(value: unknown): boolean {
+    return sameFieldValue(value, lastSeenValue.value);
+  }
+
+  /**
+   * Whether two field values are the same change - also when Directus 12 stamped one of them (a saved draft or
+   * version), or added the fields it fills on save after it created the draft
+   */
+  function sameFieldValue(value: unknown, other: unknown): boolean {
     // Inside a version or draft a Directus 12.0 - 12.3 echo carries stamps at every depth, so the
     // comparison strips them everywhere there - and on a host of unknown version (R29); 12.4.0 and later
     // stamp only items along relational paths, like on main (R25, Codex-6 #7)
     const everyDepth = options.isVersion.value && stampsAtEveryDepth(options.hostVersion?.());
     const strip = everyDepth ? withoutStampsAtEveryDepth : withoutStamps;
     const incoming = strip(value) ?? null;
-    const own = strip(lastSeenValue.value) ?? null;
+    const own = strip(other) ?? null;
     if (deepEqual(incoming, own)) return true;
     const getAutoFields = options.getAutoFields;
     const relation = options.relation.value;
@@ -553,6 +566,7 @@ export function useBlockState(options: BlockStateOptions) {
     isReloading,
     reloadGeneration,
     loadFailed,
+    versionLocked,
     baseline,
     linkBaselines,
 
@@ -577,6 +591,7 @@ export function useBlockState(options: BlockStateOptions) {
     emitCurrentState,
     recordRowOrder,
     isOwnValue,
+    sameFieldValue,
     rememberValue,
   };
 }

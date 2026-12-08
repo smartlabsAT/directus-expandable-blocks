@@ -529,6 +529,23 @@ describe('useBlockActions', () => {
       expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
     });
 
+    it('warns instead of closing silently when a dialog or drawer is confirmed while the blocks reload (G3 fix 2 round 1)', async () => {
+      ctx.state.isReloading.value = true;
+      ctx.ui.isVersion = ref(false);
+      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      const actions = useBlockActions(ctx);
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      const { notifyWarning } = createNotificationHelpers.mock.results.at(-1)!.value;
+
+      await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: false });
+      actions.addExistingItems('content_text', [{ id: 9, title: 'Picked' }]);
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect(notifyWarning.mock.calls.filter(([title]: [string]) => title === 'Blocks are locked')).toHaveLength(3);
+    });
+
     it('ignores edits after a failed load, so a stale list is never emitted', () => {
       ctx.state.loadFailed = ref(true);
       const actions = useBlockActions(ctx);
@@ -1102,11 +1119,13 @@ describe('useBlockActions', () => {
       ['the parent item changed', () => { ctx.deps.props.primaryKey = 56; }],
       ['the version changed', () => { ctx.ui.versionKey.value = 'B'; }],
       ['the list was loaded again', () => { ctx.state.reloadGeneration.value += 1; }],
+      ['the version record was replaced under the same key', () => { ctx.ui.versionId.value = 'version-a2'; }],
     ];
 
     beforeEach(() => {
       ctx.deps.props.primaryKey = 55;
       ctx.ui.versionKey = ref('A');
+      ctx.ui.versionId = ref('version-a');
       ctx.ui.isVersion = ref(false); // a version would not delete the item at all
       ctx.state.reloadGeneration = ref(0);
       ctx.permissions = { canDeleteItem: vi.fn(() => true) };
@@ -1141,7 +1160,7 @@ describe('useBlockActions', () => {
       expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
     });
 
-    it.each(scopeChanges.slice(0, 2))('links nothing when %s while the drawer was open (#3)', async (_case, change) => {
+    it.each(scopeChanges)('links nothing when %s while the drawer was open (#3, G3 fix 2 #6)', async (_case, change) => {
       const actions = useBlockActions(ctx);
       const scope = actions.captureScope();
 
@@ -1185,6 +1204,63 @@ describe('useBlockActions', () => {
       await actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: false });
 
       expect(ctx.state.items.value.map((row) => row.id)).toEqual(['2']);
+    });
+
+    it.each(scopeChanges)('does not unassign when %s while the dialog was open (G3 fix 2 #6)', async (_case, change) => {
+      const actions = useBlockActions(ctx);
+      const prepared = ctx.state.items.value[0];
+      const scope = actions.captureScope(prepared);
+      change();
+
+      await actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: false, scope });
+
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect((await notifications()).notifyWarning).toHaveBeenCalledWith('Blocks were reloaded', expect.any(String));
+    });
+
+    describe('across the first save of a draft: "+" becomes the saved record of the same key (G3 simplify B)', () => {
+      beforeEach(() => {
+        ctx.ui.versionKey = ref('draft');
+        ctx.ui.versionId = ref('+');
+      });
+
+      it('still unassigns the block the dialog was opened for', async () => {
+        const actions = useBlockActions(ctx);
+        const prepared = ctx.state.items.value[0];
+        const scope = actions.captureScope(prepared);
+        ctx.ui.versionId.value = 'draft-1';
+
+        await actions.deleteItemWithConfirmation(prepared, 0, { deleteContent: false, scope });
+
+        expect(ctx.state.items.value.map((row) => row.id)).toEqual(['2']);
+        expect(ctx.stateFns.emitCurrentState).toHaveBeenCalled();
+      });
+
+      it('still links the items picked in the drawer', () => {
+        const actions = useBlockActions(ctx);
+        const scope = actions.captureScope();
+        ctx.ui.versionId.value = 'draft-1';
+
+        actions.addExistingItems('content_text', [{ id: 99, title: 'New' }], scope);
+
+        expect(ctx.state.items.value).toHaveLength(3);
+      });
+
+      it.each([
+        ['opened in the saved draft, the record was replaced by another one', 'draft-1', () => { ctx.ui.versionId.value = 'draft-2'; }],
+        ['opened in the unsaved draft, another version was shown', '+', () => { ctx.ui.versionKey.value = 'A'; ctx.ui.versionId.value = 'version-a'; }],
+        ['opened in the unsaved draft, the list was loaded again', '+', () => { ctx.ui.versionId.value = 'draft-1'; ctx.state.reloadGeneration.value += 1; }],
+      ])('refuses the drawer when it was %s', (_case, openedIn, change) => {
+        const actions = useBlockActions(ctx);
+        ctx.ui.versionId.value = openedIn;
+        const scope = actions.captureScope();
+        change();
+
+        actions.addExistingItems('content_text', [{ id: 99, title: 'New' }], scope);
+
+        expect(ctx.state.items.value).toHaveLength(2);
+      });
     });
 
     it('does not unassign when the dialog was opened for another parent item (#3)', async () => {
@@ -1494,7 +1570,26 @@ describe('useBlockActions', () => {
 
       await actions.checkItemUsage({ id: '4', collection: 'content_text', item: { uuid: 'a1', title: 'Custom key' } });
 
-      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 'a1');
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 'a1', '4');
+    });
+
+    it('names the junction row of a saved block, so other blocks of the item need an acknowledgement (R46)', async () => {
+      mockRelationCheckerUsage.mockResolvedValueOnce({ totalCount: 0, currentPageUsage: false, locations: [], canDelete: true });
+      const actions = useBlockActions(ctx);
+
+      await actions.checkItemUsage(usageItem);
+
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 1, '1');
+    });
+
+    it('names no junction row for a block that is not saved yet (R46)', async () => {
+      mockRelationCheckerUsage.mockResolvedValueOnce({ totalCount: 0, currentPageUsage: false, locations: [], canDelete: true });
+      ctx.stateFns.getBaselineRow.mockReturnValue(undefined);
+      const actions = useBlockActions(ctx);
+
+      await actions.checkItemUsage({ id: 'temp_1', collection: 'content_text', item: { id: 1, title: 'Linked' } });
+
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 1, null);
     });
 
     it('tells the usage check the primary key of each block collection (G4 #8)', async () => {
@@ -1504,7 +1599,7 @@ describe('useBlockActions', () => {
 
       await actions.checkItemUsage({ id: '4', collection: 'content_text', item: { slug: 'hero', title: 'Hero' } });
 
-      const primaryKeyFieldOf = vi.mocked(RelationChecker).mock.calls.at(-1)![3] as (collection: string) => string;
+      const primaryKeyFieldOf = vi.mocked(RelationChecker).mock.calls.at(-1)![4] as (collection: string) => string;
       expect(primaryKeyFieldOf('content_text')).toBe('slug');
       expect(primaryKeyFieldOf('other')).toBe('id');
     });
@@ -1530,7 +1625,7 @@ describe('useBlockActions', () => {
       });
     });
 
-    it('passes the parent collection so usage locations are matched by collection and id', async () => {
+    it('passes the parent collection and the field so usage locations are matched by item, field and junction key (G3 fix 2 #5)', async () => {
       mockRelationCheckerUsage.mockResolvedValueOnce({
         totalCount: 0, currentPageUsage: false, locations: [], canDelete: true
       });
@@ -1539,7 +1634,7 @@ describe('useBlockActions', () => {
       await actions.checkItemUsage(usageItem);
 
       // ... and the primary key of the block collections (G4 #8: a key other than id cannot be checked)
-      expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages', ctx.deps.getItemPrimaryKeyField);
+      expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages', ctx.deps.props.field, ctx.deps.getItemPrimaryKeyField);
     });
 
     // TS F6: these branches used to return null, which left DeleteConfirmationDialog
@@ -1551,7 +1646,7 @@ describe('useBlockActions', () => {
       const actions = useBlockActions(ctx);
       const result = await actions.checkItemUsage({ id: '3', collection: 'content_text', item: 42 });
 
-      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 42);
+      expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 42, '3');
       expect(result).toEqual(usage);
     });
 

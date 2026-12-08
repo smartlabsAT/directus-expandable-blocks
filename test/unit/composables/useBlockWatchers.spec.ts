@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { nextTick, reactive } from 'vue';
+import { nextTick, reactive, ref } from 'vue';
 import { useBlockWatchers } from '@/composables/useBlockWatchers';
 
 function setup(initialValue: unknown = [1, 2]) {
@@ -7,9 +7,17 @@ function setup(initialValue: unknown = [1, 2]) {
   const reload = vi.fn().mockResolvedValue(undefined);
   let own: unknown = initialValue;
   const state = { isOwnValue: (v: unknown) => JSON.stringify(v ?? null) === JSON.stringify(own ?? null), rememberValue: vi.fn((v: unknown) => { own = v; }) };
-  const watchers = useBlockWatchers({ props, state, reload });
+  const versionKey = ref<string | null>('A');
+  const versionId = ref<string | number | null>('version-a');
+  const watchers = useBlockWatchers({
+    props,
+    state,
+    reload,
+    versionKey: () => versionKey.value,
+    versionId: () => versionId.value
+  });
   watchers.setupWatchers();
-  return { props, reload, state, setOwn: (v: unknown) => { own = v; } };
+  return { props, reload, state, versionKey, versionId, setOwn: (v: unknown) => { own = v; } };
 }
 
 describe('useBlockWatchers', () => {
@@ -46,6 +54,82 @@ describe('useBlockWatchers', () => {
     await nextTick();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
+  describe('a switch of the content version (R43)', () => {
+    it('reloads even when the primary key and the value stay the same', async () => {
+      const { reload, versionKey } = setup([1]);
+
+      versionKey.value = 'B';
+      await nextTick();
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(reload).toHaveBeenCalledWith([1]);
+    });
+
+    it('reloads when switching back to main', async () => {
+      const { reload, versionKey } = setup([1]);
+
+      versionKey.value = null;
+      await nextTick();
+
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reload when the draft is saved for the first time (Directus 12: "+" -> record of the same key)', async () => {
+      const { reload, versionId } = setup([1]);
+      versionId.value = '+';
+      await nextTick();
+      reload.mockClear();
+
+      versionId.value = 'draft-1';
+      await nextTick();
+
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it('reloads when a saved record is replaced under the same key by another saved one', async () => {
+      const { reload, versionId } = setup([1]);
+
+      versionId.value = 'version-a2';
+      await nextTick();
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(reload).toHaveBeenCalledWith([1]);
+    });
+
+    it('reloads when the version record arrives for a version known only from the route (null -> record)', async () => {
+      const { reload, versionId } = setup([1]);
+      versionId.value = null;
+      await nextTick();
+      reload.mockClear();
+
+      versionId.value = 'version-a';
+      await nextTick();
+
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reload for the same version handed over again (same key and id)', async () => {
+      const { reload, versionKey, versionId } = setup([1]);
+
+      versionKey.value = 'A';
+      versionId.value = 'version-a';
+      await nextTick();
+
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it('reloads once when the version and the value change together', async () => {
+      const { props, reload, versionKey } = setup([1]);
+
+      versionKey.value = 'B';
+      props.value = [1, 2];
+      await nextTick();
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(reload).toHaveBeenCalledWith([1, 2]);
+    });
   });
 
   it('reloads when the primary key changes', async () => {

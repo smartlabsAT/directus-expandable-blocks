@@ -31,9 +31,16 @@ export interface ItemUsageInfo {
   totalCount: number;
   currentPageUsage: boolean;
   locations: ItemUsageLocation[];
+  /** No usage other than the block being deleted: "Delete permanently" needs no acknowledgement */
   canDelete: boolean;
   hasUncheckedUsage?: boolean;  // Indicates usage couldn't be verified
   uncheckedReason?: UsageUncheckedReason;  // Why usage couldn't be verified
+  /**
+   * Index in `locations` of the junction row being deleted - the only usage that needs no acknowledgement
+   * (R46); null when none of them is (a block not saved yet). Undefined when the check named no row: then
+   * every usage on the current item counts as the block's own (previous rule).
+   */
+  deletedRowIndex?: number | null;
 }
 
 /**
@@ -85,6 +92,84 @@ export function partitionUsageLocations<T extends Pick<ItemUsageLocation, 'colle
   }
   return partition;
 }
+
+/** A junction key as the usage API sends it; null/undefined when it sends none */
+type JunctionKey = string | number | null | undefined;
+
+const hasJunctionKey = (key: JunctionKey): key is string | number => key !== null && key !== undefined && key !== '';
+
+/**
+ * Where the junction row a delete removes is listed (R46). A usage is identified by its parent item
+ * (collection and key), the field and the junction key - never by the junction key alone: two fields of one
+ * item use different junction collections whose keys may be equal (G3 fix 2 #5). A usage API that sends no
+ * junction keys cannot tell the rows of the field apart: the first of them stands for the block.
+ * @param deletedJunctionKey - Key of the block's junction row; null for a block that is not saved yet
+ * @param field - The field being edited; unknown (null), no row can be identified
+ * @returns The index in `locations`, or null when none of them is the row being deleted
+ */
+function deletedRowIndexOf(
+  locations: Array<Pick<ItemUsageLocation, 'collection' | 'id' | 'field' | 'junction_id'>>,
+  current: UsageLocationRef | null | undefined,
+  field: string | null,
+  deletedJunctionKey: JunctionKey
+): number | null {
+  if (!hasJunctionKey(deletedJunctionKey) || !field) return null;
+  const inField = locations
+    .map((location, index) => ({ location, index }))
+    .filter(({ location }) => isSameUsageLocation(location, current) && location.field === field);
+  const own = inField.find(({ location }) =>
+    hasJunctionKey(location.junction_id) && String(location.junction_id) === String(deletedJunctionKey));
+  if (own) return own.index;
+  if (inField.length > 0 && inField.every(({ location }) => !hasJunctionKey(location.junction_id))) {
+    return inField[0].index;
+  }
+  return null;
+}
+
+/** What identifies a usage when two checks are compared: the place and the junction row linking the item */
+function usageIdentity(location: Pick<ItemUsageLocation, 'collection' | 'id' | 'field' | 'junction_id'>): string {
+  return JSON.stringify([
+    location.collection,
+    String(location.id),
+    location.field ?? null,
+    hasJunctionKey(location.junction_id) ? String(location.junction_id) : null
+  ]);
+}
+
+/** The identity of the row being deleted as a check names it (see ItemUsageInfo.deletedRowIndex) */
+function deletedRowIdentity(info: ItemUsageInfo): string | null | undefined {
+  const index = info.deletedRowIndex;
+  if (index === undefined || index === null) return index;
+  const location = info.locations[index];
+  return location ? usageIdentity(location) : null;
+}
+
+/**
+ * Whether two usage checks of an item give the same answer (R42): the same usages - places and junction
+ * rows, in any order -, counted and judged the same way. Titles and statuses of the places do not count.
+ */
+export function isSameUsage(shown: ItemUsageInfo, fresh: ItemUsageInfo): boolean {
+  if (
+    shown.totalCount !== fresh.totalCount ||
+    shown.currentPageUsage !== fresh.currentPageUsage ||
+    shown.canDelete !== fresh.canDelete ||
+    !!shown.hasUncheckedUsage !== !!fresh.hasUncheckedUsage ||
+    shown.uncheckedReason !== fresh.uncheckedReason ||
+    deletedRowIdentity(shown) !== deletedRowIdentity(fresh) ||
+    shown.locations.length !== fresh.locations.length
+  ) {
+    return false;
+  }
+  const shownUsages = shown.locations.map(usageIdentity).sort();
+  const freshUsages = fresh.locations.map(usageIdentity).sort();
+  return shownUsages.every((identity, index) => identity === freshUsages[index]);
+}
+
+/**
+ * Why "Delete permanently" did not run after its usage check (R42): the usage differs from the one shown,
+ * or it could not be checked again (a failed check is unverified usage - never "unchanged")
+ */
+export type UsageRecheck = 'changed' | 'unverified';
 
 /** Usage of one block as shown in the block list (link chip and expanded notice). */
 export interface BlockUsageInfo {
@@ -148,12 +233,14 @@ const UNCHECKED_REASON_BY_FAILURE: Record<UsageFailureReason, UsageUncheckedReas
 export class RelationChecker {
   private api: DirectusAPI;
   private currentPage: UsageLocationRef | null;
+  private currentField: string | null;
   private primaryKeyFieldOf?: (collection: string) => string;
 
   /**
    * @param currentPageId - Primary key of the item being edited
    * @param currentPageCollection - Collection of the item being edited; without it,
    *   usage locations are matched by id only (legacy behaviour)
+   * @param currentField - The field being edited: identifies the row a delete removes (see checkItemUsage)
    * @param primaryKeyFieldOf - Primary key field of a collection: items of a collection whose key is not
    *   `id` cannot be checked (see FetchUsageOptions); without it every collection is assumed to use `id`
    */
@@ -161,6 +248,7 @@ export class RelationChecker {
     api: DirectusAPI,
     currentPageId?: string | number | null,
     currentPageCollection?: string | null,
+    currentField?: string | null,
     primaryKeyFieldOf?: (collection: string) => string
   ) {
     this.api = api;
@@ -168,16 +256,26 @@ export class RelationChecker {
     this.currentPage = currentPageId !== null && currentPageId !== undefined && currentPageId !== ''
       ? { id: currentPageId, collection: currentPageCollection ?? null }
       : null;
+    this.currentField = currentField ?? null;
     this.primaryKeyFieldOf = primaryKeyFieldOf;
   }
 
   /**
    * Check where an item is being used across the system.
    * Always asks the API (no cache): a deletion must not rely on stale usage.
+   * @param deletedJunctionKey - The junction row the delete dialog is opened for (R46): every usage other
+   *   than it - other blocks of the item on the current item included - needs an acknowledgement. null for
+   *   a block that is not saved yet; omitted, every usage on the current item counts as the block's own.
    */
-  async checkItemUsage(collection: string, itemId: string | number): Promise<ItemUsageInfo> {
-    const results = await this.checkMultipleItemsUsage([{ collection, id: itemId }]);
-    return results.get(usageKey({ collection, id: itemId })) || createUncheckedUsageInfo('check-failed');
+  async checkItemUsage(
+    collection: string,
+    itemId: string | number,
+    deletedJunctionKey?: string | number | null
+  ): Promise<ItemUsageInfo> {
+    const ref = { collection, id: itemId };
+    const entries = await this.fetchEntries([ref]);
+    const entry = entries.get(usageKey(ref));
+    return entry ? this.toUsageInfo(entry, deletedJunctionKey) : createUncheckedUsageInfo('check-failed');
   }
 
   /**
@@ -186,14 +284,7 @@ export class RelationChecker {
    */
   async checkMultipleItemsUsage(items: Array<{ collection: string; id: string | number }>): Promise<Map<string, ItemUsageInfo>> {
     const results = new Map<string, ItemUsageInfo>();
-
-    try {
-      const entries = await getUsageService(this.api as unknown as DirectusApiInstance)
-        .fetchUsage(items, { force: true, primaryKeyFieldOf: this.primaryKeyFieldOf });
-      entries.forEach((entry, key) => results.set(key, this.toUsageInfo(entry)));
-    } catch (error) {
-      logError('Failed to check item usage', error, { itemCount: items.length });
-    }
+    (await this.fetchEntries(items)).forEach((entry, key) => results.set(key, this.toUsageInfo(entry)));
 
     for (const item of items) {
       const key = usageKey(item);
@@ -204,7 +295,18 @@ export class RelationChecker {
     return results;
   }
 
-  private toUsageInfo(entry: ItemUsageEntry): ItemUsageInfo {
+  /** Fresh usage entries (never cached, see checkItemUsage); empty when the service failed unexpectedly */
+  private async fetchEntries(items: Array<{ collection: string; id: string | number }>): Promise<Map<string, ItemUsageEntry>> {
+    try {
+      return await getUsageService(this.api as unknown as DirectusApiInstance)
+        .fetchUsage(items, { force: true, primaryKeyFieldOf: this.primaryKeyFieldOf });
+    } catch (error) {
+      logError('Failed to check item usage', error, { itemCount: items.length });
+      return new Map();
+    }
+  }
+
+  private toUsageInfo(entry: ItemUsageEntry, deletedJunctionKey?: string | number | null): ItemUsageInfo {
     if (entry.status !== 'verified') {
       logDebug('Item usage could not be verified', { reason: entry.reason });
       return createUncheckedUsageInfo(UNCHECKED_REASON_BY_FAILURE[entry.reason]);
@@ -220,12 +322,20 @@ export class RelationChecker {
       junction_id: location.junction_id
     }));
     const { current, external } = partitionUsageLocations(locations, this.currentPage);
-
-    return {
+    const info: ItemUsageInfo = {
       totalCount: entry.summary.total_count || locations.length,
       currentPageUsage: current.length > 0,
       locations,
       canDelete: external.length === 0 // Can delete if no external usage
+    };
+    if (deletedJunctionKey === undefined) return info;
+
+    // Every usage other than the row being deleted needs an acknowledgement, on the current item too (R46)
+    const deletedRowIndex = deletedRowIndexOf(locations, this.currentPage, this.currentField, deletedJunctionKey);
+    return {
+      ...info,
+      canDelete: locations.every((_location, index) => index === deletedRowIndex),
+      deletedRowIndex
     };
   }
 }

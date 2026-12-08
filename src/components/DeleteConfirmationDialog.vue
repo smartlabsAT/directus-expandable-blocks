@@ -76,6 +76,26 @@
             <p>{{ collectionName || 'Unknown' }}</p>
           </div>
 
+          <!-- The check made on "Delete permanently" did not confirm the usage shown before (R42) -->
+          <v-notice
+            v-if="recheck === 'changed'"
+            type="warning"
+            icon="sync_problem"
+            class="usage-changed-notice"
+          >
+            The usage of this item changed since it was checked. Nothing was deleted - check where it is
+            used now and confirm again.
+          </v-notice>
+          <v-notice
+            v-else-if="recheck === 'unverified'"
+            type="warning"
+            icon="sync_problem"
+            class="usage-changed-notice"
+          >
+            The usage of this item could not be checked again before deleting it. Nothing was deleted - try
+            again, or delete it at your own risk.
+          </v-notice>
+
           <!-- Cannot verify usage warning (reason-specific, see UNCHECKED_USAGE_MESSAGES) -->
           <v-notice
             v-if="usageInfo.hasUncheckedUsage"
@@ -141,8 +161,8 @@
               </label>
             </div>
             
-            <!-- Usage Details - only show when delete is selected and item is used elsewhere -->
-            <div v-if="deleteContent && !usageInfo.hasUncheckedUsage && usageInfo.locations && usageInfo.locations.length > 0 && !(usageInfo.totalCount === 1 && usageInfo.currentPageUsage)">
+            <!-- Usage Details - only show when delete is selected and the item is used anywhere else -->
+            <div v-if="deleteContent && !usageInfo.hasUncheckedUsage && usageInfo.locations && usageInfo.locations.length > 0 && otherUsageCount > 0">
               <!-- Usage Warning -->
               <v-notice
                 type="danger"
@@ -171,9 +191,9 @@
                     'acknowledged': acknowledgedLocations.has(getLocationKey(location, index))
                   }"
                 >
-                  <!-- Skip checkbox for current page -->
+                  <!-- Every usage other than the block being deleted is acknowledged (R46) -->
                   <input
-                    v-if="!isCurrentPage(location)"
+                    v-if="needsAcknowledgement(location, index)"
                     type="checkbox"
                     :checked="acknowledgedLocations.has(getLocationKey(location, index))"
                     @change="toggleLocationAcknowledgment(getLocationKey(location, index))"
@@ -208,7 +228,7 @@
                       x-small
                       outlined
                     >
-                      This Page
+                      {{ index === usageInfo.deletedRowIndex ? 'This Block' : 'This Page' }}
                     </v-chip>
                   </div>
                 </div>
@@ -267,7 +287,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { isSameUsageLocation } from '../services/RelationChecker';
-import type { ItemUsageInfo, ItemUsageLocation, UsageUncheckedReason } from '../services/RelationChecker';
+import type { ItemUsageInfo, ItemUsageLocation, UsageRecheck, UsageUncheckedReason } from '../services/RelationChecker';
 import type { JunctionRecord } from '../types';
 import type { PermanentDeleteBlocker } from '../composables/useBlockActions';
 import { getAdminItemUrl } from '../utils/url-safety';
@@ -314,6 +334,11 @@ interface Props {
    * (R32, see useBlockActions.permanentDeleteBlocker); null when it is
    */
   permanentDeleteBlocker?: PermanentDeleteBlocker | null;
+  /**
+   * The usage shown is the answer of the check made when "Delete permanently" was confirmed, and why it
+   * stopped the delete (R42): the usage changed or could not be checked again; null otherwise
+   */
+  recheck?: UsageRecheck | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -327,7 +352,8 @@ const props = withDefaults(defineProps<Props>(), {
   currentPageCollection: null,
   allowForceDelete: false,
   isVersion: false,
-  permanentDeleteBlocker: null
+  permanentDeleteBlocker: null,
+  recheck: null
 });
 
 const emit = defineEmits<{
@@ -351,32 +377,50 @@ watch(canDeletePermanently, (allowed) => {
   if (!allowed) deleteContent.value = false;
 });
 
-// Reset state when dialog opens
-watch(() => props.modelValue, (isOpen) => {
-  if (isOpen) {
-    deleteContent.value = false;
-    acknowledgeRisk.value = false;
-    acknowledgedLocations.value = new Set();
-  }
-});
+/** Back to "Unassign" with nothing acknowledged */
+function resetChoices() {
+  deleteContent.value = false;
+  acknowledgeRisk.value = false;
+  acknowledgedLocations.value = new Set();
+}
 
-/** Usages of the block's item other than the item being edited */
+// The choices belong to the usage shown: they start over whenever the dialog opens or closes, its block
+// changes or a usage check starts or answers - never carried over to another check's usage (#3)
+watch([() => props.modelValue, () => props.item, () => props.usageInfo, () => props.loading], resetChoices);
+
+/**
+ * Usages of the block's item other than the block being deleted (R46). A result that names no row counts
+ * one usage on the item being edited as the block's own (previous rule).
+ */
 const otherUsageCount = computed(() => {
   if (!props.usageInfo) return 0;
-  return Math.max(0, props.usageInfo.totalCount - (props.usageInfo.currentPageUsage ? 1 : 0));
+  const { totalCount, currentPageUsage, deletedRowIndex } = props.usageInfo;
+  const ownUsages = deletedRowIndex === undefined ? (currentPageUsage ? 1 : 0) : (deletedRowIndex === null ? 0 : 1);
+  return Math.max(0, totalCount - ownUsages);
+});
+
+/** The usages "Delete permanently" needs acknowledged, with their index in the usage locations */
+const locationsToAcknowledge = computed(() =>
+  (props.usageInfo?.locations ?? [])
+    .map((location, index) => ({ location, index }))
+    .filter(({ location, index }) => needsAcknowledgement(location, index))
+);
+
+/**
+ * Whether "Delete permanently" waits for acknowledgements: other usages exist. A result that names the row
+ * being deleted is also checked location by location (R46, fail closed: either answer suffices).
+ */
+const requiresAcknowledgement = computed(() => {
+  if (!props.usageInfo) return false;
+  if (!props.usageInfo.canDelete) return true;
+  return props.usageInfo.deletedRowIndex !== undefined && locationsToAcknowledge.value.length > 0;
 });
 
 // Computed properties
 const allAcknowledged = computed(() => {
-  if (!props.usageInfo?.locations) return false;
-  
-  const nonCurrentLocations = props.usageInfo.locations.filter(loc => !isCurrentPage(loc));
-  if (nonCurrentLocations.length === 0) return false;
-  
-  return nonCurrentLocations.every((location) => {
-    const fullIndex = props.usageInfo!.locations.indexOf(location);
-    return acknowledgedLocations.value.has(getLocationKey(location, fullIndex));
-  });
+  if (locationsToAcknowledge.value.length === 0) return false;
+  return locationsToAcknowledge.value.every(({ location, index }) =>
+    acknowledgedLocations.value.has(getLocationKey(location, index)));
 });
 
 const canProceed = computed(() => {
@@ -389,9 +433,9 @@ const canProceed = computed(() => {
     return acknowledgeRisk.value;
   }
   
-  // If there are external usages and user wants to delete permanently,
-  // all locations must be acknowledged
-  if (!props.usageInfo.canDelete && deleteContent.value) {
+  // If there are other usages and user wants to delete permanently,
+  // all of them must be acknowledged
+  if (requiresAcknowledgement.value && deleteContent.value) {
     return allAcknowledged.value;
   }
   
@@ -419,7 +463,7 @@ const confirmButtonText = computed(() => {
       return 'Delete at Own Risk';
     }
     // Show special text when forced deletion with acknowledged locations
-    if (!props.usageInfo.canDelete && allAcknowledged.value) {
+    if (requiresAcknowledgement.value && allAcknowledged.value) {
       return 'Force Delete';
     }
     return 'Delete Permanently';
@@ -433,13 +477,22 @@ function isCurrentPage(location: Pick<ItemUsageLocation, 'collection' | 'id'>): 
   return isSameUsageLocation(location, { collection: props.currentPageCollection, id: props.currentPageId });
 }
 
-function getLocationKey(location: any, index: number): string {
-  // Use junction_id if available for uniqueness, otherwise fall back to index
-  if (location.junction_id) {
-    return `${location.collection}:${location.id}:${location.junction_id}`;
-  }
-  // Fallback to index-based key if no junction_id
-  return `${location.collection}:${location.id}:${index}`;
+/**
+ * Every usage other than the block being deleted - other blocks of the item on this page included (R46). A
+ * result that names no row (deletedRowIndex undefined) keeps the previous rule: usages on this page need none.
+ */
+function needsAcknowledgement(location: Pick<ItemUsageLocation, 'collection' | 'id'>, index: number): boolean {
+  const deletedRowIndex = props.usageInfo?.deletedRowIndex;
+  return deletedRowIndex === undefined ? !isCurrentPage(location) : index !== deletedRowIndex;
+}
+
+/**
+ * Key of a listed usage: every one needs its own acknowledgement (G3 fix 2 #5). Two usages may share their
+ * junction key (two fields, two junction collections), so the position in the list always counts; the
+ * choices start over with every usage answer (see resetChoices).
+ */
+function getLocationKey(location: Pick<ItemUsageLocation, 'collection' | 'id' | 'field' | 'junction_id'>, index: number): string {
+  return JSON.stringify([index, location.collection, String(location.id), location.field ?? null, location.junction_id ?? null]);
 }
 
 function toggleLocationAcknowledgment(locationKey: string) {

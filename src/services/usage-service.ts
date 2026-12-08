@@ -10,8 +10,10 @@
  * interfaces, the delete dialog and the API client share:
  * - batching: one request per collection, chunked to USAGE_BATCH_MAX_IDS ids
  * - bounded concurrency: at most USAGE_MAX_CONCURRENT_REQUESTS requests in flight
- * - de-duplication: concurrent lookups of the same item share one request
- * - a TTL cache: re-renders and repeated loads do not hit the API again
+ * - de-duplication: concurrent lookups of the same item share one request - except a forced lookup,
+ *   which always sends its own (an older request may predate a change of the usage)
+ * - a TTL cache: re-renders and repeated loads do not hit the API again; only the latest request
+ *   of an item writes it
  * - rate-limit handling: HTTP 429 is retried once after a back-off; a lookup
  *   that still fails is reported as "unverified" - never as "not used"
  *
@@ -89,7 +91,10 @@ export interface ItemRef {
 }
 
 export interface FetchUsageOptions {
-  /** Ignore cached results; requests already in flight are still shared. */
+  /**
+   * Ignore cached results and requests already in flight: the usage is requested anew (G3 #1). An older
+   * request may have been answered before the usage changed - the delete dialog must not rely on it.
+   */
   force?: boolean;
   /**
    * Primary key field of a collection. Items of a collection whose key is not `id` are not sent to the
@@ -189,7 +194,7 @@ export class UsageService {
         continue;
       }
 
-      const running = this.inFlight.get(key);
+      const running = options.force ? undefined : this.inFlight.get(key);
       if (running) {
         pending.set(key, running);
         continue;
@@ -206,18 +211,22 @@ export class UsageService {
         const batch = this.withRequestSlot(() => this.loadChunk(collection, idChunk))
           .catch((error: unknown) => {
             logWarn('Usage lookup failed unexpectedly', { collection, error: String(error) });
-            return this.store(collection, idChunk, null, 'error');
+            return this.toEntries(collection, idChunk, null, 'error');
           });
         for (const id of idChunk) {
           const key = usageKey({ collection, id });
-          const entryPromise = batch.then((entries) => entries.get(key) || { status: 'unverified', reason: 'missing' } as ItemUsageEntry);
-          this.inFlight.set(key, entryPromise);
-          pending.set(key, entryPromise);
-          void entryPromise.then(() => {
+          const entryPromise: Promise<ItemUsageEntry> = batch.then((entries) => {
+            const entry = entries.get(key) || { status: 'unverified', reason: 'missing' } as ItemUsageEntry;
+            // Only the latest request of the item is cached: an older one answering last (a forced lookup
+            // was sent meanwhile) must not replace the newer answer
             if (this.inFlight.get(key) === entryPromise) {
+              this.remember(key, entry);
               this.inFlight.delete(key);
             }
+            return entry;
           });
+          this.inFlight.set(key, entryPromise);
+          pending.set(key, entryPromise);
         }
       }
     });
@@ -232,11 +241,11 @@ export class UsageService {
     const apiStatus = await this.availability.getCustomApiStatus();
     if (apiStatus !== 'available') {
       // 'missing' = not installed; 'unknown' = the probe failed (e.g. 429) - not proof of absence
-      return this.store(collection, ids, null, apiStatus === 'missing' ? 'unavailable' : 'error');
+      return this.toEntries(collection, ids, null, apiStatus === 'missing' ? 'unavailable' : 'error');
     }
     try {
       const rows = await this.postDetail(collection, ids);
-      return this.store(collection, ids, rows, null);
+      return this.toEntries(collection, ids, rows, null);
     } catch (error: any) {
       const reason: UsageFailureReason = statusOf(error) === HTTP_TOO_MANY_REQUESTS ? 'rate-limited' : 'error';
       // One warning per batch (not per item); the logger is silent in production unless debug is enabled
@@ -246,7 +255,7 @@ export class UsageService {
         status: statusOf(error),
         reason
       });
-      return this.store(collection, ids, null, reason);
+      return this.toEntries(collection, ids, null, reason);
     }
   }
 
@@ -273,7 +282,8 @@ export class UsageService {
     return Array.isArray(rows) ? rows : [];
   }
 
-  private store(
+  /** The usage entry of every id of a chunk, from the API rows or the failure (cached by fetchUsage) */
+  private toEntries(
     collection: string,
     ids: Array<string | number>,
     rows: DetailRow[] | null,
@@ -305,7 +315,6 @@ export class UsageService {
           summary: { ...row.usage_summary, total_count: row.usage_summary?.total_count ?? locations.length }
         };
       }
-      this.remember(key, entry);
       entries.set(key, entry);
     }
     return entries;

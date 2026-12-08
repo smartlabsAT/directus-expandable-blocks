@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
+import { createRouter, createMemoryHistory, type Router } from 'vue-router';
 import { shallowMount, type VueWrapper } from '@vue/test-utils';
 import { useApi, useStores } from '@directus/extensions-sdk';
 import InterfaceComponent from '@/interface.vue';
 import BlockList from '@/components/BlockList.vue';
+import AddBlockButton from '@/components/AddBlockButton.vue';
 import DeleteConfirmationDialog from '@/components/DeleteConfirmationDialog.vue';
 import ItemSelectorDrawer from '@/components/ItemSelectorDrawer.vue';
 import { usageKey } from '@/services/usage-service';
@@ -13,7 +15,8 @@ import {
   PARENT_FIELD,
   PARENT_ID,
   JUNCTION_COLLECTION,
-  type FakeJunctionRow
+  type FakeJunctionRow,
+  type UsageLocationFixture
 } from '../../helpers/fake-usage-api';
 
 vi.mock('@/utils/logger-wrapper', async () =>
@@ -24,14 +27,37 @@ vi.mock('@/utils/logger-wrapper', async () =>
 const SETTLE_MS = 2_000;
 const BLOCK_COLLECTIONS = ['content_text'];
 
+/** Directus app components (v-dialog, v-button, ...) are not registered here: the real dialog renders them as plain elements */
+const UNRESOLVED_COMPONENT_WARNING = 'Failed to resolve component';
+
+/** Silences only the warnings about those unregistered components; every other Vue warning stays visible */
+function warnUnlessUnresolvedComponent(message: string, _instance: unknown, trace: string): void {
+  if (message.startsWith(UNRESOLVED_COMPONENT_WARNING)) return;
+  console.warn(`[Vue warn]: ${message}${trace ? `\n${trace}` : ''}`);
+}
+
+interface MountExtras {
+  /** Usage per `${collection}:${id}` answered by the fake usage API */
+  usageByKey?: Record<string, UsageLocationFixture[]>;
+  /** Render the real delete dialog instead of a stub */
+  realDialog?: boolean;
+  /** Props that replace the defaults (value, version, ...) */
+  props?: Record<string, unknown>;
+  /** The error a GET of this URL fails with (null: answered by the fake API) */
+  failGet?: (url: string) => Error | null;
+  /** The app's router: the route names the content version and the item it belongs to */
+  router?: Router;
+}
+
 /**
  * @param holdBaseline - keep the junction request pending until the returned release() is called
  */
 function mountInterface(
   rows: FakeJunctionRow[],
-  holdBaseline = false
+  holdBaseline = false,
+  extras: MountExtras = {}
 ): { wrapper: VueWrapper; release: () => void; get: ReturnType<typeof vi.fn>; fake: ReturnType<typeof createFakeUsageApi> } {
-  const fake = createFakeUsageApi({ junctionRows: rows });
+  const fake = createFakeUsageApi({ junctionRows: rows, usageByKey: extras.usageByKey });
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -39,6 +65,8 @@ function mountInterface(
   const originalGet = fake.api.get;
   fake.api.get = vi.fn(async (url: string, config?: unknown) => {
     if (holdBaseline && url === `/items/${JUNCTION_COLLECTION}`) await gate;
+    const failure = extras.failGet?.(url) ?? null;
+    if (failure) throw failure;
     return originalGet(url, config as never);
   }) as typeof fake.api.get;
   vi.mocked(useApi).mockReturnValue(fake.api as unknown as ReturnType<typeof useApi>);
@@ -49,7 +77,14 @@ function mountInterface(
       field: PARENT_FIELD,
       primaryKey: PARENT_ID,
       disabled: false,
-      options: {}
+      options: {},
+      ...extras.props
+    },
+    global: {
+      ...(extras.realDialog
+        ? { stubs: { DeleteConfirmationDialog: false }, config: { warnHandler: warnUnlessUnresolvedComponent } }
+        : {}),
+      ...(extras.router ? { plugins: [extras.router] } : {})
     }
   });
   return { wrapper, release, get: fake.api.get as unknown as ReturnType<typeof vi.fn>, fake };
@@ -1219,6 +1254,574 @@ describe('field value changes', () => {
         { id: rows[0].id, collection: rows[0].collection, item: { id: rows[0].item!.id, title: 'Own edited' } },
         { id: rows[1].id, collection: rows[1].collection, item: { id: rows[1].item!.id, title: 'Foreign edited' } }
       ]);
+    });
+  });
+
+  describe('a switch of the content version with the same key list (R43)', () => {
+    // Directus answers with at most one junction key (query limit 1): version A and version B both hand
+    // the interface [1]. A stores [1] (expandable-blocks 1.3.x removed block 2 there); B does not touch
+    // the field - its [1] is main's list cut at the limit.
+    const rows = buildJunctionRows(2, BLOCK_COLLECTIONS);
+    const versionOf = (key: string, delta?: Record<string, unknown>) => ({
+      id: `version-${key}`,
+      key,
+      collection: PARENT_COLLECTION,
+      item: String(PARENT_ID),
+      ...(delta ? { delta } : {})
+    });
+    const shownIds = (mounted: VueWrapper) =>
+      (mounted.findComponent(BlockList).props('modelValue') as FakeJunctionRow[]).map((row) => row.id);
+
+    it('shows B without the removal stored in A, and an edit in B does not remove block 2', async () => {
+      const mounted = mountInterface(rows, false, {
+        props: { value: [1], version: versionOf('A', { [PARENT_FIELD]: [1] }) }
+      });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(shownIds(wrapper)).toEqual([1]);
+
+      await wrapper.setProps({ version: versionOf('B', { title: 'Edited in B' }) });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(shownIds(wrapper)).toEqual([1, 2]);
+
+      wrapper.findComponent(BlockList).vm.$emit('update-item', 0, { title: 'Block 1 edited in B' });
+      await vi.advanceTimersByTimeAsync(10);
+      const emitted = wrapper.emitted('input')!.at(-1)![0] as { delete: unknown[] };
+      expect(emitted.delete).toEqual([]);
+    });
+
+    it('unlocks the list once the version record arrives after its request failed (Fix round 1 #1)', async () => {
+      // Directus 11.11 - 11.14, or 12 before the versions are loaded: only the route names the version
+      window.history.replaceState(null, '', `/admin/content/${PARENT_COLLECTION}/${PARENT_ID}?version=A`);
+      onTestFinished(() => window.history.replaceState(null, '', '/'));
+      const offline = Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+      const mounted = mountInterface(rows, false, {
+        props: { value: [1], version: null },
+        failGet: (url) => (url === '/versions' ? offline : null)
+      });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(wrapper.findComponent(BlockList).props('disabled')).toBe(true);
+
+      await wrapper.setProps({ version: versionOf('A', { [PARENT_FIELD]: [1] }) });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(wrapper.findComponent(BlockList).props('disabled')).toBe(false);
+      expect(shownIds(wrapper)).toEqual([1]);
+    });
+
+    it('does not load the blocks again for the same version handed over as a new object', async () => {
+      const mounted = mountInterface(rows, false, {
+        props: { value: [1], version: versionOf('A', { [PARENT_FIELD]: [1] }) }
+      });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+      const before = baselineRequests();
+
+      // Directus 11.15 reloads the versions after a save: a new object for the same version
+      await wrapper.setProps({ version: versionOf('A', { [PARENT_FIELD]: [1] }) });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(baselineRequests()).toBe(before);
+      expect(shownIds(wrapper)).toEqual([1]);
+    });
+
+    it('does not unassign in a version record that replaced the one the dialog was opened in (G3 fix 2 #6)', async () => {
+      const twoRows = buildJunctionRows(2, BLOCK_COLLECTIONS);
+      const mounted = mountInterface(twoRows, false, {
+        props: { value: [1, 2], version: versionOf('A', { title: 'Edited in A' }) }
+      });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const list = wrapper.findComponent(BlockList);
+      list.vm.$emit('delete', (list.props('modelValue') as FakeJunctionRow[])[0], 0);
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const emitsBefore = wrapper.emitted('input')?.length ?? 0;
+
+      // Directus replaces the version record under the same key; the same block stays selected
+      await wrapper.setProps({ version: { ...versionOf('A', { title: 'Edited in A' }), id: 'version-A2' } });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      wrapper.findComponent(DeleteConfirmationDialog).vm.$emit('confirm', { deleteContent: false, otherUsages: 0 });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(wrapper.emitted('input')?.length ?? 0).toBe(emitsBefore);
+      expect(shownIds(wrapper)).toEqual([1, 2]);
+    });
+
+    it('locks a nested field whose key list differs in a draft of the page it is shown in - its own draft is not read (R50)', async () => {
+      // The route shows landing page 1 in its draft; this field belongs to an item shown inside it
+      window.history.replaceState(null, '', '/admin/content/landing_pages/1?version=draft');
+      onTestFinished(() => window.history.replaceState(null, '', '/'));
+      const mounted = mountInterface(rows, false, { props: { value: [1], version: null } });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(mounted.get.mock.calls.some(([url]) => url === '/versions')).toBe(false);
+      expect(wrapper.findComponent(BlockList).props('disabled')).toBe(true);
+      expect(wrapper.find('.load-failed-notice').text()).toContain('cannot be edited in this content version');
+    });
+
+    it('unlocks main after the version could not be read in A', async () => {
+      const forbidden = Object.assign(new Error('Forbidden'), { response: { status: 403 } });
+      const mounted = mountInterface(rows, false, {
+        props: { value: [1], version: versionOf('A') },
+        failGet: (url) => (url === '/versions' ? forbidden : null)
+      });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(wrapper.findComponent(BlockList).props('disabled')).toBe(true);
+
+      await wrapper.setProps({ version: null });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(wrapper.findComponent(BlockList).props('disabled')).toBe(false);
+      expect(shownIds(wrapper)).toEqual([1, 2]);
+    });
+  });
+
+  describe('content version switches and the value that arrives afterwards (R43)', () => {
+    const rows = buildJunctionRows(2, BLOCK_COLLECTIONS);
+    const versionOf = (key: string, delta: Record<string, unknown>) => ({
+      id: `version-${key}`,
+      key,
+      collection: PARENT_COLLECTION,
+      item: String(PARENT_ID),
+      delta
+    });
+    const removalOf2 = { create: [], update: [], delete: [2] };
+    const shownIds = (mounted: VueWrapper) =>
+      (mounted.findComponent(BlockList).props('modelValue') as FakeJunctionRow[]).map((row) => row.id);
+    const lastEmit = (mounted: VueWrapper) => mounted.emitted('input')?.at(-1)?.[0] as { delete: unknown[] } | undefined;
+
+    it('loads the blocks again on the switch and again with B\'s value once it arrives', async () => {
+      // A removed block 2; B changes only the page title
+      const mounted = mountInterface(rows, false, {
+        props: { value: removalOf2, version: versionOf('A', { [PARENT_FIELD]: removalOf2 }) }
+      });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(shownIds(wrapper)).toEqual([1]);
+      const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+      const before = baselineRequests();
+
+      // Version B is handed over before its item was read again: the field still holds A's change set. The
+      // switch loads the blocks with it (known issue: an edit in this moment carries A's change into B)
+      await wrapper.setProps({ version: versionOf('B', { title: 'Edited in B' }) });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(baselineRequests()).toBe(before + 1);
+
+      // B's value arrives: main's key list
+      await wrapper.setProps({ value: [1, 2] });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(baselineRequests()).toBe(before + 2);
+      expect(shownIds(wrapper)).toEqual([1, 2]);
+      wrapper.findComponent(BlockList).vm.$emit('update-item', 0, { title: 'Block 1 edited in B' });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(lastEmit(wrapper)?.delete).toEqual([]);
+    });
+
+    it('neither loads nor locks the blocks when the draft is saved for the first time; a new block keeps its id and stays expanded (G3 simplify B)', async () => {
+      window.history.replaceState(null, '', `/admin/content/${PARENT_COLLECTION}/${PARENT_ID}?version=draft`);
+      onTestFinished(() => window.history.replaceState(null, '', '/'));
+      const draft = { id: '+', key: 'draft', name: null, type: 'global' };
+      const mounted = mountInterface(rows, false, { props: { value: [1, 2], version: draft } });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      // A new block, expanded and edited
+      wrapper.findComponent(AddBlockButton).vm.$emit('add-item', BLOCK_COLLECTIONS[0]);
+      await vi.advanceTimersByTimeAsync(10);
+      wrapper.findComponent(BlockList).vm.$emit('update-item', 2, { title: 'New block' });
+      await vi.advanceTimersByTimeAsync(10);
+      const newId = (wrapper.findComponent(BlockList).props('modelValue') as FakeJunctionRow[])[2].id;
+      expect(wrapper.findComponent(BlockList).props('expandedItems')).toContain(String(newId));
+      const saved = wrapper.emitted('input')!.at(-1)![0] as Record<string, unknown>;
+      await wrapper.setProps({ value: saved });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+      const before = baselineRequests();
+      const shownBefore = wrapper.findComponent(BlockList).props('modelValue');
+
+      // The first autosave: Directus hands over the saved record (new id, same key) and the saved value
+      await wrapper.setProps({
+        version: { id: 'draft-1', key: 'draft', collection: PARENT_COLLECTION, item: String(PARENT_ID), delta: { [PARENT_FIELD]: saved } },
+        value: { ...saved }
+      });
+      expect(wrapper.findComponent(BlockList).props('disabled')).toBe(false);
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(baselineRequests()).toBe(before);
+      expect(wrapper.findComponent(BlockList).props('modelValue')).toBe(shownBefore);
+      const shown = wrapper.findComponent(BlockList).props('modelValue') as FakeJunctionRow[];
+      expect(shown.map((row) => row.id)).toEqual([1, 2, newId]);
+      expect(wrapper.findComponent(BlockList).props('expandedItems')).toContain(String(newId));
+      expect(wrapper.findComponent(BlockList).props('disabled')).toBe(false);
+    });
+
+    it('confirms a delete dialog and the item drawer opened in a draft across its first save; a replaced record refuses (G3 simplify B)', async () => {
+      window.history.replaceState(null, '', `/admin/content/${PARENT_COLLECTION}/${PARENT_ID}?version=draft`);
+      onTestFinished(() => window.history.replaceState(null, '', '/'));
+      const savedDraft = (id: string) => ({ id, key: 'draft', collection: PARENT_COLLECTION, item: String(PARENT_ID), delta: { title: 'Edited' } });
+      const threeRows = buildJunctionRows(3, BLOCK_COLLECTIONS);
+      const mounted = mountInterface(threeRows, false, { props: { value: [1, 2, 3], version: { id: '+', key: 'draft', name: null, type: 'global' } } });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const list = wrapper.findComponent(BlockList);
+      const drawer = wrapper.findComponent(ItemSelectorDrawer);
+
+      // Both opened in the unsaved draft
+      list.vm.$emit('delete', (list.props('modelValue') as FakeJunctionRow[])[0], 0);
+      wrapper.findComponent(AddBlockButton).vm.$emit('add-existing', BLOCK_COLLECTIONS[0]);
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      // The first autosave: the saved record of the same key replaces "+"
+      await wrapper.setProps({ version: savedDraft('draft-1') });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      wrapper.findComponent(DeleteConfirmationDialog).vm.$emit('confirm', { deleteContent: false, otherUsages: 0 });
+      await vi.advanceTimersByTimeAsync(10);
+      drawer.vm.$emit('confirm', [{ id: 99, title: 'Picked' }]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(shownIds(wrapper)).toHaveLength(3);
+      expect(shownIds(wrapper).slice(0, 2)).toEqual([2, 3]);
+      const emitsAfterSave = wrapper.emitted('input')?.length ?? 0;
+
+      // Opened in the saved draft, then Directus replaces that record by another saved one
+      list.vm.$emit('delete', (list.props('modelValue') as FakeJunctionRow[])[0], 0);
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      await wrapper.setProps({ version: savedDraft('draft-2') });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      wrapper.findComponent(DeleteConfirmationDialog).vm.$emit('confirm', { deleteContent: false, otherUsages: 0 });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(wrapper.emitted('input')?.length ?? 0).toBe(emitsAfterSave);
+    });
+
+    describe('a field the form hands no version: the route names it (Tabs regression guard)', () => {
+      async function routerAt(path: string): Promise<Router> {
+        const router = createRouter({
+          history: createMemoryHistory(),
+          routes: [
+            { path: '/content/:collection/:primaryKey', component: { render: () => null } },
+            { path: '/:pathMatch(.*)*', component: { render: () => null } }
+          ]
+        });
+        await router.push(path);
+        await router.isReady();
+        return router;
+      }
+
+      it('loads the blocks again at once after a switch to a draft, and stays editable', async () => {
+        const router = await routerAt(`/content/${PARENT_COLLECTION}/${PARENT_ID}`);
+        const mounted = mountInterface(rows, false, { props: { value: [1, 2], version: null }, router });
+        wrapper = mounted.wrapper;
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+        const before = baselineRequests();
+
+        await router.push(`/content/${PARENT_COLLECTION}/${PARENT_ID}?version=draft`);
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+        expect(baselineRequests()).toBe(before + 1);
+        expect(wrapper.findComponent(BlockList).props('disabled')).toBe(false);
+        expect(shownIds(wrapper)).toEqual([1, 2]);
+      });
+    });
+  });
+
+  describe('usage check of the delete dialog (#3)', () => {
+    // Block 1 shows content_text/1 (A), used only on this page; block 2 content_text/2 (B), used on this
+    // page and on two other pages
+    const usageByKey: Record<string, UsageLocationFixture[]> = {
+      'content_text:2': [
+        { id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD },
+        { id: 50, collection: PARENT_COLLECTION, field: PARENT_FIELD },
+        { id: 51, collection: PARENT_COLLECTION, field: PARENT_FIELD }
+      ]
+    };
+    const DETAIL_URL = /^\/expandable-blocks-api\/[^/]+\/detail$/;
+
+    /**
+     * A clean field with the real dialog. The server computes the answer of a usage check started afterwards
+     * when it is sent (from `usage`, which a test may change); the answer arrives at answer(ids) - the
+     * oldest pending check of these ids first.
+     */
+    async function mountWithHeldUsageChecks(
+      usage: Record<string, UsageLocationFixture[]> = usageByKey,
+      rows: FakeJunctionRow[] = buildJunctionRows(3, BLOCK_COLLECTIONS)
+    ) {
+      const mounted = mountInterface(rows, false, { usageByKey: usage, realDialog: true });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const pending: Array<{ ids: string; release: () => void }> = [];
+      const post = mounted.fake.api.post;
+      mounted.fake.api.post = vi.fn(async (url: string, body?: { ids?: unknown[] }, config?: unknown) => {
+        const answer = post(url, body, config as never);
+        if (DETAIL_URL.test(url)) {
+          await new Promise<void>((release) => pending.push({ ids: (body?.ids ?? []).join(','), release }));
+        }
+        return answer;
+      }) as typeof post;
+      const list = mounted.wrapper.findComponent(BlockList);
+      const dialog = mounted.wrapper.findComponent(DeleteConfirmationDialog);
+      return {
+        ...mounted,
+        dialog,
+        pendingChecks: () => pending.map(({ ids }) => ids),
+        answer: async (ids: string) => {
+          const [check] = pending.splice(pending.findIndex((entry) => entry.ids === ids), 1);
+          check.release();
+          await vi.advanceTimersByTimeAsync(10);
+        },
+        requestDelete: async (index: number) => {
+          list.vm.$emit('delete', (list.props('modelValue') as FakeJunctionRow[])[index], index);
+          await vi.advanceTimersByTimeAsync(10);
+        },
+        shown: () => ({
+          open: dialog.props('modelValue'),
+          target: (dialog.props('item') as FakeJunctionRow | null)?.item?.id ?? null,
+          loading: dialog.props('loading'),
+          usageCount: (dialog.props('usageInfo') as { totalCount: number } | null)?.totalCount ?? null
+        }),
+        buttons: () => dialog.findAll('v-button').map((button) => button.text()),
+        deletes: () => mounted.fake.requests.filter((request) => request.method === 'DELETE').map((request) => request.url)
+      };
+    }
+
+    it('opens the dialog at once while the usage is checked; nothing is deleted before the answer', async () => {
+      const m = await mountWithHeldUsageChecks();
+
+      await m.requestDelete(0);
+
+      expect(m.pendingChecks()).toEqual(['1']);
+      expect(m.shown()).toEqual({ open: true, target: 1, loading: true, usageCount: null });
+      expect(m.buttons()).toEqual(['Cancel']);
+      m.dialog.vm.$emit('confirm', { deleteContent: true, otherUsages: 0 });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(m.deletes()).toEqual([]);
+
+      await m.answer('1');
+      expect(m.shown()).toEqual({ open: true, target: 1, loading: false, usageCount: 1 });
+    });
+
+    it('A then B, A answers first: B stays loading, then its two other usages must be acknowledged before it is deleted (Codex counterexample)', async () => {
+      const m = await mountWithHeldUsageChecks();
+      await m.requestDelete(0);
+      await m.requestDelete(1);
+      expect(m.pendingChecks()).toEqual(['1', '2']);
+
+      await m.answer('1');
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: true, usageCount: null });
+      expect(m.buttons()).toEqual(['Cancel']);
+
+      await m.answer('2');
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 3 });
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      expect(m.buttons()).toEqual(['Cancel']);
+      const checkboxes = m.dialog.findAll('input.location-checkbox');
+      expect(checkboxes).toHaveLength(2);
+      for (const checkbox of checkboxes) await checkbox.trigger('change');
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Force Delete')!.trigger('click');
+      // The usage is checked again before the item is deleted (R42)
+      expect(m.pendingChecks()).toEqual(['2']);
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(m.deletes()).toEqual([`/items/${BLOCK_COLLECTIONS[0]}/2`]);
+    });
+
+    it('B answers first, then A: the dialog keeps B\'s usage', async () => {
+      const m = await mountWithHeldUsageChecks();
+      await m.requestDelete(0);
+      await m.requestDelete(1);
+
+      await m.answer('2');
+      await m.answer('1');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 3 });
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      expect(m.buttons()).toEqual(['Cancel']);
+      expect(m.deletes()).toEqual([]);
+    });
+
+    it('stays closed when the answer arrives after the dialog was cancelled', async () => {
+      const m = await mountWithHeldUsageChecks();
+      await m.requestDelete(1);
+
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Cancel')!.trigger('click');
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(m.shown()).toEqual({ open: false, target: null, loading: false, usageCount: null });
+      expect(m.deletes()).toEqual([]);
+    });
+
+    it('a dialog opened again for the same block sends its own check and shows the usage added meanwhile (G3 #1)', async () => {
+      // B is used only on this page when the first dialog asks
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [{ id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD }]
+      };
+      const m = await mountWithHeldUsageChecks(usage);
+      await m.requestDelete(1);
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Cancel')!.trigger('click');
+      // Meanwhile B is linked on page 60 in another tab and saved
+      usage['content_text:2'] = [...usage['content_text:2'], { id: 60, collection: PARENT_COLLECTION, field: PARENT_FIELD }];
+
+      await m.requestDelete(1);
+      expect(m.pendingChecks()).toEqual(['2', '2']);
+      await m.answer('2');
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: true, usageCount: null });
+      await m.answer('2');
+
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 2 });
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      expect(m.dialog.findAll('input.location-checkbox')).toHaveLength(1);
+      expect(m.buttons()).toEqual(['Cancel']);
+      expect(m.deletes()).toEqual([]);
+    });
+
+    it('checks the usage again on "Delete permanently" and deletes nothing when the item was linked elsewhere meanwhile (R42)', async () => {
+      // B is used only on this page when the dialog asks
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [{ id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD }]
+      };
+      const m = await mountWithHeldUsageChecks(usage);
+      await m.requestDelete(1);
+      await m.answer('2');
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 1 });
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      // Meanwhile B is linked on page 60 in another tab and saved
+      usage['content_text:2'] = [...usage['content_text:2'], { id: 60, collection: PARENT_COLLECTION, field: PARENT_FIELD }];
+
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Delete Permanently')!.trigger('click');
+      expect(m.pendingChecks()).toEqual(['2']);
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: true, usageCount: 1 });
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(m.deletes()).toEqual([]);
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 2 });
+      expect(m.dialog.text()).toContain('The usage of this item changed');
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      expect(m.buttons()).toEqual(['Cancel']);
+
+      // Acknowledged, confirmed and unchanged since: now it is deleted
+      await m.dialog.find('input.location-checkbox').trigger('change');
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Force Delete')!.trigger('click');
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(m.deletes()).toEqual([`/items/${BLOCK_COLLECTIONS[0]}/2`]);
+    });
+
+    it('deletes nothing when the usage check made on "Delete permanently" fails, and says so (Fix round 1 #3)', async () => {
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [{ id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD }]
+      };
+      const m = await mountWithHeldUsageChecks(usage);
+      await m.requestDelete(1);
+      await m.answer('2');
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      // The usage API fails from now on (no 429: not retried)
+      const held = m.fake.api.post;
+      m.fake.api.post = vi.fn(async (url: string, body?: unknown, config?: unknown) => {
+        if (DETAIL_URL.test(url)) throw Object.assign(new Error('Server Error'), { response: { status: 500 } });
+        return held(url, body as never, config as never);
+      }) as typeof held;
+
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Delete Permanently')!.trigger('click');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(m.deletes()).toEqual([]);
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 0 });
+      expect(m.dialog.text()).toContain('could not be checked again');
+      expect(m.dialog.text()).toContain('Cannot verify item usage');
+      expect(m.dialog.text()).not.toContain('The usage of this item changed');
+    });
+
+    it('deletes nothing when the dialog is closed and opened again while "Delete permanently" checks the usage (Fix round 1 #4)', async () => {
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [{ id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD }]
+      };
+      const m = await mountWithHeldUsageChecks(usage);
+      await m.requestDelete(1);
+      await m.answer('2');
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Delete Permanently')!.trigger('click');
+      expect(m.pendingChecks()).toEqual(['2']);
+
+      await m.dialog.findAll('v-button').find((button) => button.text() === 'Cancel')!.trigger('click');
+      await m.requestDelete(1);
+      expect(m.pendingChecks()).toEqual(['2', '2']);
+      // The check of the closed dialog answers - unchanged - before the one of the reopened dialog
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(m.deletes()).toEqual([]);
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: true, usageCount: null });
+
+      await m.answer('2');
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(m.deletes()).toEqual([]);
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 1 });
+      expect(m.buttons()).toEqual(['Cancel', 'Unassign']);
+    });
+
+    it('asks to acknowledge another block of the same item on this page before deleting it (R46)', async () => {
+      // Blocks 2 and 3 both show B
+      const rows = buildJunctionRows(3, BLOCK_COLLECTIONS);
+      rows[2] = { ...rows[2], item: { id: 2, title: 'Block 2' } };
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [
+          { id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD, junction_id: rows[1].id },
+          { id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD, junction_id: rows[2].id }
+        ]
+      };
+      const m = await mountWithHeldUsageChecks(usage, rows);
+      await m.requestDelete(1);
+      await m.answer('2');
+
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 2 });
+      expect(m.dialog.findAll('input.location-checkbox')).toHaveLength(1);
+      expect(m.buttons()).toEqual(['Cancel']);
+      await m.dialog.find('input.location-checkbox').trigger('change');
+      expect(m.buttons()).toEqual(['Cancel', 'Force Delete']);
+      expect(m.deletes()).toEqual([]);
+    });
+
+    it('identifies a usage by page, field and junction key - each needs its own acknowledgement (G3 fix 2 #5)', async () => {
+      // Junction key 2 is used by this block (field content_blocks) and by the page's footer field (another
+      // junction collection); page 60 links B in two fields, both through junction key 7
+      const usage: Record<string, UsageLocationFixture[]> = {
+        'content_text:2': [
+          { id: PARENT_ID, collection: PARENT_COLLECTION, field: 'footer', junction_id: 2 },
+          { id: PARENT_ID, collection: PARENT_COLLECTION, field: PARENT_FIELD, junction_id: 2 },
+          { id: 60, collection: PARENT_COLLECTION, field: PARENT_FIELD, junction_id: 7 },
+          { id: 60, collection: PARENT_COLLECTION, field: 'footer', junction_id: 7 }
+        ]
+      };
+      const m = await mountWithHeldUsageChecks(usage);
+      await m.requestDelete(1);
+      await m.answer('2');
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+
+      const rows = m.dialog.findAll('.location-item-with-check');
+      expect(rows.map((row) => row.find('input.location-checkbox').exists())).toEqual([true, false, true, true]);
+      const checkboxes = m.dialog.findAll('input.location-checkbox');
+      for (const checkbox of checkboxes.slice(0, 2)) await checkbox.trigger('change');
+      expect(m.buttons()).toEqual(['Cancel']);
+      await checkboxes[2].trigger('change');
+      expect(m.buttons()).toEqual(['Cancel', 'Force Delete']);
+    });
+
+    it('control: a single request for B requires acknowledging its other usages', async () => {
+      const m = await mountWithHeldUsageChecks();
+      await m.requestDelete(1);
+      await m.answer('2');
+
+      await m.dialog.find('input[type="radio"][value="true"]').setValue(true);
+
+      expect(m.shown()).toEqual({ open: true, target: 2, loading: false, usageCount: 3 });
+      expect(m.buttons()).toEqual(['Cancel']);
     });
   });
 });

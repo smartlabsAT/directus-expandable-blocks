@@ -1289,6 +1289,48 @@ describe('useExpandableBlocks', () => {
       expect(composable!.isVersion.value).toBe(true);
     });
 
+    describe('the item a version context belongs to (R50)', () => {
+      async function versionItemOn(path: string, version: Record<string, unknown> | null) {
+        const { createRouter, createMemoryHistory } = await import('vue-router');
+        const { defineComponent, h } = await import('vue');
+        const { mount } = await import('@vue/test-utils');
+        const router = createRouter({
+          history: createMemoryHistory(),
+          routes: [
+            { path: '/content/:collection/:primaryKey', component: { render: () => null } },
+            { path: '/content/:collection', component: { render: () => null } },
+            { path: '/:pathMatch(.*)*', component: { render: () => null } }
+          ]
+        });
+        await router.push(path);
+        await router.isReady();
+        const Host = defineComponent({
+          setup() {
+            useExpandableBlocks({ ...props, version }, emit);
+            return () => h('div');
+          }
+        });
+        mount(Host, { global: { plugins: [router] } });
+        const { useBlockActions } = vi.mocked(await import('@/composables/useBlockActions'));
+        return useBlockActions.mock.calls.at(-1)![0].ui.versionItem.value;
+      }
+
+      it('is the item of the version record Directus hands over', async () => {
+        const record = { id: 'v-1', key: 'draft', collection: 'landing_pages', item: 7 };
+        expect(await versionItemOn('/content/pages/1?version=draft', record)).toEqual({ collection: 'landing_pages', primaryKey: '7' });
+      });
+
+      it('is the item the route shows otherwise (a version not saved yet, Directus 11.11 - 11.14, nested forms)', async () => {
+        expect(await versionItemOn('/content/pages/1?version=draft', { id: '+', key: 'draft' })).toEqual({ collection: 'pages', primaryKey: '1' });
+        expect(await versionItemOn('/content/pages/1?version=draft', null)).toEqual({ collection: 'pages', primaryKey: '1' });
+        expect(await versionItemOn('/content/settings?version=draft', null)).toEqual({ collection: 'settings', primaryKey: null });
+      });
+
+      it('is unknown outside an item route', async () => {
+        expect(await versionItemOn('/settings/data-model?version=draft', null)).toBeNull();
+      });
+    });
+
     it('trusts the version Directus 12 passes to interfaces', async () => {
       const { useBlockActions } = vi.mocked(await import('@/composables/useBlockActions'));
 
