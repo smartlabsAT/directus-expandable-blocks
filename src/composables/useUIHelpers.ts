@@ -64,7 +64,7 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
     // Field permissions as the app applies them to forms: a block whose item will be created
     // follows the create permission, an existing (also a linked) item the update permission
     const willBeCreated = ctx.stateFns.isNewItem(item) && !isExistingLink(item.id);
-    const permissions = ctx.permissions?.getFieldPermissions?.(collection, willBeCreated);
+    const permissions = ctx.permissions.getFieldPermissions(collection, willBeCreated);
     const primaryKeyField = ctx.deps.getItemPrimaryKeyField?.(collection) ?? DEFAULT_PRIMARY_KEY_FIELD;
 
     const shown = fieldsStore.getFieldsForCollection(collection)
@@ -198,12 +198,12 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
 
   /** The row references an item that no longer exists (see utils/collection-access) */
   function isDeletedItem(item: JunctionRecord): boolean {
-    return ctx.permissions ? ctx.permissions.isDeletedItem(item) : !!item && item.item === null;
+    return ctx.permissions.isDeletedItem(item);
   }
 
   /** The row references an item this user cannot see; it is shown like a block without read access */
   function isRestrictedItem(item: JunctionRecord): boolean {
-    return ctx.permissions ? ctx.permissions.isRestrictedItem(item) : false;
+    return ctx.permissions.isRestrictedItem(item);
   }
 
   // Formatting helpers

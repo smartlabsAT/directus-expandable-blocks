@@ -99,6 +99,13 @@ vi.mock('@/services/RelationChecker', async (importOriginal) => ({
 describe('useBlockActions', () => {
   let ctx;
 
+  /** Key of the item a block shows, as the block state compares it (see useBlockState.effectiveTargetOf) */
+  function shownKeyOf(row) {
+    const related = row.item;
+    const key = related !== null && typeof related === 'object' ? related[ctx.deps.getItemPrimaryKeyField(row.collection)] : related;
+    return key === null || key === undefined ? null : String(key);
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
     // Queued results of one test must not leak into the next
@@ -114,7 +121,10 @@ describe('useBlockActions', () => {
         ]),
         expandedItems: ref([]),
         loading: ref({}),
-        isReloading: ref(false)
+        isReloading: ref(false),
+        reloadGeneration: ref(0),
+        loadFailed: ref(false),
+        baseline: ref(new Map())
       },
       stateFns: {
         getItemId: vi.fn((item) => item.id),
@@ -124,6 +134,9 @@ describe('useBlockActions', () => {
         getBaselineRow: vi.fn((id) => ({ id, collection: 'content_text', item: { id: Number(id), title: `Block ${id}` }, sort: Number(id), itemKey: Number(id) })),
         getLinkBaseline: vi.fn(),
         hasClearTarget: vi.fn(() => true),
+        // No staged value in these tests: a block points to the item it shows
+        effectiveTargetOf: vi.fn((row) => ({ collection: row.collection ?? null, key: shownKeyOf(row) })),
+        hasUnsavedChanges: vi.fn(() => false),
         setBaseline: vi.fn(),
         rememberLinkBaseline: vi.fn(),
         emitCurrentState: vi.fn(),
@@ -176,7 +189,10 @@ describe('useBlockActions', () => {
           isAllowedDelete: true,
           isAllowedDuplicate: true
         }),
-        canAddMoreBlocks: ref(true)
+        canAddMoreBlocks: ref(true),
+        isVersion: ref(false),
+        versionKey: ref(null),
+        versionId: ref(null)
       },
       data: {
         relation: ref({
@@ -201,6 +217,19 @@ describe('useBlockActions', () => {
           foreignKeyField: 'pages_id',
           junctionCollection: 'pages_content_blocks'
         })
+      },
+      // A role that may do everything; tests narrow single checks
+      permissions: {
+        canUpdateItem: vi.fn(() => true),
+        canReadItem: vi.fn(() => true),
+        canDeleteItem: vi.fn(() => true),
+        canReadCollection: vi.fn(() => true),
+        canUpdateCollection: vi.fn(() => true),
+        canCreateCollection: vi.fn(() => true),
+        hasUnrestrictedRead: vi.fn(() => true),
+        isDeletedItem: vi.fn(() => false),
+        isRestrictedItem: vi.fn(() => false),
+        getFieldPermissions: vi.fn(() => ({ readable: null, writable: null }))
       }
     };
   });
@@ -517,7 +546,7 @@ describe('useBlockActions', () => {
     it('ignores edits, so the reload cannot overwrite them silently', async () => {
       ctx.state.isReloading.value = true;
       ctx.ui.isVersion = ref(false);
-      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => true) };
       const actions = useBlockActions(ctx);
       const [first] = ctx.state.items.value;
 
@@ -532,7 +561,7 @@ describe('useBlockActions', () => {
     it('warns instead of closing silently when a dialog or drawer is confirmed while the blocks reload (G3 fix 2 round 1)', async () => {
       ctx.state.isReloading.value = true;
       ctx.ui.isVersion = ref(false);
-      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => true) };
       const actions = useBlockActions(ctx);
       const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
       const { notifyWarning } = createNotificationHelpers.mock.results.at(-1)!.value;
@@ -639,7 +668,7 @@ describe('useBlockActions', () => {
 
     it('stages no copy and warns for a collection the user may not create items in (#9)', async () => {
       const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
-      ctx.permissions = { canCreateCollection: vi.fn((collection: string) => collection !== 'content_text') };
+      ctx.permissions = { ...ctx.permissions, canCreateCollection: vi.fn((collection: string) => collection !== 'content_text') };
       const actions = useBlockActions(ctx);
 
       await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
@@ -652,7 +681,7 @@ describe('useBlockActions', () => {
 
     it('copies when the user may create items in the collection (#9)', async () => {
       mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'A (Copy)' }, skipped: [] });
-      ctx.permissions = { canCreateCollection: vi.fn(() => true) };
+      ctx.permissions = { ...ctx.permissions, canCreateCollection: vi.fn(() => true) };
 
       await useBlockActions(ctx).addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
 
@@ -726,7 +755,7 @@ describe('useBlockActions', () => {
         { id: 2, collection: 'headline', item: { id: 12 } }
       ];
       ctx.state.expandedItems.value = [1, 2];
-      ctx.permissions = { isDeletedItem: vi.fn((row) => ['1'].includes(String(row.id))) };
+      ctx.permissions = { ...ctx.permissions, isDeletedItem: vi.fn((row) => ['1'].includes(String(row.id))) };
       const actions = useBlockActions(ctx);
 
       await actions.removeAllDeletedItems();
@@ -742,7 +771,7 @@ describe('useBlockActions', () => {
         { id: 17, collection: 'headline', item: null },
         { id: 18, collection: 'headline', item: null }
       ];
-      ctx.permissions = { isDeletedItem: vi.fn((row) => row.id === 18) };
+      ctx.permissions = { ...ctx.permissions, isDeletedItem: vi.fn((row) => row.id === 18) };
       const actions = useBlockActions(ctx);
 
       await actions.removeAllDeletedItems();
@@ -752,7 +781,7 @@ describe('useBlockActions', () => {
 
     it('emits nothing when no reference is deleted', async () => {
       ctx.state.items.value = [{ id: 17, collection: 'headline', item: null }];
-      ctx.permissions = { isDeletedItem: vi.fn(() => false) };
+      ctx.permissions = { ...ctx.permissions, isDeletedItem: vi.fn(() => false) };
       const actions = useBlockActions(ctx);
 
       await actions.removeAllDeletedItems();
@@ -769,7 +798,7 @@ describe('useBlockActions', () => {
     beforeEach(() => {
       ctx.stateFns.hasClearTarget.mockImplementation(clearUnlessRow1);
       ctx.ui.isVersion = ref(false);
-      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => true) };
     });
 
     it('never deletes the item the block shows', async () => {
@@ -840,7 +869,7 @@ describe('useBlockActions', () => {
         { id: 2, collection: 'headline', item: { id: 12, title: 'Other' } }
       ];
       ctx.ui.isVersion = ref(false);
-      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => true) };
       // The blocks above come from a collection the relation allows (never another one, Codex-6 #1)
       ctx.data.relation.value = { ...ctx.data.relation.value, allowedCollections: ['headline', 'content_text', 'content_image'] };
     });
@@ -925,7 +954,7 @@ describe('useBlockActions', () => {
       expect(actions.permanentDeleteBlocker(first)).toBe('not-deletable');
       expect(actions.permanentDeleteBlocker(second)).toBe('not-deletable');
       ctx.state.items.value = [first, second];
-      ctx.permissions = { canDeleteItem: vi.fn(() => false) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => false) };
       expect(actions.permanentDeleteBlocker(first)).toBe('not-deletable');
       ctx.ui.isVersion = ref(true);
       expect(actions.permanentDeleteBlocker(first)).toBe('version');
@@ -994,7 +1023,7 @@ describe('useBlockActions', () => {
     });
 
     it('refuses permanent delete without delete permission', async () => {
-      ctx.permissions = { canDeleteItem: vi.fn(() => false) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => false) };
       const actions = useBlockActions(ctx);
 
       await actions.deleteItemWithConfirmation(ctx.state.items.value[0], 0, { deleteContent: true });
@@ -1052,7 +1081,7 @@ describe('useBlockActions', () => {
 
     beforeEach(() => {
       ctx.ui.isVersion = ref(false);
-      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => true) };
     });
 
     it.each([
@@ -1129,7 +1158,7 @@ describe('useBlockActions', () => {
       ctx.ui.versionId = ref('version-a');
       ctx.ui.isVersion = ref(false); // a version would not delete the item at all
       ctx.state.reloadGeneration = ref(0);
-      ctx.permissions = { canDeleteItem: vi.fn(() => true) };
+      ctx.permissions = { ...ctx.permissions, canDeleteItem: vi.fn(() => true) };
     });
 
     it.each(scopeChanges)('inserts no duplicate when %s while the copy was built (#3)', async (_case, change) => {

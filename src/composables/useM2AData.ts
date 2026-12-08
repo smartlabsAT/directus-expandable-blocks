@@ -233,16 +233,16 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     }
   }
 
-  /** Read access to a collection (permissions are optional in tests and older stores) */
+  /** Read access to a collection */
   function canReadCollection(collection: string): boolean {
-    return ctx.permissions?.canReadCollection(collection) ?? true;
+    return ctx.permissions.canReadCollection(collection);
   }
 
   function changesContext(currentRelation: M2ARelationConfig): ChangesContext {
     return {
       relation: currentRelation,
       getItemPrimaryKeyField,
-      canUpdateCollection: (collection: string) => ctx.permissions?.canUpdateCollection(collection) ?? true,
+      canUpdateCollection: (collection: string) => ctx.permissions.canUpdateCollection(collection),
       getAutoFields: (collection: string) =>
         collectAutoFields(Array.isArray(fieldsStore.fields) ? fieldsStore.fields.filter((field: { collection: string }) => field.collection === collection) : []),
       getRelatedCollection: relatedCollectionResolver(relationsStore),

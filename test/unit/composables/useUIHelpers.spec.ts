@@ -152,6 +152,19 @@ describe('useUIHelpers', () => {
         }),
         values: ref({}),
         initialValues: ref({})
+      },
+      // A role that may do everything; tests narrow single checks
+      permissions: {
+        canUpdateItem: vi.fn(() => true),
+        canReadItem: vi.fn(() => true),
+        canDeleteItem: vi.fn(() => true),
+        canReadCollection: vi.fn(() => true),
+        canUpdateCollection: vi.fn(() => true),
+        canCreateCollection: vi.fn(() => true),
+        hasUnrestrictedRead: vi.fn(() => true),
+        isDeletedItem: vi.fn(() => false),
+        isRestrictedItem: vi.fn(() => false),
+        getFieldPermissions: vi.fn(() => ({ readable: null, writable: null }))
       }
     } as unknown as ExpandableBlocksContext;
   });
@@ -354,7 +367,7 @@ describe('useUIHelpers', () => {
     it('hides unreadable fields and shows fields the user may not write read-only (native rules)', () => {
       const getFieldPermissions = vi.fn(() => ({ readable: ['title', 'content'], writable: ['title'] }));
       ctx.stateFns.isNewItem.mockImplementation((row) => /^(new_|existing_)/.test(String(row.id)));
-      const helpers = useUIHelpers({ ...ctx, permissions: { getFieldPermissions } } as unknown as ExpandableBlocksContext);
+      const helpers = useUIHelpers({ ...ctx, permissions: { ...ctx.permissions, getFieldPermissions } } as unknown as ExpandableBlocksContext);
 
       const fields = helpers.getFieldsForItem({ id: 1, collection: 'content_text', item: { id: 101 } });
 
@@ -365,7 +378,7 @@ describe('useUIHelpers', () => {
     it('asks for the create permission for a block that will be created', () => {
       const getFieldPermissions = vi.fn(() => ({ readable: null, writable: null }));
       ctx.stateFns.isNewItem.mockImplementation((row) => /^(new_|existing_)/.test(String(row.id)));
-      const helpers = useUIHelpers({ ...ctx, permissions: { getFieldPermissions } } as unknown as ExpandableBlocksContext);
+      const helpers = useUIHelpers({ ...ctx, permissions: { ...ctx.permissions, getFieldPermissions } } as unknown as ExpandableBlocksContext);
 
       helpers.getFieldsForItem({ id: 'new_1', collection: 'content_text', item: {} });
       helpers.getFieldsForItem({ id: 'existing_1', collection: 'content_text', item: { id: 7 } });

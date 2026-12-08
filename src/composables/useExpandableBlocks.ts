@@ -10,7 +10,7 @@ import { DEFAULT_PRIMARY_KEY_FIELD, relatedCollectionResolver } from '../utils/m
 import { createRowAccess, hasItemUpdateRules } from '../utils/collection-access';
 import { resolveFieldPermissions } from '../utils/field-permissions';
 import { createNotificationHelpers } from '../utils/notifications';
-import { collectAutoFields, diffItemFields, isSameKey, keyString, relatedKeyOf } from '../utils/m2a-changes';
+import { collectAutoFields, diffItemFields, isSameKey, keyString } from '../utils/m2a-changes';
 import { deepClone } from '../utils/state-helpers';
 import { onItemSaved } from '../services/item-saves';
 import { itemRefOf } from '../utils/m2a-patch';
@@ -407,7 +407,7 @@ export function useExpandableBlocks(
     for (const row of items.value) {
       if (!row?.collection || !isItemObject(row.item) || (isNewItem(row) && !isExistingLink(row.id))) continue;
       if (!hasItemUpdateRules(permissionStores, row.collection)) continue;
-      if (typeof hasClearTarget === 'function' && !hasClearTarget(row)) continue;
+      if (!hasClearTarget(row)) continue;
       const key = keyString(editedItemKey(row));
       if (key !== null) targets.set(row.collection, (targets.get(row.collection) ?? new Set<string>()).add(key));
     }
@@ -441,7 +441,7 @@ export function useExpandableBlocks(
   // also those of blocks no longer shown, since what the user may update can have changed with the saved
   // data. Blocks whose permission could not be checked stay read-only (fail closed) and are asked again by
   // the next load of the blocks; the user is told once per load, not per block (R40, G4 #5).
-  watch([itemPermissionSignature, () => reloadGeneration?.value], async ([, generation], [, previousGeneration]) => {
+  watch([itemPermissionSignature, () => reloadGeneration.value], async ([, generation], [, previousGeneration]) => {
     if (generation !== previousGeneration) {
       itemPermissions.reset();
       itemPermissionFailureReported = false;
@@ -478,10 +478,10 @@ export function useExpandableBlocks(
       itemPermissions.forget(collection, key);
       return;
     }
-    const generation = reloadGeneration?.value;
+    const generation = reloadGeneration.value;
     void itemPermissions.refresh(collection, key).then(({ previous, answer }) => {
       // A load of the blocks meanwhile asked every item again and reports itself
-      if (disposed || reloadGeneration?.value !== generation) return;
+      if (disposed || reloadGeneration.value !== generation) return;
       const ref = itemRefOf(collection, key)!;
       // Its edits were written until now: allowed, or kept after a failed re-check
       const wasWritten = previous === 'allowed' || (previous === 'unchecked' && editsKeptUnchecked.has(ref));
@@ -502,11 +502,11 @@ export function useExpandableBlocks(
    * several of its blocks had changes. Nothing is done while the blocks load (the load asks every item again).
    */
   function withdrawItemEdits(collection: string, key: PrimaryKey): void {
-    if (typeof itemBeforeEdits !== 'function' || isReloading.value || loadFailed?.value) return;
+    if (isReloading.value || loadFailed.value) return;
     const withdrawn: JunctionRecord[] = [];
     const rows = items.value.map((row) => {
       // The item a block edits is the one it points to once saved (see editedItemKey)
-      const targetCollection = typeof effectiveTargetOf === 'function' ? effectiveTargetOf(row).collection : row.collection;
+      const targetCollection = effectiveTargetOf(row).collection;
       if (targetCollection !== collection || !isSameKey(editedItemKey(row), key) || !isItemObject(row.item)) return row;
       const before = itemBeforeEdits(getItemId(row));
       if (!before) return row;
@@ -668,12 +668,10 @@ export function useExpandableBlocks(
 
   /**
    * Key of the existing item a block edits: the item it points to once saved (R27; for a block that may
-   * be edited, the one it shows). A block state without targets (partial test contexts) means the item
-   * shown.
+   * be edited, the one it shows)
    */
   function editedItemKey(row: JunctionRecord): PrimaryKey | null {
-    if (typeof effectiveTargetOf === 'function') return effectiveTargetOf(row).key;
-    return row.collection ? relatedKeyOf(row.item, getItemPrimaryKeyField(row.collection)) : null;
+    return effectiveTargetOf(row).key;
   }
   
   // Check if user can create items in a collection
@@ -697,9 +695,7 @@ export function useExpandableBlocks(
    */
   function canEditItem(item: JunctionRecord): boolean {
     if (!item.collection) return true;
-    // A block state without the check (partial test contexts, R14) means the shown item; production
-    // always provides it
-    if (typeof hasClearTarget === 'function' && !hasClearTarget(item)) return false;
+    if (!hasClearTarget(item)) return false;
     const willBeCreated = isNewItem(item) && !isExistingLink(item.id);
     return willBeCreated ? canCreateCollection(item.collection) : canUpdateItemKey(item.collection, editedItemKey(item));
   }
@@ -712,7 +708,7 @@ export function useExpandableBlocks(
   function readOnlyReason(item: JunctionRecord): ReadOnlyReason {
     if (!item?.collection || !isItemObject(item.item) || (isNewItem(item) && !isExistingLink(item.id))) return 'collection';
     if (!canUpdateCollection(item.collection) || !hasItemUpdateRules(permissionStores, item.collection)) return 'collection';
-    if (typeof hasClearTarget === 'function' && !hasClearTarget(item)) return 'collection';
+    if (!hasClearTarget(item)) return 'collection';
     const key = editedItemKey(item);
     return key === null ? 'unchecked' : itemReadOnlyReason(itemPermissions.answerOf(item.collection, key));
   }

@@ -31,8 +31,8 @@ export interface BlockStateContext {
   loading: Ref<Record<string | number, boolean>>;
   /** True while the baseline is (re)loaded from the API */
   isReloading: Ref<boolean>;
-  /** Counts the loads that replaced the list (optional: partial test contexts) */
-  reloadGeneration?: Ref<number>;
+  /** Counts the loads that replaced the list */
+  reloadGeneration: Ref<number>;
   /** The last load failed; editing stays locked until a load succeeds */
   loadFailed: Ref<boolean>;
   /**
@@ -54,15 +54,15 @@ export interface BlockStateFunctions {
   discardBlock: (blockId: string) => void;
   /** Whether it is clear which item the block points to once saved (content actions need it) */
   hasClearTarget: (item: JunctionRecord) => boolean;
-  /** The item a block points to once saved (R27; optional: partial test contexts use the shown item) */
-  effectiveTargetOf?: (item: JunctionRecord) => ItemTarget;
+  /** The item a block points to once saved (R27) */
+  effectiveTargetOf: (item: JunctionRecord) => ItemTarget;
   /** An item was deleted permanently: other blocks pointing to it show a deleted reference (R28; optional in partial contexts) */
   dropDeletedItem?: (collection: string, key: PrimaryKey) => void;
   /**
    * Whether the field holds anything not saved yet - a staged value included: "Delete permanently" is
-   * only offered on a clean field (R32; optional in partial contexts)
+   * only offered on a clean field (R32)
    */
-  hasUnsavedChanges?: () => boolean;
+  hasUnsavedChanges: () => boolean;
   /** Load the blocks again with the given field value (optional in partial contexts) */
   reload?: (value: unknown) => Promise<void>;
   getBaselineRow: (blockId: string) => BaselineRow | undefined;
@@ -114,11 +114,8 @@ export interface BlockUIContext {
   isVersion: ComputedRef<boolean>;
   /** Key of the content version or draft being edited, null on main */
   versionKey: ComputedRef<string | null>;
-  /**
-   * Id of the version record Directus hands to the interface (null: none; "+" for a draft not saved yet).
-   * Optional: partial test contexts
-   */
-  versionId?: ComputedRef<string | number | null>;
+  /** Id of the version record Directus hands to the interface (null: none; "+" for a draft not saved yet) */
+  versionId: ComputedRef<string | number | null>;
   /**
    * The item the content version context belongs to (R50): the item of the version record handed over,
    * else the item the route shows; null when unknown. Optional: partial test contexts
@@ -150,7 +147,7 @@ export interface PermissionFunctions {
   canReadCollection: (collection: string) => boolean;
   canUpdateCollection: (collection: string) => boolean;
   /** The user may create items in the collection (e.g. copies made from Add Existing) */
-  canCreateCollection?: (collection: string) => boolean;
+  canCreateCollection: (collection: string) => boolean;
   /** The user reads every item of the collection (admin, or read access without an item filter) */
   hasUnrestrictedRead: (collection: string) => boolean;
   /** The row references an item that no longer exists */
@@ -178,5 +175,5 @@ export interface ExpandableBlocksContext {
   deps: BlockDependencies;
   ui: BlockUIContext;
   data: BlockDataContext;
-  permissions?: PermissionFunctions;
+  permissions: PermissionFunctions;
 }

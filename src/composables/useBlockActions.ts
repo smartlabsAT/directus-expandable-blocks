@@ -73,7 +73,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       getRelationsForCollection: (collection) => relationsStore.getRelationsForCollection?.(collection) ?? [],
       getPrimaryKeyField: getItemPrimaryKeyField,
       getDuplicationFields: (collection) => collectionsStore.getCollection(collection)?.meta?.item_duplication_fields ?? null,
-      canRead: (collection) => ctx.permissions?.canReadCollection(collection) ?? true
+      canRead: (collection) => ctx.permissions.canReadCollection(collection)
     };
   }
 
@@ -89,7 +89,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    * the edit) or a failed load (the list may be stale, or locked in a content version, R44)
    */
   function isLocked(): boolean {
-    return !!props.disabled || isReloading.value || !!ctx.state.loadFailed?.value;
+    return !!props.disabled || isReloading.value || ctx.state.loadFailed.value;
   }
 
   /**
@@ -99,9 +99,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   function captureScope(row?: JunctionRecord): ActionScope {
     return {
       primaryKey: String(props.primaryKey),
-      versionKey: ctx.ui.versionKey?.value ?? null,
-      versionId: ctx.ui.versionId?.value ?? null,
-      generation: ctx.state.reloadGeneration?.value ?? 0,
+      versionKey: ctx.ui.versionKey.value,
+      versionId: ctx.ui.versionId.value,
+      generation: ctx.state.reloadGeneration.value,
       ...(row ? { target: targetOf(row) } : {})
     };
   }
@@ -165,10 +165,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
   /**
    * Whether it is clear which item a block points to once saved (R13): copying, deleting and checking
-   * the usage of its item need it. A context without the check (partial test contexts) means the shown item.
+   * the usage of its item need it
    */
   function hasClearTarget(item: JunctionRecord): boolean {
-    return ctx.stateFns.hasClearTarget?.(item) ?? true;
+    return ctx.stateFns.hasClearTarget(item);
   }
 
   /** Key of the item a block shows: its item object's primary key, or the bare key it carries */
@@ -177,12 +177,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     return keyString(isItemObject(related) ? (related as ItemRecord)[getItemPrimaryKeyField(row.collection)] : related);
   }
 
-  /**
-   * The item a block points to once saved (R27). A context without the block state's answer (partial
-   * test contexts) means the item the block shows.
-   */
+  /** The item a block points to once saved (R27) */
   function targetOf(row: JunctionRecord): ItemTarget {
-    return ctx.stateFns.effectiveTargetOf?.(row) ?? { collection: row.collection ?? null, key: shownItemKey(row) };
+    return ctx.stateFns.effectiveTargetOf(row);
   }
 
   /** What an action prepared for a block checks before it runs (see preparedRow) */
@@ -229,9 +226,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     return null;
   }
 
-  /** A block whose item no longer exists: it can only be unassigned (optional check: partial test contexts) */
+  /** A block whose item no longer exists: it can only be unassigned */
   function isDeletedReference(row: JunctionRecord): boolean {
-    return ctx.permissions?.isDeletedItem?.(row) === true;
+    return ctx.permissions.isDeletedItem(row);
   }
 
   /**
@@ -248,7 +245,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
   /** Ids a new row must not take: keys of the loaded junction rows and ids of the shown rows */
   function takenRowIds(): Set<string> {
-    return rowIdsInUse(ctx.state.baseline?.value ?? new Map(), items.value);
+    return rowIdsInUse(ctx.state.baseline.value, items.value);
   }
 
   // Create notification helpers bound to the notifications store
@@ -372,7 +369,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   function removeAllDeletedItems(): void {
     if (isLocked()) return;
 
-    const isDeleted = (item: JunctionRecord) => ctx.permissions?.isDeletedItem(item) ?? item?.item === null;
+    const isDeleted = (item: JunctionRecord) => ctx.permissions.isDeletedItem(item);
     const removedIds = items.value.filter(isDeleted).map(getItemId);
     if (removedIds.length === 0) return;
 
@@ -677,7 +674,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   async function addAsNewItems(collection: string, selectedItems: ItemRecord[], openedIn?: ActionScope): Promise<void> {
     if (refusedWhileLocked('add the copies') || !stillSameScope(openedIn, 'add the copies') || !allowsBlocksOf(collection)) return;
     // A copy is a new item: it needs the create permission (the drawer hides the button without it)
-    if (!(ctx.permissions?.canCreateCollection?.(collection) ?? true)) {
+    if (!ctx.permissions.canCreateCollection(collection)) {
       logWarn('No create permission for the collection - no copies added', { collection });
       notifyWarning('Permission denied', 'You do not have permission to create items in this collection.');
       return;
@@ -809,19 +806,18 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
   /**
    * Why "Delete permanently" is not available for a block, or null when it is (see PermanentDeleteBlocker).
-   * The block is checked as it is shown now. A context without the field check (partial test contexts)
-   * means a clean field.
+   * The block is checked as it is shown now.
    */
   function permanentDeleteBlocker(row: JunctionRecord): PermanentDeleteBlocker | null {
     if (ctx.ui.isVersion.value) return 'version';
     const rowId = getItemId(row);
     const current = items.value.find((shown) => getItemId(shown) === rowId);
     const relation = ctx.data.relation.value;
-    if (!current || !ctx.permissions?.canDeleteItem(current) || !hasClearTarget(current) ||
+    if (!current || !ctx.permissions.canDeleteItem(current) || !hasClearTarget(current) ||
         !relation || !isAllowedCollection(relation, current.collection) || storedItemKey(current) === null) {
       return 'not-deletable';
     }
-    return ctx.stateFns.hasUnsavedChanges?.() === true ? 'unsaved-changes' : null;
+    return ctx.stateFns.hasUnsavedChanges() ? 'unsaved-changes' : null;
   }
 
   /**

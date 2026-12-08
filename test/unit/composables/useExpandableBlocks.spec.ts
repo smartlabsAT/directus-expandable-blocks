@@ -15,6 +15,8 @@ const { blockStateMock } = vi.hoisted(() => ({
       expandedItems: ref([]),
       loading: ref(false),
       isReloading: ref(false),
+      reloadGeneration: ref(0),
+      loadFailed: ref(false),
       baseline: ref(new Map()),
       linkBaselines: ref(new Map()),
       getItemId: vi.fn((item: { id: unknown }) => item.id),
@@ -23,8 +25,16 @@ const { blockStateMock } = vi.hoisted(() => ({
       changesTarget: vi.fn(() => false),
       showsDeletedItem: vi.fn(() => false),
       hasClearTarget: vi.fn(() => true),
+      // No staged value: a block points to the item it shows (its key as a string, like useBlockState)
+      effectiveTargetOf: vi.fn((row: { collection?: string | null; item?: unknown }) => {
+        const related = row.item;
+        const key = related !== null && typeof related === 'object' ? (related as { id?: unknown }).id : related;
+        return { collection: row.collection ?? null, key: key === null || key === undefined ? null : String(key) };
+      }),
+      hasUnsavedChanges: vi.fn(() => false),
       discardBlock: vi.fn(),
       getBaselineRow: vi.fn(),
+      itemBeforeEdits: vi.fn(),
       setBaseline: vi.fn(),
       rememberLinkBaseline: vi.fn(),
       emitCurrentState: vi.fn(),
