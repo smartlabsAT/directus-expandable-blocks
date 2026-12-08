@@ -10,6 +10,9 @@ import {
 import { USAGE_RETRY_DEFAULT_DELAY_MS, type ItemUsageEntry } from '@/services/usage-service';
 import {
   createFakeUsageApi,
+  createNativeUsageApi,
+  m2aRelations,
+  m2oRelation,
   requestedItemKeys,
   HTTP_FORBIDDEN,
   HTTP_SERVER_ERROR,
@@ -333,6 +336,53 @@ describe('RelationChecker', () => {
     });
   });
 
+  describe('M2O fields with a reverse alias on the block collection (R53b)', () => {
+    const aliased = (collection: string, field: string, oneField: string) =>
+      ({ ...m2oRelation(collection, field, 'content_text'), meta: { one_field: oneField, junction_field: null } });
+    const ownJunctionRow = { id: 10, pages_id: PAGE_ID, item: '1', collection: 'content_text', sort: 1 };
+    const GALLERY_SIZE = 20;
+
+    function nativeChecker(tables: Record<string, Array<Record<string, unknown>>>, options: { displayTemplates?: Record<string, string> } = {}) {
+      const fake = createNativeUsageApi({
+        relations: [...m2aRelations(PAGE_COLLECTION, 'content', ['content_text']), aliased('articles', 'hero', 'articles'), aliased('gallery_items', 'gallery', 'items')],
+        tables: { pages_content: [ownJunctionRow], ...tables },
+        ...options
+      });
+      return { fake, checker: new RelationChecker(fake.api, PAGE_ID, PAGE_COLLECTION, 'content', fake.schema) };
+    }
+
+    it('shows articles.hero - an M2O whose reverse alias is on the block collection - as a group to acknowledge', async () => {
+      const { checker } = nativeChecker({ articles: [{ id: 9, hero: 1, title: 'Launch' }] }, { displayTemplates: { articles: '{{title}}' } });
+
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(result.groups).toEqual([{ collection: 'articles', field: 'hero', locations: [{ collection: 'articles', id: 9, field: 'hero', title: 'Launch' }] }]);
+      expect(result.locations).toHaveLength(1);
+      expect(result).toMatchObject({ totalCount: 2, currentPageUsage: true, canDelete: false, deletedRowIndex: 0 });
+    });
+
+    it('puts the 20 child items of a gallery block into one group', async () => {
+      const children = Array.from({ length: GALLERY_SIZE }, (_, index) => ({ id: index + 1, gallery: 1 }));
+      const { checker } = nativeChecker({ gallery_items: children });
+
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(result.groups).toHaveLength(1);
+      expect(result.groups![0]).toMatchObject({ collection: 'gallery_items', field: 'gallery' });
+      expect(result.groups![0].locations).toHaveLength(GALLERY_SIZE);
+      expect(result).toMatchObject({ totalCount: GALLERY_SIZE + 1, canDelete: false });
+    });
+
+    it('lists no group when no row references the item', async () => {
+      const { checker } = nativeChecker({});
+
+      const result = await checker.checkItemUsage('content_text', 1, 10);
+
+      expect(result).not.toHaveProperty('groups');
+      expect(result).toMatchObject({ totalCount: 1, canDelete: true });
+    });
+  });
+
   describe('a current page whose primary key is 0 (G4 fix 2 #10)', () => {
     it('counts its own use on that page as the current page, not as another place', async () => {
       const { checker } = checkerFor({ usageByKey: { 'content_text:1': [{ id: 0, collection: PAGE_COLLECTION, field: 'content' }] } }, 0);
@@ -386,6 +436,19 @@ describe('RelationChecker', () => {
         usage([here, there]),
         { ...usage([there, here]), deletedRowIndex: 1 }
       )).toBe(true);
+    });
+
+    it('compares the grouped references too: their relation and items, in any order (R53b)', () => {
+      const group = (ids: number[]) => ({
+        collection: 'gallery_items',
+        field: 'gallery',
+        locations: ids.map((id) => ({ collection: 'gallery_items', id, field: 'gallery' }))
+      });
+
+      expect(isSameUsage(usage([here], { groups: [group([1, 2])] }), usage([here], { groups: [group([2, 1])] }))).toBe(true);
+      expect(isSameUsage(usage([here], { groups: [group([1, 2])] }), usage([here], { groups: [group([1, 3])] }))).toBe(false);
+      expect(isSameUsage(usage([here]), usage([here], { groups: [group([1])] }))).toBe(false);
+      expect(isSameUsage(usage([here], { groups: [group([1])] }), usage([here], { groups: [{ ...group([1]), field: 'cover' }] }))).toBe(false);
     });
 
     it('is another answer when a usage was added or removed', () => {

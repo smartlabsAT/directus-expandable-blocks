@@ -4,6 +4,7 @@ import {
   usageKey,
   type ItemUsageEntry,
   type UsageFailureReason,
+  type UsageGroup,
   type UsageLocation
 } from './usage-service';
 import type { DirectusApiInstance } from './api-client.types';
@@ -28,7 +29,21 @@ export interface ItemUsageLocation {
  */
 export type UsageUncheckedReason = 'no-permission' | 'check-failed' | 'missing-reference' | 'partial-access' | 'versions';
 
+/**
+ * Items of one collection that reference the item through an M2O shown as an O2M field on the item's
+ * collection (R53b): one entry of the delete dialog, acknowledged once for all of them
+ */
+export interface ItemUsageGroup {
+  /** Collection of the referencing items */
+  collection: string;
+  /** Their M2O field holding the item's key */
+  field: string;
+  /** The referencing items; `title` only where it was loaded */
+  locations: ItemUsageLocation[];
+}
+
 export interface ItemUsageInfo {
+  /** Usages found: the places in `locations` and the items of every group */
   totalCount: number;
   currentPageUsage: boolean;
   locations: ItemUsageLocation[];
@@ -42,6 +57,11 @@ export interface ItemUsageInfo {
    * every usage on the current item counts as the block's own (previous rule).
    */
   deletedRowIndex?: number | null;
+  /**
+   * The references the usage badges leave out (R53), grouped per relation (R53b); set only when there are
+   * any. Each group needs one acknowledgement before "Delete permanently".
+   */
+  groups?: ItemUsageGroup[];
 }
 
 /**
@@ -131,6 +151,13 @@ function usageIdentity(location: Pick<ItemUsageLocation, 'collection' | 'id' | '
   ]);
 }
 
+/** What identifies the groups when two checks are compared: their relation and items, in any order */
+function groupIdentities(info: ItemUsageInfo): string[] {
+  return (info.groups ?? [])
+    .map((group) => JSON.stringify([group.collection, group.field, group.locations.map((location) => String(location.id)).sort()]))
+    .sort();
+}
+
 /** The identity of the row being deleted as a check names it (see ItemUsageInfo.deletedRowIndex) */
 function deletedRowIdentity(info: ItemUsageInfo): string | null | undefined {
   const index = info.deletedRowIndex;
@@ -141,7 +168,8 @@ function deletedRowIdentity(info: ItemUsageInfo): string | null | undefined {
 
 /**
  * Whether two usage checks of an item give the same answer (R42): the same usages - places and junction
- * rows, in any order -, counted and judged the same way. Titles and statuses of the places do not count.
+ * rows, and the grouped references (R53b), in any order -, counted and judged the same way. Titles and
+ * statuses of the places do not count.
  */
 export function isSameUsage(shown: ItemUsageInfo, fresh: ItemUsageInfo): boolean {
   if (
@@ -157,7 +185,11 @@ export function isSameUsage(shown: ItemUsageInfo, fresh: ItemUsageInfo): boolean
   }
   const shownUsages = shown.locations.map(usageIdentity).sort();
   const freshUsages = fresh.locations.map(usageIdentity).sort();
-  return shownUsages.every((identity, index) => identity === freshUsages[index]);
+  const shownGroups = groupIdentities(shown);
+  const freshGroups = groupIdentities(fresh);
+  return shownUsages.every((identity, index) => identity === freshUsages[index]) &&
+    shownGroups.length === freshGroups.length &&
+    shownGroups.every((identity, index) => identity === freshGroups[index]);
 }
 
 /**
@@ -219,6 +251,25 @@ interface DirectusAPI {
   post: (url: string, data?: any) => Promise<any>;
   get: (url: string, options?: any) => Promise<any>;
   delete: (url: string) => Promise<any>;
+}
+
+/** The grouped references of a usage entry as the dialog lists them (titles only where loaded) */
+function toUsageGroups(groups: UsageGroup[] | undefined): ItemUsageGroup[] {
+  return (groups ?? []).map((group) => ({
+    collection: group.collection,
+    field: group.field,
+    locations: group.locations.map((location) => ({
+      collection: location.collection,
+      id: location.id,
+      field: location.field ?? group.field,
+      ...(location.title ? { title: location.title } : {})
+    }))
+  }));
+}
+
+/** Places without their titles (a check's fallback titles are replaced by loaded ones) */
+function withoutTitles(locations: ItemUsageLocation[]): UsageLocation[] {
+  return locations.map(({ title: _title, ...location }) => location);
 }
 
 /** How a usage-service failure is explained to the user (see UsageUncheckedReason). */
@@ -285,26 +336,51 @@ export class RelationChecker {
 
   /** The usage of a check made without titles, with the titles of its places where they can be loaded */
   async withLocationTitles(info: ItemUsageInfo): Promise<ItemUsageInfo> {
-    if (info.locations.length === 0) return info;
+    const groups = info.groups ?? [];
+    if (info.locations.length === 0 && groups.length === 0) return info;
     try {
-      const titled = await this.usageService().loadTitles(info.locations.map(({ title: _title, ...location }) => location));
-      return { ...info, locations: info.locations.map((location, index) => ({ ...location, title: titled[index]?.title ?? location.title })) };
+      const [titled, ...titledGroups] = await this.titled([withoutTitles(info.locations), ...groups.map((group) => withoutTitles(group.locations))]);
+      const titleOf = <T extends ItemUsageLocation>(location: T, loaded: UsageLocation | undefined): T =>
+        (loaded?.title ? { ...location, title: loaded.title } : location);
+      return {
+        ...info,
+        locations: info.locations.map((location, index) => titleOf(location, titled[index])),
+        ...(info.groups
+          ? { groups: groups.map((group, groupIndex) => ({ ...group, locations: group.locations.map((location, index) => titleOf(location, titledGroups[groupIndex][index])) })) }
+          : {})
+      };
     } catch (error) {
       logDebug('Titles of usage locations could not be loaded', { error: String(error) });
       return info;
     }
   }
 
-  /** The entry with the titles of its places, where they can be loaded (never changes the usage itself) */
+  /** The entry with the titles of its places and grouped references, where they can be loaded (never changes the usage itself) */
   private async withTitles(entry: ItemUsageEntry): Promise<ItemUsageEntry> {
-    if (!entry.locations?.length) return entry;
+    const groups = entry.groups ?? [];
+    if (!entry.locations?.length && groups.length === 0) return entry;
     try {
-      const locations = await this.usageService().loadTitles(entry.locations);
-      return { ...entry, locations };
+      const [locations, ...groupLocations] = await this.titled([entry.locations ?? [], ...groups.map((group) => group.locations)]);
+      return {
+        ...entry,
+        locations,
+        ...(entry.groups ? { groups: groups.map((group, index) => ({ ...group, locations: groupLocations[index] })) } : {})
+      };
     } catch (error) {
       logDebug('Titles of usage locations could not be loaded', { error: String(error) });
       return entry;
     }
+  }
+
+  /** Lists of places with their titles: one title request per collection for all of them (best effort) */
+  private async titled(lists: UsageLocation[][]): Promise<UsageLocation[][]> {
+    const all = await this.usageService().loadTitles(lists.flat());
+    let offset = 0;
+    return lists.map((list) => {
+      const part = all.slice(offset, offset + list.length);
+      offset += list.length;
+      return part;
+    });
   }
 
   private usageService() {
@@ -330,11 +406,12 @@ export class RelationChecker {
 
   /**
    * Fresh usage entries (never cached, see checkItemUsage); empty when the service failed unexpectedly
-   * @param versions - Also check saved content versions (delete dialog, #4)
+   * @param deleteCheck - The delete dialog's check: also saved content versions (#4) and the references the
+   *   badges leave out, grouped (R53b)
    */
-  private async fetchEntries(items: Array<{ collection: string; id: string | number }>, versions = false): Promise<Map<string, ItemUsageEntry>> {
+  private async fetchEntries(items: Array<{ collection: string; id: string | number }>, deleteCheck = false): Promise<Map<string, ItemUsageEntry>> {
     try {
-      return await this.usageService().fetchUsage(items, { force: true, versions });
+      return await this.usageService().fetchUsage(items, { force: true, versions: deleteCheck, o2mReferences: deleteCheck });
     } catch (error) {
       logError('Failed to check item usage', error, { itemCount: items.length });
       return new Map();
@@ -346,19 +423,26 @@ export class RelationChecker {
    * with the reason, and every other usage among them still needs its acknowledgement.
    */
   private toUsageInfo(entry: ItemUsageEntry, deletedJunctionKey?: string | number | null): ItemUsageInfo {
+    const groups = toUsageGroups(entry.groups);
     if (entry.status !== 'verified') {
       logDebug('Item usage could not be verified', { reason: entry.reason });
       const unchecked = { hasUncheckedUsage: true, uncheckedReason: UNCHECKED_REASON_BY_FAILURE[entry.reason] };
-      if (!entry.locations?.length) return createUncheckedUsageInfo(unchecked.uncheckedReason);
-      return { ...this.toCheckedUsageInfo(entry.locations, entry.locations.length, deletedJunctionKey), ...unchecked };
+      const locations = entry.locations ?? [];
+      if (locations.length === 0 && groups.length === 0) return createUncheckedUsageInfo(unchecked.uncheckedReason);
+      return { ...this.toCheckedUsageInfo(locations, locations.length, deletedJunctionKey, groups), ...unchecked };
     }
-    return this.toCheckedUsageInfo(entry.locations, entry.summary.total_count || entry.locations.length, deletedJunctionKey);
+    return this.toCheckedUsageInfo(entry.locations, entry.summary.total_count || entry.locations.length, deletedJunctionKey, groups);
   }
 
+  /**
+   * @param totalCount - Usages in `usageLocations`; the items of the groups are added
+   * @param groups - The grouped references (R53b): each needs its acknowledgement, so none can be deleted freely
+   */
   private toCheckedUsageInfo(
     usageLocations: UsageLocation[],
     totalCount: number,
-    deletedJunctionKey?: string | number | null
+    deletedJunctionKey?: string | number | null,
+    groups: ItemUsageGroup[] = []
   ): ItemUsageInfo {
     // Keep ALL locations (including the current page); junction_id keeps them unique
     const locations: ItemUsageLocation[] = usageLocations.map((location) => ({
@@ -370,11 +454,14 @@ export class RelationChecker {
       junction_id: location.junction_id
     }));
     const { current, external } = partitionUsageLocations(locations, this.currentPage);
+    const groupedCount = groups.reduce((count, group) => count + group.locations.length, 0);
     const info: ItemUsageInfo = {
-      totalCount,
+      totalCount: totalCount + groupedCount,
       currentPageUsage: current.length > 0,
       locations,
-      canDelete: external.length === 0 // Can delete if no external usage
+      // Can delete if no external usage and no grouped reference
+      canDelete: external.length === 0 && groups.length === 0,
+      ...(groups.length > 0 ? { groups } : {})
     };
     if (deletedJunctionKey === undefined) return info;
 
@@ -382,7 +469,7 @@ export class RelationChecker {
     const deletedRowIndex = deletedRowIndexOf(locations, this.currentPage, this.currentField, deletedJunctionKey);
     return {
       ...info,
-      canDelete: locations.every((_location, index) => index === deletedRowIndex),
+      canDelete: groups.length === 0 && locations.every((_location, index) => index === deletedRowIndex),
       deletedRowIndex
     };
   }

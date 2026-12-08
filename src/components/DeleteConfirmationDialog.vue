@@ -163,7 +163,7 @@
             
             <!-- Usage Details - only show when delete is selected and the item is used anywhere else; usage that is
                  not verified lists every place found (#5) -->
-            <div v-if="deleteContent && usageInfo.locations && usageInfo.locations.length > 0 && (otherUsageCount > 0 || usageInfo.hasUncheckedUsage)">
+            <div v-if="deleteContent && (usageInfo.locations?.length || usageGroups.length) && (otherUsageCount > 0 || usageInfo.hasUncheckedUsage)">
               <!-- Usage Warning -->
               <v-notice
                 v-if="otherUsageCount > 0"
@@ -234,6 +234,31 @@
                     </v-chip>
                   </div>
                 </div>
+
+                <!-- References through an M2O shown as an O2M field on the block's collection: one entry and one
+                     acknowledgement per relation, however many items it holds (R53b) -->
+                <div
+                  v-for="(group, groupIndex) in usageGroups"
+                  :key="getGroupKey(group, groupIndex)"
+                  class="location-item-with-check usage-group"
+                  :class="{ 'acknowledged': acknowledgedLocations.has(getGroupKey(group, groupIndex)) }"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="acknowledgedLocations.has(getGroupKey(group, groupIndex))"
+                    @change="toggleLocationAcknowledgment(getGroupKey(group, groupIndex))"
+                    class="location-checkbox"
+                  />
+                  <v-icon
+                    :name="getCollectionIcon(group.collection)"
+                    class="location-icon"
+                    small
+                  />
+                  <div class="location-info usage-group-info">
+                    <span class="location-title">{{ groupText(group) }}</span>
+                    <span v-if="groupTitles(group)" class="usage-group-titles">{{ groupTitles(group) }}</span>
+                  </div>
+                </div>
               </div>
             </div>
             
@@ -289,7 +314,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { isSameUsageLocation } from '../services/RelationChecker';
-import type { ItemUsageInfo, ItemUsageLocation, UsageRecheck, UsageUncheckedReason } from '../services/RelationChecker';
+import type { ItemUsageGroup, ItemUsageInfo, ItemUsageLocation, UsageRecheck, UsageUncheckedReason } from '../services/RelationChecker';
 import type { JunctionRecord } from '../types';
 import type { PermanentDeleteBlocker } from '../composables/useBlockActions';
 import { getAdminItemUrl } from '../utils/url-safety';
@@ -401,6 +426,9 @@ const otherUsageCount = computed(() => {
   return Math.max(0, totalCount - ownUsages);
 });
 
+/** The references grouped per relation (R53b): each one needs its acknowledgement */
+const usageGroups = computed<ItemUsageGroup[]>(() => props.usageInfo?.groups ?? []);
+
 /** The usages "Delete permanently" needs acknowledged, with their index in the usage locations */
 const locationsToAcknowledge = computed(() =>
   (props.usageInfo?.locations ?? [])
@@ -410,19 +438,21 @@ const locationsToAcknowledge = computed(() =>
 
 /**
  * Whether "Delete permanently" waits for acknowledgements: other usages exist. A result that names the row
- * being deleted is also checked location by location (R46, fail closed: either answer suffices).
+ * being deleted is also checked location by location (R46, fail closed: either answer suffices); a grouped
+ * reference always needs its acknowledgement (R53b).
  */
 const requiresAcknowledgement = computed(() => {
   if (!props.usageInfo) return false;
-  if (!props.usageInfo.canDelete) return true;
+  if (!props.usageInfo.canDelete || usageGroups.value.length > 0) return true;
   return props.usageInfo.deletedRowIndex !== undefined && locationsToAcknowledge.value.length > 0;
 });
 
 // Computed properties
 const allAcknowledged = computed(() => {
-  if (locationsToAcknowledge.value.length === 0) return false;
+  if (locationsToAcknowledge.value.length === 0 && usageGroups.value.length === 0) return false;
   return locationsToAcknowledge.value.every(({ location, index }) =>
-    acknowledgedLocations.value.has(getLocationKey(location, index)));
+    acknowledgedLocations.value.has(getLocationKey(location, index))) &&
+    usageGroups.value.every((group, index) => acknowledgedLocations.value.has(getGroupKey(group, index)));
 });
 
 const canProceed = computed(() => {
@@ -495,6 +525,24 @@ function needsAcknowledgement(location: Pick<ItemUsageLocation, 'collection' | '
  */
 function getLocationKey(location: Pick<ItemUsageLocation, 'collection' | 'id' | 'field' | 'junction_id'>, index: number): string {
   return JSON.stringify([index, location.collection, String(location.id), location.field ?? null, location.junction_id ?? null]);
+}
+
+/** Key of a grouped reference's acknowledgement, apart from every usage location's (see getLocationKey) */
+function getGroupKey(group: Pick<ItemUsageGroup, 'collection' | 'field'>, index: number): string {
+  return JSON.stringify(['group', index, group.collection, group.field]);
+}
+
+/** "N items of <collection> reference this block in <field>" */
+function groupText(group: ItemUsageGroup): string {
+  const count = group.locations.length;
+  return count === 1
+    ? `1 item of ${group.collection} references this block in ${group.field}`
+    : `${count} items of ${group.collection} reference this block in ${group.field}`;
+}
+
+/** The titles of the group's items that were loaded, or nothing */
+function groupTitles(group: ItemUsageGroup): string {
+  return group.locations.map((location) => location.title).filter((title): title is string => !!title).join(', ');
 }
 
 function toggleLocationAcknowledgment(locationKey: string) {
@@ -805,6 +853,17 @@ function handleConfirm() {
 
 .location-title {
   font-size: 13px;
+}
+
+.usage-group-info {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.usage-group-titles {
+  font-size: 12px;
+  color: var(--theme--foreground-subdued);
 }
 
 .location-link {

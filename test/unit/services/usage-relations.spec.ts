@@ -3,6 +3,7 @@ import {
   chunkUsageItems,
   collectionsReaching,
   createUsageSchema,
+  findO2MReferences,
   findUsageReferences,
   itemsPath,
   readUsageRow,
@@ -146,6 +147,30 @@ describe('usage relations', () => {
       const relations = [m2o('gallery_items', 'gallery_id', 'gallery', 'items'), m2o('gallery', 'parent', 'gallery', 'children')];
 
       expect(findUsageReferences(relations, ['gallery'], byId)).toEqual([]);
+    });
+
+    it('finds the M2O fields R53 leaves out - for the delete check only: child rows and an M2O with a reverse alias (R53b)', () => {
+      const relations = [
+        m2o('gallery_items', 'gallery_id', 'gallery', 'items'),
+        m2o('articles', 'hero', 'gallery', 'articles'),
+        m2o('articles', 'teaser', 'gallery'),
+        ...m2a('pages', 'content', ['gallery'])
+      ];
+
+      expect(findO2MReferences(relations, ['gallery'], byId)).toEqual<UsageReference[]>([
+        {
+          collection: 'gallery_items',
+          primaryKeyField: 'id',
+          itemField: 'gallery_id',
+          collectionField: null,
+          targets: ['gallery'],
+          sortField: null,
+          parent: { collection: 'gallery_items', keyField: null, field: 'gallery_id' }
+        },
+        expect.objectContaining({ collection: 'articles', itemField: 'hero', parent: { collection: 'articles', keyField: null, field: 'hero' } })
+      ]);
+      // The usage (badges) keeps leaving them out
+      expect(findUsageReferences(relations, ['gallery'], byId).map((reference) => reference.itemField)).toEqual(['teaser', 'item']);
     });
 
     it('still counts a bidirectional M2M as a usage on both sides', () => {

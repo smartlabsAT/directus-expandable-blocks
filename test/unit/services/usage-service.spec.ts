@@ -521,6 +521,48 @@ describe('UsageService', () => {
     });
   });
 
+  describe('M2O fields with a reverse alias on the item\'s collection (R53b, delete dialog only)', () => {
+    const block = textBlock();
+    const aliased = (collection: string, field: string, oneField: string): RelationLike =>
+      ({ ...m2oRelation(collection, field, 'content_text'), meta: { one_field: oneField, junction_field: null } });
+    const relations = [...m2aRelations('pages', 'content', COLLECTIONS), aliased('articles', 'hero', 'articles'), aliased('gallery_items', 'gallery', 'items')];
+    const GALLERY_SIZE = 20;
+    const children = Array.from({ length: GALLERY_SIZE }, (_, index) => ({ id: index + 1, gallery: 1 }));
+    const childGroup = {
+      collection: 'gallery_items',
+      field: 'gallery',
+      locations: children.map(({ id }) => ({ collection: 'gallery_items', id, field: 'gallery' }))
+    };
+
+    it('lists their rows grouped per relation when asked to; the badges never see them', async () => {
+      const { fake, service } = serviceFor({ relations, tables: { articles: [{ id: 9, hero: 1 }], gallery_items: children } });
+
+      const badges = (await service.fetchUsage([block])).get('content_text:1');
+      expect(badges).toEqual(verified([]));
+      expect(fake.usageGets().map((request) => request.url)).toEqual(['/items/pages_content']);
+
+      const dialog = (await service.fetchUsage([block], { force: true, o2mReferences: true })).get('content_text:1');
+      expect(dialog).toEqual(expect.objectContaining({
+        status: 'verified',
+        locations: [],
+        groups: [{ collection: 'articles', field: 'hero', locations: [{ collection: 'articles', id: 9, field: 'hero' }] }, childGroup]
+      }));
+      // The cache the badges read keeps the usage without them
+      expect((await service.fetchUsage([block])).get('content_text:1')).not.toHaveProperty('groups');
+    });
+
+    it('is not verified when such a relation cannot be read; the groups found stay', async () => {
+      const { service } = serviceFor({ relations, tables: { gallery_items: children }, failures: { articles: HTTP_FORBIDDEN } });
+
+      expect((await service.fetchUsage([block], { force: true, o2mReferences: true })).get('content_text:1')).toEqual({
+        status: 'unverified',
+        reason: 'forbidden',
+        locations: [],
+        groups: [childGroup]
+      });
+    });
+  });
+
   describe('singleton collections (#6)', () => {
     const block = textBlock();
     const relations = [m2oRelation('settings', 'featured_block', 'content_text')];

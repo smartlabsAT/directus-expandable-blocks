@@ -16,6 +16,10 @@
  * whose other relation the role cannot see is kept without a parent: its rows are usages nothing can show
  * here, so the usage of their items cannot be verified.
  *
+ * R53 applies to the usage badges only (R53b): such an M2O may as well be a field of another collection that
+ * merely has a reverse alias on C (Directus offers to create one with every M2O, e.g. `articles.hero`), and
+ * deleting the item clears or cascades it. The delete check reads them too (findO2MReferences).
+ *
  * Mirrors the relation model of the native composables (use-relation-m2a / -m2m / -o2m / -m2o).
  */
 import type { RelationLike } from '../utils/m2a-relation';
@@ -192,6 +196,11 @@ function heldCollections(relation: RelationLike, wanted: ReadonlySet<string>): r
   return relation.meta?.one_collection_field ? [...wanted] : [];
 }
 
+/** An M2O (no junction) whose O2M alias is shown on the referenced collection: R53 leaves it out of the usage */
+function isAliasedM2O(relation: RelationLike): boolean {
+  return !relation.meta?.junction_field && !!relation.related_collection && !!relation.meta?.one_field;
+}
+
 /**
  * Where the rows of a relation are shown. undefined: the junction belongs to a field of the referenced item
  * itself (no usage); null: the junction's other relation is not visible to the role.
@@ -202,8 +211,6 @@ function parentOf(
 ): { parent: UsageParent; sortField: string | null } | null | undefined {
   const junctionField = relation.meta?.junction_field;
   if (!junctionField) {
-    // An O2M alias on the referenced collection: the rows are its own children, no usage of it (R53)
-    if (relation.related_collection && relation.meta?.one_field) return undefined;
     return { parent: { collection: relation.collection, keyField: null, field: relation.field }, sortField: null };
   }
   const other = relations.find((candidate) => candidate.collection === relation.collection && candidate.field === junctionField);
@@ -217,17 +224,19 @@ function parentOf(
 }
 
 /**
- * Every relation that can hold the key of an item of the given collections, one reference per relation for
- * all of them (an M2A junction is asked for all its collections at once).
+ * The references of the relations that can hold the key of an item of the given collections: the usages, or
+ * (`aliased`) the M2O relations whose O2M alias is shown on the item's collection (R53, R53b)
  */
-export function findUsageReferences(
+function referencesOf(
   relations: readonly RelationLike[],
   collections: Iterable<string>,
-  primaryKeyFieldOf: (collection: string) => string
+  primaryKeyFieldOf: (collection: string) => string,
+  aliased: boolean
 ): UsageReference[] {
   const wanted = new Set(collections);
   const references: UsageReference[] = [];
   for (const relation of relations) {
+    if (isAliasedM2O(relation) !== aliased) continue;
     const targets = heldCollections(relation, wanted).filter((collection) => wanted.has(collection));
     if (targets.length === 0) continue;
     const shown = parentOf(relations, relation);
@@ -243,6 +252,33 @@ export function findUsageReferences(
     });
   }
   return references;
+}
+
+/**
+ * Every relation that can hold the key of an item of the given collections, one reference per relation for
+ * all of them (an M2A junction is asked for all its collections at once). An M2O whose O2M alias is shown on
+ * the item's collection is no usage (R53, see findO2MReferences).
+ */
+export function findUsageReferences(
+  relations: readonly RelationLike[],
+  collections: Iterable<string>,
+  primaryKeyFieldOf: (collection: string) => string
+): UsageReference[] {
+  return referencesOf(relations, collections, primaryKeyFieldOf, false);
+}
+
+/**
+ * The M2O relations of the given collections that the usage leaves out because they show as an O2M field on
+ * them (R53): the item's own child rows (gallery items, slides) and M2O fields of other collections with a
+ * reverse alias (`articles.hero`). Deleting the item clears or cascades them, so the delete check reads them
+ * as well and the dialog shows them grouped per relation (R53b); the badges never do.
+ */
+export function findO2MReferences(
+  relations: readonly RelationLike[],
+  collections: Iterable<string>,
+  primaryKeyFieldOf: (collection: string) => string
+): UsageReference[] {
+  return referencesOf(relations, collections, primaryKeyFieldOf, true);
 }
 
 /**

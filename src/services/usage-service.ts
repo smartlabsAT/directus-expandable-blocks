@@ -23,7 +23,8 @@
  * "unverified" (partial-access, R52). A failed or forbidden request, rows cut off or unreadable and rows in a
  * place the role cannot see make it "unverified" too - never "not used"; the usages found are kept (#5).
  * The delete dialog also asks whether a saved content version of a collection that can use the item exists
- * (#4): such a version may still use it.
+ * (#4): such a version may still use it. And it reads the M2O fields the usage leaves out because they show as
+ * an O2M field on the item's collection (R53b): their rows are listed grouped per relation.
  */
 
 import { logDebug, logWarn } from '../utils/logger-wrapper';
@@ -34,6 +35,7 @@ import { isSystemCollection } from './item-copy-schema';
 import {
   chunkUsageItems,
   collectionsReaching,
+  findO2MReferences,
   findUsageReferences,
   itemsPath,
   readUsageRow,
@@ -110,10 +112,22 @@ const FAILURE_PRECEDENCE: readonly UsageFailureReason[] = ['forbidden', 'rate-li
 /** Reasons that are the complete answer for the role (cached like verified usage), not a failure */
 const ANSWER_REASONS: ReadonlySet<UsageFailureReason> = new Set(['partial-access']);
 
+/**
+ * Items of one collection that reference an item through an M2O whose O2M alias is shown on the item's
+ * collection (R53b): listed together, acknowledged once in the delete dialog
+ */
+export interface UsageGroup {
+  /** Collection of the referencing items */
+  collection: string;
+  /** Their M2O field holding the item's key */
+  field: string;
+  locations: UsageLocation[];
+}
+
 export type ItemUsageEntry =
-  | { status: 'verified'; locations: UsageLocation[]; summary: UsageSummary }
+  | { status: 'verified'; locations: UsageLocation[]; summary: UsageSummary; groups?: UsageGroup[] }
   /** `locations`: the usages found all the same (#5); always set by the service */
-  | { status: 'unverified'; reason: UsageFailureReason; locations?: UsageLocation[] };
+  | { status: 'unverified'; reason: UsageFailureReason; locations?: UsageLocation[]; groups?: UsageGroup[] };
 
 export interface ItemRef {
   collection: string;
@@ -131,6 +145,12 @@ export interface FetchUsageOptions {
    * usage is not verified. For the delete dialog; the answer is not cached.
    */
   versions?: boolean;
+  /**
+   * Also read the M2O fields the usage leaves out because they show as an O2M field on the items' collection
+   * (R53b): their rows are added as `groups`, per relation; a failed request makes the usage unverified. For
+   * the delete dialog; the answer is not cached (the badges never show them).
+   */
+  o2mReferences?: boolean;
 }
 
 interface CacheEntry {
@@ -241,8 +261,22 @@ function unverifiedEntry(entry: ItemUsageEntry, reason: UsageFailureReason): Ite
   return {
     status: 'unverified',
     reason: entry.status === 'unverified' ? worseFailure(entry.reason, reason) : reason,
-    locations: entry.locations ?? []
+    locations: entry.locations ?? [],
+    ...(entry.groups ? { groups: entry.groups } : {})
   };
+}
+
+/** The locations grouped by their collection and field, in the order they were found */
+function groupLocations(locations: UsageLocation[]): UsageGroup[] {
+  const groups = new Map<string, UsageGroup>();
+  for (const location of locations) {
+    const field = location.field ?? '';
+    const key = JSON.stringify([location.collection, field]);
+    const group = groups.get(key) ?? { collection: location.collection, field, locations: [] };
+    group.locations.push(location);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
 }
 
 /**
@@ -373,7 +407,31 @@ export class UsageService {
     await Promise.all(Array.from(pending, async ([key, promise]) => {
       result.set(key, await promise);
     }));
-    return options.versions ? this.withVersions(refs, result) : result;
+    const withGroups = options.o2mReferences ? await this.withO2MReferences(refs, result) : result;
+    return options.versions ? this.withVersions(refs, withGroups) : withGroups;
+  }
+
+  /**
+   * The entries with the rows of the M2O fields that show as an O2M field on the items' collection, grouped
+   * per relation (R53b); not verified where such a relation could not be read completely. The cache is left
+   * as it is.
+   */
+  private async withO2MReferences(refs: ItemRef[], entries: Map<string, ItemUsageEntry>): Promise<Map<string, ItemUsageEntry>> {
+    const relations = this.schema?.relations() ?? null;
+    if (!this.schema || !relations) return entries;
+    const items = [...new Map(refs.map((ref) => [usageKey(ref), ref])).values()];
+    const references = findO2MReferences(relations, new Set(items.map((item) => item.collection)), this.schema.primaryKeyFieldOf);
+    if (references.length === 0) return entries;
+
+    // Complete for every role as far as the rows go: partial access is already the entry's own reason
+    const found = entriesFromAnswers(items, await this.loadAnswers(references, items), true);
+    return new Map(Array.from(entries, ([key, entry]) => {
+      const referenced = found.get(key);
+      if (!referenced) return [key, entry];
+      const groups = groupLocations(referenced.locations ?? []);
+      const grouped: ItemUsageEntry = groups.length > 0 ? { ...entry, groups } : entry;
+      return [key, referenced.status === 'verified' ? grouped : unverifiedEntry(grouped, referenced.reason)];
+    }));
   }
 
   /**
@@ -455,14 +513,18 @@ export class UsageService {
       return failedEntries(items, 'error');
     }
     const references = findUsageReferences(relations, new Set(items.map((item) => item.collection)), this.schema.primaryKeyFieldOf);
+    return entriesFromAnswers(items, await this.loadAnswers(references, items), this.schema.isAdmin?.() === true);
+  }
+
+  /** The answers of the references for the items each can hold: one request per reference and chunk of items */
+  private loadAnswers(references: UsageReference[], items: ItemRef[]): Promise<ReferenceAnswer[]> {
     const requests = references.flatMap((reference) => {
       const held = items.filter((item) => reference.targets.includes(item.collection));
       return chunkUsageItems(reference, held, USAGE_BATCH_MAX_IDS, USAGE_MAX_QUERY_LENGTH)
         .map((requested) => ({ reference, items: requested }));
     });
-    const answers = await Promise.all(requests.map(({ reference, items: requested }) =>
+    return Promise.all(requests.map(({ reference, items: requested }) =>
       this.withRequestSlot(() => this.loadReference(reference, requested))));
-    return entriesFromAnswers(items, answers, this.schema.isAdmin?.() === true);
   }
 
   /** The rows of a reference that hold one of the items, or why they could not be read */

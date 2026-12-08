@@ -746,6 +746,68 @@ describe('DeleteConfirmationDialog', () => {
     });
   });
 
+  describe('references grouped per relation (R53b)', () => {
+    const ownRow = { collection: 'pages', id: 5, field: 'content', title: 'Home', junction_id: 10 };
+    const GALLERY_SIZE = 20;
+    const hero = { collection: 'articles', field: 'hero', locations: [{ collection: 'articles', id: 9, field: 'hero', title: 'Launch' }] };
+    const gallery = {
+      collection: 'gallery_items',
+      field: 'gallery',
+      locations: Array.from({ length: GALLERY_SIZE }, (_, index) => ({ collection: 'gallery_items', id: index + 1, field: 'gallery' }))
+    };
+    const withGroups = (groups: NonNullable<ItemUsageInfo['groups']>): ItemUsageInfo => ({
+      totalCount: 1 + groups.reduce((count, group) => count + group.locations.length, 0),
+      currentPageUsage: true,
+      locations: [ownRow],
+      canDelete: false,
+      deletedRowIndex: 0,
+      groups
+    });
+    const buttons = (wrapper: ReturnType<typeof createWrapper>) => wrapper.findAll('.v-button').map((button) => button.text());
+
+    it('shows articles.hero with its title and needs its acknowledgement before deleting', async () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: withGroups([hero]), currentPageId: 5, currentPageCollection: 'pages' });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.text()).toContain('This item is used in 1 other location');
+      expect(wrapper.find('.usage-group').text()).toContain('1 item of articles references this block in hero');
+      expect(wrapper.find('.usage-group').text()).toContain('Launch');
+      expect(wrapper.findAll('input.location-checkbox')).toHaveLength(1);
+      expect(buttons(wrapper)).toEqual(['Cancel']);
+
+      await wrapper.find('.usage-group input.location-checkbox').trigger('change');
+      expect(buttons(wrapper)).toEqual(['Cancel', 'Force Delete']);
+      await wrapper.findAll('.v-button')[1].trigger('click');
+      expect(wrapper.emitted('confirm')![0]).toEqual([{ deleteContent: true, otherUsages: 1 }]);
+    });
+
+    it('asks for one acknowledgement for a 20-item child relation, not one per item', async () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: withGroups([gallery]), currentPageId: 5, currentPageCollection: 'pages' });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.find('.usage-group').text()).toContain(`${GALLERY_SIZE} items of gallery_items reference this block in gallery`);
+      expect(wrapper.findAll('input.location-checkbox')).toHaveLength(1);
+
+      await wrapper.find('input.location-checkbox').trigger('change');
+      expect(buttons(wrapper)).toEqual(['Cancel', 'Force Delete']);
+    });
+
+    it('needs every group and every other usage acknowledged', async () => {
+      const article = { collection: 'articles', id: 3, field: 'blocks', title: 'News', junction_id: 11 };
+      const usageInfo = { ...withGroups([hero, gallery]), locations: [ownRow, article], totalCount: 2 + 1 + GALLERY_SIZE };
+      const wrapper = createWrapper({ item: mockItem, usageInfo, currentPageId: 5, currentPageCollection: 'pages' });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      const checkboxes = wrapper.findAll('input.location-checkbox');
+      expect(checkboxes).toHaveLength(3);
+      await checkboxes[0].trigger('change');
+      await checkboxes[1].trigger('change');
+      expect(buttons(wrapper)).toEqual(['Cancel']);
+      await checkboxes[2].trigger('change');
+      expect(buttons(wrapper)).toEqual(['Cancel', 'Force Delete']);
+    });
+  });
+
   describe('values that are names of object properties (G4 #6)', () => {
     const usageIn = (collection: string): ItemUsageInfo => ({
       totalCount: 1,
