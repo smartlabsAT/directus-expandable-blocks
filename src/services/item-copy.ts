@@ -14,7 +14,8 @@
  * (R39). Their loaded fields and unsaved edits are never written into the shared item; only a keyless
  * object of the edits, a new related item, is created with the copy.
  * Further extension-only parts: existing rows are never moved or re-assigned to the copy, also not
- * from unsaved edits (B1), linked junction targets take the shape native "Add Existing" stages,
+ * from unsaved edits (B1), an existing item of a unique m2o (a one-to-one link) is left out and reported
+ * (final review #5), linked junction targets take the shape native "Add Existing" stages,
  * relational lists are staged as change sets (R38), relational fields whose relation the role cannot
  * resolve are left out (R41), the copy suffix never touches a key or relational field, relations the
  * user cannot read are skipped, and the copy is staged as a create in the block list instead of being
@@ -40,6 +41,7 @@ import {
   o2mRelations,
   relationalFieldNames,
   translationsFields,
+  uniqueRelationalFields,
   unresolvedRelationalFields,
   type ItemCopyDeps,
   type RelationLike,
@@ -54,7 +56,10 @@ export const COPY_SUFFIX = ' (Copy)';
 
 export interface ItemCopyResult {
   item: Record<string, unknown>;
-  /** Relational fields left out because the user cannot read the related rows (or the key of a related item) */
+  /**
+   * Relational fields left out: the user cannot read the related rows (or the key of a related item), or a
+   * unique m2o would link the original's one-to-one item (on any level of the copy)
+   */
   skipped: string[];
 }
 
@@ -67,6 +72,10 @@ interface CopyDeps extends ItemCopyDeps {
   unresolved: (collection: string) => readonly UnresolvedField[];
   generatedKey: (collection: string) => boolean;
   isTranslations: (relation: RelationLike) => boolean;
+  /** The unique relational fields of a collection (one-to-one links) */
+  uniqueLinks: (collection: string) => readonly string[];
+  /** Unique relational fields this copy left out, on any level (reported in `skipped`) */
+  leftOut: Set<string>;
 }
 
 /** A related row of the copy */
@@ -88,7 +97,9 @@ function memoized<K, V>(lookup: (key: K) => V): (key: K) => V {
   };
 }
 
-function forOneCopy(deps: ItemCopyDeps): CopyDeps {
+function forOneCopy(itemDeps: ItemCopyDeps): CopyDeps {
+  // The fields of a collection are read once per copy, whichever schema fact needs them
+  const deps: ItemCopyDeps = { ...itemDeps, getFields: memoized((collection: string) => itemDeps.getFields(collection)) };
   const translations = memoized((collection: string) => translationsFields(deps, collection));
   return {
     ...deps,
@@ -101,7 +112,23 @@ function forOneCopy(deps: ItemCopyDeps): CopyDeps {
     }),
     generatedKey: memoized((collection: string) => hasGeneratedKey(deps, collection)),
     isTranslations: (relation) => !!relation.related_collection && translations(relation.related_collection).includes(relation.meta?.one_field ?? ''),
+    uniqueLinks: memoized((collection: string) => uniqueRelationalFields(deps, collection)),
+    leftOut: new Set(),
   };
+}
+
+/**
+ * Removes the unique relational fields that link an existing item (hold a key) from an object of the copy,
+ * after its m2o/a2o objects were placed: the copy would hold the original's one-to-one item, and the save
+ * fails on the unique column (final review #5). A new related item created with the copy (an object) stays.
+ * @param keeps - Fields handled elsewhere (the item field of a junction row)
+ */
+function dropUniqueLinks(deps: CopyDeps, collection: string, object: Row, keeps: (field: string) => boolean = () => false): void {
+  for (const field of deps.uniqueLinks(collection)) {
+    if (!(field in object) || keeps(field) || isRow(object[field]) || !hasKey(object[field])) continue;
+    delete object[field];
+    deps.leftOut.add(field);
+  }
 }
 
 /**
@@ -218,6 +245,7 @@ function createdObject(deps: CopyDeps, collection: string, object: Row, edited: 
   delete copy[deps.getPrimaryKeyField(collection)];
   dropUnresolved(deps, collection, copy);
   placeObjects(deps, collection, copy, placeNested(edited));
+  dropUniqueLinks(deps, collection, copy);
   copyNestedRelations(deps, collection, copy, edited);
   return copy;
 }
@@ -430,6 +458,7 @@ function copyRow(deps: CopyDeps, relation: RelationLike, { row, edited }: Relate
   const junctionField = relation.meta?.junction_field ?? undefined;
   if (junctionField && !placeJunctionItem(deps, relation, copy, edited)) return null;
   placeObjects(deps, relation.collection, copy, placeNested(edited), (field) => field !== junctionField);
+  dropUniqueLinks(deps, relation.collection, copy, (field) => field === junctionField);
   copyNestedRelations(deps, relation.collection, copy, edited);
   referenceJunctionTarget(deps, relation, copy);
   return copy;
@@ -530,16 +559,22 @@ function withoutKeys(deps: CopyDeps, collection: string, source: Record<string, 
  * Copy of a block item that exists only in this form (new, duplicated or staged by a version): native
  * "Save as Copy" with nothing loaded - its data are the edits, kept as staged (R36 #9: a new related
  * item stays a nested create, an existing one is linked, see placeEdited), only existing related rows
- * never reach the copy (B1).
+ * never reach the copy (B1). `skipped` names the unique links left out (final review #5).
  */
-export function buildLocalItemCopy(itemDeps: ItemCopyDeps, collection: string, source: Record<string, unknown>): Record<string, unknown> {
+export function buildLocalItemCopyResult(itemDeps: ItemCopyDeps, collection: string, source: Record<string, unknown>): ItemCopyResult {
   const deps = forOneCopy(itemDeps);
   const item = withoutKeys(deps, collection, deepClone(source));
   placeObjects(deps, collection, item, placeEdited);
+  dropUniqueLinks(deps, collection, item);
   dropUnresolved(deps, collection, item);
   copyRelations(deps, collection, item, {});
   addCopySuffix(deps, collection, item);
-  return item;
+  return { item, skipped: [...deps.leftOut] };
+}
+
+/** The item of buildLocalItemCopyResult */
+export function buildLocalItemCopy(itemDeps: ItemCopyDeps, collection: string, source: Record<string, unknown>): Record<string, unknown> {
+  return buildLocalItemCopyResult(itemDeps, collection, source).item;
 }
 
 export async function buildItemCopy(
@@ -576,11 +611,12 @@ export async function buildItemCopy(
   for (const key of edited) item[key] = deepClone(unsavedEdits[key]);
   // Linking is applied again to the edited relations: a copy never carries edits of shared records (G2-2 #3)
   placeObjects(deps, collection, item, placeEdited, (field) => edited.has(field));
+  dropUniqueLinks(deps, collection, item);
   const dropped = dropUnresolved(deps, collection, item);
 
   // Unreadable relations are left out of the copy
   copyRelations(deps, collection, item, loaded, skipped);
   addCopySuffix(deps, collection, item);
 
-  return { item, skipped: [...new Set([...skipped, ...dropped, ...unlinked])] };
+  return { item, skipped: [...new Set([...skipped, ...dropped, ...unlinked, ...deps.leftOut])] };
 }

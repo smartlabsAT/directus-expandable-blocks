@@ -89,7 +89,7 @@ interface CollectionFilter {
 interface FieldLike {
   field: string;
   type?: string;
-  schema?: { has_auto_increment?: boolean } | null;
+  schema?: { has_auto_increment?: boolean; is_unique?: boolean | null } | null;
   meta?: { special?: string[] | null } | null;
 }
 
@@ -148,6 +148,22 @@ export function hasGeneratedKey(deps: ItemCopyDeps, collection: string): boolean
 export function autoFields(deps: ItemCopyDeps, collection: string): string[] {
   return fieldsOf(deps, collection)
     .filter((field) => specialsOf(field).some((special) => AUTO_SPECIALS.includes(special)))
+    .map((field) => field.field);
+}
+
+/**
+ * Relational fields of a collection whose column is unique (fields store schema.is_unique): an m2o or file
+ * field holding a one-to-one link, such as an `seo_id`. A copy linking the same item would make the save fail
+ * on the unique column (final review #5). The primary key is never one of them.
+ */
+export function uniqueRelationalFields(deps: ItemCopyDeps, collection: string): string[] {
+  const primaryKeyField = deps.getPrimaryKeyField(collection);
+  const relationFields = new Set(deps.getRelationsForCollection(collection)
+    .filter((relation) => relation.collection === collection)
+    .map((relation) => relation.field));
+  return fieldsOf(deps, collection)
+    .filter((field) => field.schema?.is_unique === true && field.field !== primaryKeyField &&
+      (relationFields.has(field.field) || isRelationalField(field)))
     .map((field) => field.field);
 }
 

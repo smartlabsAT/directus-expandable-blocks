@@ -6,7 +6,7 @@ import { createNotificationHelpers } from '../utils/notifications';
 import { deepClone, deepEqual, setLoadingState, clearLoadingState } from '../utils/state-helpers';
 import { RelationChecker, createUncheckedUsageInfo } from '../services/RelationChecker';
 import { createApiClient } from '../services/api-client';
-import { buildItemCopy, buildLocalItemCopy, type ItemCopyDeps } from '../services/item-copy';
+import { buildItemCopy, buildLocalItemCopyResult, type ItemCopyDeps } from '../services/item-copy';
 import { diffItemFields, isAllowedCollection, keyString, rowIdsInUse, uniqueRowId } from '../utils/m2a-changes';
 import { isSameTarget, type ItemTarget } from '../utils/m2a-patch';
 import { isFirstDraftSave } from '../utils/content-version';
@@ -77,10 +77,13 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     };
   }
 
-  /** Tell the user which relations could not be copied */
+  /**
+   * Tell the user which relations could not be copied: the role cannot read them (or the key of a related
+   * item), or a unique m2o would link the original's one-to-one item (final review #5)
+   */
   function notifySkippedRelations(skipped: string[]): void {
     if (skipped.length > 0) {
-      notifyWarning('Copied without some relations', `No access to: ${skipped.join(', ')}`);
+      notifyWarning('Copied without some relations', `Left out: ${skipped.join(', ')}`);
     }
   }
 
@@ -441,7 +444,9 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         notifySkippedRelations(skipped);
       } else {
         // Item that exists only here: copied from its data, never with keys of existing related rows
-        itemCopy = buildLocalItemCopy(copyDeps(), collection, actualItem as ItemRecord) as ItemRecord;
+        const { item: copied, skipped } = buildLocalItemCopyResult(copyDeps(), collection, actualItem as ItemRecord);
+        itemCopy = copied as ItemRecord;
+        notifySkippedRelations(skipped);
       }
       if (!stillEditable('duplicate the block', scope)) return;
       if (!stillPreparedFor(item, 'duplicate the block', { needsClearTarget: true, target: preparedTarget })) return;

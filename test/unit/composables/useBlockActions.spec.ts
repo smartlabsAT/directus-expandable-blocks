@@ -472,6 +472,24 @@ describe('useBlockActions', () => {
       expect(ctx.state.items.value[3].item).toEqual({ title: 'Linked edited (Copy)' });
     });
 
+    it('tells which unique link a copy of an unsaved block left out (final review #5)', async () => {
+      ctx.deps.stores.relationsStore = {
+        getRelationsForCollection: vi.fn(() => [{ collection: 'content_text', field: 'seo_id', related_collection: 'seo', meta: {} }])
+      };
+      ctx.deps.stores.fieldsStore = {
+        getFieldsForCollection: vi.fn(() => [{ field: 'seo_id', type: 'integer', schema: { is_unique: true }, meta: { special: ['m2o'] } }])
+      };
+      const unsaved = { id: 'new_1', collection: 'content_text', item: { title: 'Draft', seo_id: 3 } };
+      ctx.state.items.value.push(unsaved);
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(unsaved, 2);
+
+      expect(ctx.state.items.value[3].item).toEqual({ title: 'Draft (Copy)' });
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'Left out: seo_id');
+    });
+
     it('never copies keys of related rows from an unsaved block', async () => {
       ctx.deps.stores.relationsStore = {
         getRelationsForCollection: vi.fn(() => [
@@ -623,7 +641,8 @@ describe('useBlockActions', () => {
 
       await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
 
-      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'No access to: translations');
+      // The fields left out are named without a reason: no access, a missing key or a unique link (final review #5)
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'Left out: translations');
     });
 
     it('keeps the list unchanged when copying fails', async () => {

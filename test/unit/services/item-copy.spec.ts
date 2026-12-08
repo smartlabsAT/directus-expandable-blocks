@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { get, merge, set } from 'lodash-es';
-import { buildItemCopy, buildLocalItemCopy, applyO2MDelta } from '@/services/item-copy';
+import { buildItemCopy, buildLocalItemCopy, buildLocalItemCopyResult, applyO2MDelta } from '@/services/item-copy';
 import { logWarn } from '@/utils/logger-wrapper';
 
 vi.mock('@/utils/logger-wrapper', async (importOriginal) => ({
@@ -282,6 +282,67 @@ describe('M2O relations of a copy are linked by key (#2)', () => {
     const d = withM2o({ id: 1, title: 'x', author: 4 });
     // A keyed object of the edits is an existing item: linked, the copy never carries its edits
     expect((await buildItemCopy(d, 'headline', 1, { author: { aid: 9, name: 'n' } })).item.author).toBe(9);
+  });
+});
+
+describe('a unique m2o - a real one-to-one link - is left out of copies (final review #5)', () => {
+  /** headline.seo_id is unique (a 1:1 SEO row), headline.author is not; nested blocks hold their own unique seo_id */
+  const uniqueFields: Record<string, unknown[]> = {
+    headline: [
+      ...fields,
+      { field: 'seo_id', type: 'integer', schema: { is_unique: true }, meta: { special: ['m2o'] } },
+      { field: 'author', type: 'integer', schema: { is_unique: false }, meta: { special: ['m2o'] } },
+    ],
+    content_text: [
+      { field: 'id', type: 'integer', schema: { is_primary_key: true, has_auto_increment: true }, meta: {} },
+      { field: 'seo_id', type: 'integer', schema: { is_unique: true }, meta: { special: ['m2o'] } },
+    ],
+  };
+  const uniqueRelations = [
+    ...relations,
+    { collection: 'headline', field: 'seo_id', related_collection: 'seo', meta: {} },
+    { collection: 'headline', field: 'author', related_collection: 'authors', meta: {} },
+    { collection: 'content_text', field: 'seo_id', related_collection: 'seo', meta: {} },
+    { collection: 'headline_blocks', field: 'headline_id', related_collection: 'headline', meta: { one_field: 'blocks', junction_field: 'item' } },
+    { collection: 'headline_blocks', field: 'item', related_collection: null, meta: { one_collection_field: 'collection', junction_field: 'headline_id' } },
+  ];
+  const withUnique = (item: Record<string, unknown>, duplicationFields: string[] | null = null) => ({
+    ...deps(item, duplicationFields),
+    getFields: (collection: string) => uniqueFields[collection] ?? [],
+    getRelationsForCollection: () => uniqueRelations,
+  });
+
+  it('leaves out a loaded unique m2o - an expanded object or a bare key - and reports it; a plain m2o stays linked', async () => {
+    const expanded = await buildItemCopy(withUnique({ id: 1, title: 'x', seo_id: { id: 3, title: 'SEO' }, author: 4 }, ['title', 'seo_id.*', 'author']), 'headline', 1, {});
+    const bare = await buildItemCopy(withUnique({ id: 1, title: 'x', seo_id: 3, author: 4 }), 'headline', 1, {});
+
+    // Linking the same SEO row would make the save fail on the unique column
+    for (const copy of [expanded, bare]) expect(copy).toEqual({ item: { title: 'x (Copy)', author: 4 }, skipped: ['seo_id'] });
+  });
+
+  it('leaves out an existing item the unsaved edits link there, but creates a new one they hold', async () => {
+    const linked = await buildItemCopy(withUnique({ id: 1, title: 'x' }), 'headline', 1, { seo_id: { id: 7, title: 'Other' } });
+    const created = await buildItemCopy(withUnique({ id: 1, title: 'x' }), 'headline', 1, { seo_id: { title: 'New SEO' } });
+
+    expect(linked).toEqual({ item: { title: 'x (Copy)' }, skipped: ['seo_id'] });
+    expect(created).toEqual({ item: { title: 'x (Copy)', seo_id: { title: 'New SEO' } }, skipped: [] });
+  });
+
+  it('leaves it out of a nested block copied with the item, and reports it', async () => {
+    const d = withUnique({ id: 1, title: 'x', blocks: [{ id: 9, headline_id: 1, collection: 'content_text', item: { id: 5, seo_id: 3 } }] },
+      ['title', 'blocks.*', 'blocks.item:content_text.*']);
+
+    const { item, skipped } = await buildItemCopy(d, 'headline', 1, {});
+
+    expect(item).toEqual({ title: 'x (Copy)', blocks: created([{ collection: 'content_text', item: {} }]) });
+    expect(skipped).toEqual(['seo_id']);
+  });
+
+  it('leaves it out of a copy of an unsaved block, and reports it', () => {
+    const source = { id: 'new_1', title: 'L', seo_id: 3, author: 4 };
+
+    expect(buildLocalItemCopyResult(withUnique({}), 'headline', source)).toEqual({ item: { title: 'L (Copy)', author: 4 }, skipped: ['seo_id'] });
+    expect(buildLocalItemCopy(withUnique({}), 'headline', source)).toEqual({ title: 'L (Copy)', author: 4 });
   });
 });
 
