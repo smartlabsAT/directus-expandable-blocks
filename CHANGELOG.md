@@ -12,7 +12,7 @@ the user cannot see and the content of other pages are no longer touched. Requir
 are checked, copies are built like Directus' "Save as Copy", deleting is explicit and finds
 where an item is used through Directus' own relations, item permission rules are respected,
 every style is scoped to the extension, and the extension runs on Directus 11 and 12.
-Tested on Directus 11.17.4 and 12.7.0.
+Tested on Directus 11.11.0, 11.17.4 and 12.7.0.
 
 ### Upgrade notes
 - **New field value format**: the interface writes the same `{ create, update, delete }`
