@@ -509,7 +509,12 @@ configurations, rare combinations, and finally pasted raw values and API use.
   collection to a block collection that has a reverse (One-to-Many) field on the block
   collection is taken for the block's own child rows: the usage badges and the "Add Existing"
   selector do not count it. The delete dialog does check it and lists its items grouped per
-  relation, with one acknowledgement each.
+  relation, with one acknowledgement each ("at least N items" when the server cut the answer
+  off).
+- **Content versions of block collections**: if content versions are enabled for a block
+  collection, a saved version of any of its blocks - also through the block's own translations
+  or child items - makes "Delete permanently" in that collection ask to confirm on your own
+  risk.
 
 #### Rare combinations
 - **Links made during a permanent delete**: a link to the item created after the last usage
@@ -570,6 +575,9 @@ configurations, rare combinations, and finally pasted raw values and API use.
   single-item check usually gives the full answer.
 - **Cached usage answers**: with Directus' HTTP cache on, without automatic purging, behind a
   proxy that strips the app's referer, a usage answer can be stale.
+- **Version check on very large data models**: the check for saved versions sends one long
+  list of collections; if a proxy limits the URL length, the check fails and "Delete
+  permanently" asks to confirm on your own risk.
 
 #### Pasted raw values and API
 - **Staged values the interface cannot show**: a block that a pasted raw value or an
