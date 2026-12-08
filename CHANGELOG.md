@@ -4,7 +4,7 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-10-27
+## [1.4.0] - 2026-12-08
 
 Data-safety, styling and Directus 12 release. The block list now saves only what was
 changed, the way Directus' own Many-to-Any interface does: edits of other editors, blocks
@@ -12,7 +12,7 @@ the user cannot see and the content of other pages are no longer touched. Requir
 are checked, copies are built like Directus' "Save as Copy", deleting is explicit and finds
 where an item is used through Directus' own relations, item permission rules are respected,
 every style is scoped to the extension, and the extension runs on Directus 11 and 12.
-Tested on Directus <!-- TODO(G5): tested versions -->.
+Tested on Directus 11.17.4 and 12.7.0.
 
 ### Upgrade notes
 - **New field value format**: the interface writes the same `{ create, update, delete }`
@@ -184,9 +184,10 @@ Tested on Directus <!-- TODO(G5): tested versions -->.
   another item, or to a collection the relation does not allow, a singleton or none, is passed
   on unchanged and shown read-only with only "Unassign" and Discard - edits never reach the
   item loaded before.
-- **Switching versions** reloads the blocks every time, also when the field value stays the
-  same, so a removal stored in one version is never applied in another and a failed load in
-  one version does not lock the others.
+- **Switching versions** reloads the blocks when the field holds a pre-1.4 key list that the
+  version has to explain, so a removal stored in one version is never applied in another and a
+  failed load in one version does not lock the others. Directus 12's switch of an edited
+  published item to its draft keeps the blocks as they are: no reload, and the cursor stays.
 - **Key lists in versions**: a version saved with 1.3.x can hold a plain list of block keys.
   It is matched against Directus' version record, and a list that cannot be matched or read
   locks the field with a notice instead of saving a wrong removal. A nested field never reads
@@ -301,7 +302,8 @@ Tested on Directus <!-- TODO(G5): tested versions -->.
   one, and each Expandable Blocks field on the page sends its own. The delete dialog sends the
   same requests for its block, plus one content-version lookup and one title request per
   collection of the places found, and repeats them right before "Delete permanently" - so the
-  check can take a second or so.
+  check typically takes well under a second (0.1 - 0.25 s measured on a page with a few
+  Many-to-Any junctions).
 - **Item permissions** with an item filter are read with one request per block item, at most
   four at a time per field, and kept until the blocks are loaded again.
 - **Large lists**: the unsaved-changes markers recomputed the block order for every block on
@@ -431,6 +433,14 @@ configurations, rare combinations, and finally pasted raw values and API use.
 - **Discard in content versions and drafts**: Discard on a block returns it to the main
   item's state, so the changes the version or draft holds for that block - junction fields
   such as a visibility toggle included - are removed as well.
+- **Directus 12: "Delete permanently" creates a draft**: the first "Delete permanently" (or any
+  block change) on a published item of a versioned collection creates a draft, like any edit.
+  While a draft exists, later "Delete permanently" checks ask administrators to confirm on
+  their own risk too ("A saved content version may still use it").
+- **Directus 12: sort of a first new block**: a new block created as the very first edit of a
+  published item (the edit that creates the draft) is stored in the draft without a sort value.
+  It appears at the end of the list, where new blocks are added anyway, and any reorder writes
+  all sort values.
 - **Places without a title**: the usage lists show a place's title only when its collection
   has a simple display template or a title-like field; otherwise they show "collection #key".
 - **"Select all" in the item selector** counts items selected on other pages too, like
@@ -466,7 +476,7 @@ configurations, rare combinations, and finally pasted raw values and API use.
   forms use the collection's field permissions, and the server enforces the rest on save.
 - **Items saved in the edit drawer**: after an item is saved in the "Add Existing" edit
   drawer, a block on the page that shows the same item keeps showing its previous data until
-  the blocks are loaded again.
+  the page is reloaded.
 - **Reverse field of a Many-to-One**: a Many-to-One from another collection to a block
   collection that has a reverse (One-to-Many) field on the block collection is taken for the
   block's own child rows and not checked as usage; its rows show in that field of the block's
@@ -497,7 +507,7 @@ configurations, rare combinations, and finally pasted raw values and API use.
   for any reason; the warning names missing read permission as the likely cause.
 - **Editing right after a version switch**: an edit made before the item of the new version
   has loaded can carry the previous version's block changes into it - wait until the item has
-  loaded. Directus' own Many-to-Any interface most likely has the same window.
+  loaded.
 - **Locked lists in content versions**: a list whose stored blocks cannot be matched in the
   version is locked with a notice - a 1.3.x key list the version record does not explain, a
   nested Expandable Blocks field whose key list differs from its loaded rows (e.g. more nested
@@ -512,6 +522,9 @@ configurations, rare combinations, and finally pasted raw values and API use.
 - **Reloads while working**: when the blocks reload (a version switch, a value changed
   elsewhere), the list is read-only for one round trip - a focused input can lose focus - and
   an open dialog or drawer refuses its action ("Blocks were reloaded"); repeat it.
+- **Duplicate during the first edit**: a Duplicate or "Add Existing → Copy" that is still being
+  prepared when the first edit moves the item to its draft is refused with "Blocks were
+  reloaded" - repeat it.
 - **Failed writes are not repeated**: a delete, copy or drawer save that fails - also one
   whose answer was lost - is not sent again automatically; start it again (a delete with a new
   usage check).
