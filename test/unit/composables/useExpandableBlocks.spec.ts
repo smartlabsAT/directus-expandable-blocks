@@ -142,9 +142,11 @@ vi.mock('@/utils/logger-wrapper', () => ({
   }))
 }))
 
-vi.mock('@/utils/helpers', () => ({
+vi.mock('@/utils/helpers', async (importOriginal) => ({
   deepClone: vi.fn((obj) => JSON.parse(JSON.stringify(obj))),
-  deepEqual: vi.fn((a, b) => JSON.stringify(a) === JSON.stringify(b))
+  deepEqual: vi.fn((a, b) => JSON.stringify(a) === JSON.stringify(b)),
+  // The maxBlocks rule stays real
+  remainingBlockCapacity: (await importOriginal<typeof import('@/utils/helpers')>()).remainingBlockCapacity
 }));
 
 vi.mock('@/utils/validation', () => ({

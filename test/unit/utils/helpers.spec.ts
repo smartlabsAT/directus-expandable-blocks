@@ -6,6 +6,7 @@ import {
   getLinkedItemRef,
   isNewItem,
   parseAllowedCollections,
+  remainingBlockCapacity,
   deepClone
 } from '@/utils/helpers';
 
@@ -382,4 +383,16 @@ describe('helpers', () => {
     });
   });
 
+});
+
+describe('remainingBlockCapacity (maxBlocks)', () => {
+  it('is unlimited without a positive maxBlocks', () => {
+    for (const maxBlocks of [null, undefined, 0, -1]) expect(remainingBlockCapacity(maxBlocks, 5)).toBe(Infinity);
+  });
+
+  it('counts the blocks still allowed, never below zero', () => {
+    expect(remainingBlockCapacity(3, 1)).toBe(2);
+    expect(remainingBlockCapacity(3, 3)).toBe(0);
+    expect(remainingBlockCapacity(3, 4)).toBe(0);
+  });
 });

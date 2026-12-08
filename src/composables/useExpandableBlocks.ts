@@ -3,7 +3,7 @@ import { useRoute } from 'vue-router';
 import { useApi, useStores } from '@directus/extensions-sdk';
 import { M2AHelper, type M2AFieldInfo } from '../utils/m2a-helper';
 import type { M2ARelationConfig } from '../utils/m2a-relation';
-import { deepEqual, getLinkedItemRef } from '../utils/helpers';
+import { deepEqual, getLinkedItemRef, remainingBlockCapacity } from '../utils/helpers';
 import { isExistingLink, isItemObject } from '../utils/validation';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { DEFAULT_PRIMARY_KEY_FIELD, relatedCollectionResolver } from '../utils/m2a-relation';
@@ -203,11 +203,7 @@ export function useExpandableBlocks(
     return value;
   });
 
-  const canAddMoreBlocks = computed(() => {
-    const maxBlocks = mergedOptions.value?.maxBlocks;
-    if (!maxBlocks || maxBlocks <= 0) return true;
-    return items.value.length < maxBlocks;
-  });
+  const canAddMoreBlocks = computed(() => remainingBlockCapacity(mergedOptions.value?.maxBlocks, items.value.length) > 0);
 
   /** Fields Directus fills itself on save in a collection */
   const getAutoFields = (collection: string): ReadonlySet<string> =>

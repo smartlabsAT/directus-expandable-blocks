@@ -8,6 +8,15 @@ import { isTemporaryId } from './validation';
 import { DEFAULT_PRIMARY_KEY_FIELD } from './m2a-relation';
 
 /**
+ * How many more blocks a field takes under its `maxBlocks` option; Infinity without a limit (unset, 0 or
+ * negative)
+ */
+export function remainingBlockCapacity(maxBlocks: number | null | undefined, blockCount: number): number {
+  if (!maxBlocks || maxBlocks <= 0) return Infinity;
+  return Math.max(0, maxBlocks - blockCount);
+}
+
+/**
  * Common fields that typically contain the title/name of an item
  * Used for consistent title extraction across the codebase
  */

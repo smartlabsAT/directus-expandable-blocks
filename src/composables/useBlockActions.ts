@@ -1,4 +1,4 @@
-import { getActualItem, getItemCollection } from '../utils/helpers';
+import { getActualItem, getItemCollection, remainingBlockCapacity } from '../utils/helpers';
 import { logAction, logDebug, logWarn, logEvent, logError } from '../utils/logger-wrapper';
 import { isItemObject, isValidPrimaryKey, isValidCollection, isExistingLink } from '../utils/validation';
 import { getUserFriendlyErrorMessage } from '../utils/error-helpers';
@@ -572,6 +572,19 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   }
 
   /**
+   * Refuses a selection of "Add Existing" larger than the blocks the field still takes (maxBlocks): nothing
+   * is added, the user is told how many fit (final review #8). The "Add Existing" button is offered only
+   * while one more block fits; several selected items could exceed the limit.
+   */
+  function refusedOverCapacity(count: number): boolean {
+    const remaining = remainingBlockCapacity(mergedOptions.value?.maxBlocks, items.value.length);
+    if (count <= remaining) return false;
+    logWarn('Selection exceeds maxBlocks - nothing added', { count, remaining });
+    notifyWarning('Too many items selected', `You can add ${remaining} more block(s).`);
+    return true;
+  }
+
+  /**
    * Add junction entries to the items list and emit changes
    */
   function addItemsToList(
@@ -633,6 +646,8 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
 
     const uniqueItems = selectedItems.filter(item => !alreadyLinkedIds.has(String(item[pkField])));
     const skipped = selectedItems.length - uniqueItems.length;
+    // Items already linked are not added: only the others count against maxBlocks
+    if (refusedOverCapacity(uniqueItems.length)) return;
 
     if (skipped > 0) {
       notifyWarning('Duplicates Skipped', `${skipped} item(s) already linked, skipped.`);
@@ -694,6 +709,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     if (!selectedItems || selectedItems.length === 0) {
       return;
     }
+    if (refusedOverCapacity(selectedItems.length)) return;
 
     const pkField = getItemPrimaryKeyField(collection);
     logAction('addAsNewItems', {
@@ -725,6 +741,8 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       );
     }
     if (copies.length === 0) return;
+    // The list may have grown while the copies were built
+    if (refusedOverCapacity(copies.length)) return;
     notifySkippedRelations([...skipped]);
 
     // Create junction entries for the prepared copies

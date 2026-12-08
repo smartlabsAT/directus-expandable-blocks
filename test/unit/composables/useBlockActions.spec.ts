@@ -7,10 +7,12 @@ import { getActualItem } from '@/utils/helpers';
 import { RelationChecker } from '@/services/RelationChecker';
 
 // Mock dependencies
-vi.mock('@/utils/helpers', () => ({
+vi.mock('@/utils/helpers', async (importOriginal) => ({
   deepClone: vi.fn((obj) => JSON.parse(JSON.stringify(obj))),
   getActualItem: vi.fn((item) => item.item || item),
   getItemCollection: vi.fn((item) => item.collection),
+  // The maxBlocks rule stays real
+  remainingBlockCapacity: (await importOriginal<typeof import('@/utils/helpers')>()).remainingBlockCapacity,
   TITLE_FIELDS: ['title', 'name', 'headline'],
   METADATA_FIELDS: ['id', 'status', 'sort'],
 }));
@@ -1522,6 +1524,54 @@ describe('useBlockActions', () => {
       actions.addExistingItems('manual', [{ id: 11, title: 'Manual 11' }]);
 
       expect(ctx.state.items.value.map((row) => `${row.collection}/${row.item?.id}`)).toEqual(['content_text/11', 'manual/11']);
+    });
+
+    describe('maxBlocks (final review #8)', () => {
+      const warnings = async () => {
+        const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+        return createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning;
+      };
+
+      beforeEach(() => {
+        ctx.state.items = ref([{ id: 10, collection: 'content_text', item: { id: 42, title: 'Existing' } }]);
+        ctx.ui.mergedOptions.value.maxBlocks = 2;
+      });
+
+      it('refuses a selection larger than the remaining capacity and adds nothing - linked or copied', async () => {
+        const actions = useBlockActions(ctx);
+        const selection = [{ id: 98, title: 'A' }, { id: 99, title: 'B' }];
+
+        actions.addExistingItems('content_text', selection);
+        await actions.addAsNewItems('content_text', selection);
+
+        expect(ctx.state.items.value).toHaveLength(1);
+        expect(mockBuildItemCopy).not.toHaveBeenCalled();
+        expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+        const notifyWarning = await warnings();
+        expect(notifyWarning).toHaveBeenCalledTimes(2);
+        expect(notifyWarning).toHaveBeenCalledWith('Too many items selected', 'You can add 1 more block(s).');
+      });
+
+      it('adds a selection that fits; items already linked do not count', async () => {
+        const actions = useBlockActions(ctx);
+
+        actions.addExistingItems('content_text', [{ id: 42, title: 'Existing' }, { id: 99, title: 'B' }]);
+
+        expect(ctx.state.items.value.map((row) => row.item?.id)).toEqual([42, 99]);
+      });
+
+      it('refuses copies that no longer fit once they are built (the list grew meanwhile)', async () => {
+        mockBuildItemCopy.mockImplementationOnce(async () => {
+          ctx.state.items.value = [...ctx.state.items.value, { id: 'new_x', collection: 'content_text', item: { title: 'Added meanwhile' } }];
+          return { item: { title: 'A (Copy)' }, skipped: [] };
+        });
+        const actions = useBlockActions(ctx);
+
+        await actions.addAsNewItems('content_text', [{ id: 98, title: 'A' }]);
+
+        expect(ctx.state.items.value.map((row) => row.id)).toEqual([10, 'new_x']);
+        expect(await warnings()).toHaveBeenCalledWith('Too many items selected', 'You can add 0 more block(s).');
+      });
     });
 
     describe('duplicate check against the real block state (R30 #5)', () => {
