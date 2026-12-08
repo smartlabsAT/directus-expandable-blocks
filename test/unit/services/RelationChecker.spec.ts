@@ -10,6 +10,7 @@ import {
 import { USAGE_RETRY_DEFAULT_DELAY_MS, type ItemUsageEntry } from '@/services/usage-service';
 import {
   createFakeUsageApi,
+  requestedItemKeys,
   HTTP_FORBIDDEN,
   HTTP_SERVER_ERROR,
   type FakeUsageApiOptions,
@@ -210,6 +211,24 @@ describe('RelationChecker', () => {
         totalCount: 1,
         locations: [expect.objectContaining({ collection: PAGE_COLLECTION, id: PAGE_ID, field: 'content' })]
       });
+    });
+
+    it('lists the places a cut-off answer found, each to acknowledge, with check-failed (final review #6)', async () => {
+      const elsewhere: UsageLocationFixture[] = [60, 61, 62].map((id) => ({ id, collection: PAGE_COLLECTION, field: 'content' }));
+      const { fake, checker } = checkerFor({ usageByKey: { 'content_text:1': elsewhere } });
+      const get = fake.api.get;
+      // The server's QUERY_LIMIT_MAX cut the answer: two of the three matching rows came back
+      fake.api.get = vi.fn(async (url: string, config?: any) => {
+        const answer: any = await get(url, config);
+        return requestedItemKeys(config).length > 0
+          ? { ...answer, data: { ...answer.data, data: answer.data.data.slice(0, 2) } }
+          : answer;
+      }) as typeof get;
+
+      const result = await checker.checkItemUsage('content_text', 1, null);
+
+      expect(result).toMatchObject({ hasUncheckedUsage: true, uncheckedReason: 'check-failed', totalCount: 2, canDelete: false });
+      expect(result.locations.map((location) => location.id)).toEqual([60, 61]);
     });
 
     it('flags check-failed without a request when the relations of the data model are not known', async () => {

@@ -318,20 +318,31 @@ describe('UsageService', () => {
       expect((await service.fetchUsage([text])).get('content_text:1')).toEqual({ status: 'unverified', reason: 'forbidden', locations: [] });
     });
 
-    it('reports rows cut off by the server\'s QUERY_LIMIT_MAX (limit -1 is capped) as unverified', async () => {
+    it('reports rows cut off by the server\'s QUERY_LIMIT_MAX (limit -1 is capped) as unverified, keeping the rows found as places (final review #6)', async () => {
       const rows = [1, 2, 3].map((page) => junctionRow('pages', page, text, page));
       const { service } = serviceFor({ tables: { pages_content: rows }, queryLimitMax: 2 });
 
-      expect((await service.fetchUsage([text])).get('content_text:1')).toEqual({ status: 'unverified', reason: 'error', locations: [] });
+      expect((await service.fetchUsage([text])).get('content_text:1')).toEqual({
+        status: 'unverified',
+        reason: 'error',
+        locations: [
+          { collection: 'pages', id: 1, field: 'content', junction_id: 1, sort: 1 },
+          { collection: 'pages', id: 2, field: 'content', junction_id: 2, sort: 1 }
+        ]
+      });
     });
 
-    it('does not trust rows without the count of all matching rows (no filter_count) (internal review #3)', async () => {
+    it('does not trust rows without the count of all matching rows (no filter_count) - they stay listed (internal review #3, final review #6)', async () => {
       const { fake, service } = serviceFor();
       fake.api.get.mockResolvedValueOnce({ status: 200, data: { data: [junctionRow('pages', 5, text, 10)] } });
       const empty = serviceFor();
       empty.fake.api.get.mockResolvedValueOnce({ status: 200, data: { data: [] } });
 
-      expect((await service.fetchUsage([text])).get('content_text:1')).toEqual({ status: 'unverified', reason: 'error', locations: [] });
+      expect((await service.fetchUsage([text])).get('content_text:1')).toEqual({
+        status: 'unverified',
+        reason: 'error',
+        locations: [{ collection: 'pages', id: 5, field: 'content', junction_id: 10, sort: 1 }]
+      });
       expect((await empty.service.fetchUsage([text])).get('content_text:1')).toEqual(verified([]));
     });
 

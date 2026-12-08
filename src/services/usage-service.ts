@@ -142,10 +142,17 @@ interface UsageResponseBody {
   meta?: { filter_count?: unknown };
 }
 
-/** The answer to the usage request of one reference for some items: its rows, or why there are none */
-type ReferenceAnswer =
-  | { reference: UsageReference; items: ItemRef[]; rows: unknown[] }
-  | { reference: UsageReference; items: ItemRef[]; failure: UsageFailureReason };
+/**
+ * The answer to the usage request of one reference for some items: the rows it returned and, when they are
+ * not the complete answer, why (a failed request returns none; rows cut off by the server's limit are kept
+ * - final review #6)
+ */
+interface ReferenceAnswer {
+  reference: UsageReference;
+  items: ItemRef[];
+  rows: unknown[];
+  failure?: UsageFailureReason;
+}
 
 /** Stable cache key of an item. */
 export function usageKey(ref: ItemRef): string {
@@ -259,10 +266,9 @@ function entriesFromAnswers(items: ItemRef[], answers: ReferenceAnswer[], comple
 
   for (const answer of answers) {
     const requestedKeys = new Set(answer.items.map(usageKey));
-    if ('failure' in answer) {
-      requestedKeys.forEach((key) => fail(key, answer.failure));
-      continue;
-    }
+    const { failure } = answer;
+    if (failure) requestedKeys.forEach((key) => fail(key, failure));
+    // The rows of an incomplete answer are usages all the same: listed, each to acknowledge (#5, final review #6)
     for (const row of answer.rows) {
       const reading = readUsageRow(answer.reference, row);
       if (reading.kind === 'unreadable') {
@@ -461,7 +467,7 @@ export class UsageService {
       const { path, params } = usageRequest(reference, items);
       const body = await this.getWithRetry(path, params);
       const rows = rowsOf(body?.data, reference.primaryKeyField);
-      if (!rows) return { reference, items, failure: 'error' };
+      if (!rows) return { reference, items, rows: [], failure: 'error' };
       // The server caps limit=-1 at its QUERY_LIMIT_MAX: rows left out are usages nobody saw. Without the
       // count of all matching rows, rows that came back cannot be known to be all of them.
       const matching = body?.meta?.filter_count === undefined || body?.meta?.filter_count === null
@@ -473,7 +479,7 @@ export class UsageService {
           rowCount: rows.length,
           matching
         });
-        return { reference, items, failure: 'error' };
+        return { reference, items, rows, failure: 'error' };
       }
       return { reference, items, rows };
     } catch (error: unknown) {
@@ -485,7 +491,7 @@ export class UsageService {
         status: statusOf(error),
         reason: failure
       });
-      return { reference, items, failure };
+      return { reference, items, rows: [], failure };
     }
   }
 
