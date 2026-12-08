@@ -26,6 +26,8 @@ const JUNCTION_PATH = '/items/pages_content_blocks';
 interface FixtureOptions {
   /** Junction rows the API returns, in API shape ({ id, collection, item, sort }) */
   baselineRows?: Record<string, unknown>[];
+  /** The number of junction rows matching the filter the API reports (meta.filter_count); none when unset */
+  baselineFilterCount?: number;
   /** Items returned for GET /items/<collection>, keyed by collection */
   linkedItems?: Record<string, Record<string, unknown>[]>;
   /** The first junction request stays pending until resolveFirst() is called */
@@ -67,7 +69,8 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
             rejectFirst = reject;
           });
         }
-        return { data: { data: fixture.baselineRows ?? [] } };
+        const meta = fixture.baselineFilterCount === undefined ? {} : { meta: { filter_count: fixture.baselineFilterCount } };
+        return { data: { data: fixture.baselineRows ?? [], ...meta } };
       }
       if (url === '/versions') {
         if (fixture.versionFails) throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
@@ -102,6 +105,7 @@ function createM2AFixture(fixture: FixtureOptions = {}) {
       isReloading: state.isReloading,
       loadFailed: state.loadFailed,
       versionLocked: state.versionLocked,
+      listTruncated: state.listTruncated,
       baseline: state.baseline
     },
     stateFns: {
@@ -486,6 +490,47 @@ describe('useM2AData', () => {
 
         expect(api.get).not.toHaveBeenCalledWith('/versions', expect.anything());
         expect(state.loadFailed.value).toBe(true);
+      });
+    });
+
+    describe('a list the server cuts at QUERY_LIMIT_MAX (final review #2)', () => {
+      const TRUNCATED_TEXT = 'This field holds more blocks than the server returns at once (QUERY_LIMIT_MAX) - it cannot be edited safely here.';
+      const notices = (ctx: ExpandableBlocksContext) =>
+        (ctx.deps.stores.notificationsStore.add as ReturnType<typeof vi.fn>).mock.calls.map(([notice]) => notice);
+
+      it('asks for the number of matching rows with the junction load', async () => {
+        const { m2aData, api } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], baselineFilterCount: 2 });
+
+        await m2aData.reload(undefined);
+
+        const [, config] = api.get.mock.calls.find(([url]) => url === JUNCTION_PATH)!;
+        expect(String((config as { params: { meta: string } }).params.meta).split(',')).toContain('filter_count');
+      });
+
+      it('locks the list when fewer rows came back than match: a cut list would be taken for the whole one', async () => {
+        // A 1.3.x version removed the third block; the server returns two of three rows
+        const { m2aData, state, ctx, emit } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], baselineFilterCount: 3 });
+
+        await m2aData.reload([1, 2]);
+
+        expect(state.loadFailed.value).toBe(true);
+        expect(state.listTruncated.value).toBe(true);
+        expect(state.versionLocked.value).toBe(false);
+        expect(notices(ctx)).toEqual([expect.objectContaining({ type: 'warning', text: TRUNCATED_TEXT })]);
+        state.emitCurrentState('test');
+        expect(emit).not.toHaveBeenCalled();
+      });
+
+      it('loads the list when every matching row came back, and unlocks it again', async () => {
+        const { m2aData, state, ctx } = createM2AFixture({ baselineRows: [ROW_A, ROW_B], baselineFilterCount: 3 });
+        await m2aData.reload(undefined);
+
+        (ctx.deps.api.get as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => ({ data: { data: [ROW_A, ROW_B], meta: { filter_count: 2 } } }));
+        await m2aData.reload(undefined);
+
+        expect(state.loadFailed.value).toBe(false);
+        expect(state.listTruncated.value).toBe(false);
+        expect(state.items.value).toHaveLength(2);
       });
     });
 

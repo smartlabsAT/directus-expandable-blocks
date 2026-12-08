@@ -87,6 +87,11 @@ export function useBlockState(options: BlockStateOptions) {
    * edited (R44) - a reload of the page does not change that (see useM2AData.reload)
    */
   const versionLocked = ref(false);
+  /**
+   * The last load failed because the server returned fewer junction rows than match (QUERY_LIMIT_MAX caps
+   * `limit=-1`): a cut list would be taken for the whole one (final review #2)
+   */
+  const listTruncated = ref(false);
 
   // Baseline and staged values
   const baseline = shallowRef<Map<string, BaselineRow>>(new Map());
@@ -567,6 +572,7 @@ export function useBlockState(options: BlockStateOptions) {
     reloadGeneration,
     loadFailed,
     versionLocked,
+    listTruncated,
     baseline,
     linkBaselines,
 

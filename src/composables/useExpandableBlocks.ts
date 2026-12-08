@@ -233,6 +233,7 @@ export function useExpandableBlocks(
     reloadGeneration,
     loadFailed,
     versionLocked,
+    listTruncated,
     baseline,
     linkBaselines,
     isBlockDirty,
@@ -297,6 +298,7 @@ export function useExpandableBlocks(
       reloadGeneration,
       loadFailed,
       versionLocked,
+      listTruncated,
       baseline
     },
     stateFns: {
@@ -895,6 +897,7 @@ export function useExpandableBlocks(
       isReloading,
       loadFailed,
       versionLocked,
+      listTruncated,
       isVersion,
       mergedOptions,
       availableStatuses,

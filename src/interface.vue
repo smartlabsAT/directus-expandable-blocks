@@ -15,6 +15,9 @@
       This list cannot be edited in this content version: its stored blocks cannot be matched. Edit it on the
       main version or ask an administrator.
     </v-notice>
+    <v-notice v-else-if="loadFailed && listTruncated" type="warning" icon="lock" class="load-failed-notice">
+      {{ TRUNCATED_LIST_TEXT }}
+    </v-notice>
     <v-notice v-else-if="loadFailed" type="danger" icon="error" class="load-failed-notice">
       Blocks could not be loaded. Reload the page - nothing was changed.
     </v-notice>
@@ -148,6 +151,7 @@ import AddBlockButton from './components/AddBlockButton.vue';
 import ItemSelectorDrawer from './components/ItemSelectorDrawer.vue';
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog.vue';
 import type {UseExpandableBlocksProps} from './composables/useExpandableBlocks';
+import { TRUNCATED_LIST_TEXT } from './composables/useM2AData';
 import type { ActionScope } from './composables/useBlockActions';
 import { isSameUsage, type ItemUsageInfo, type UsageRecheck } from './services/RelationChecker';
 import type { JunctionRecord } from './types';
@@ -190,6 +194,7 @@ const {
   isReloading,
   loadFailed,
   versionLocked,
+  listTruncated,
   isVersion,
 
   // Computed

@@ -40,6 +40,11 @@ export interface BlockStateContext {
    * partial test contexts
    */
   versionLocked?: Ref<boolean>;
+  /**
+   * The last load failed because the server cut the junction rows at its QUERY_LIMIT_MAX; optional: partial
+   * test contexts
+   */
+  listTruncated?: Ref<boolean>;
   /** Junction rows as last loaded from the API (never mutated) */
   baseline: Ref<Map<string, BaselineRow>>;
 }

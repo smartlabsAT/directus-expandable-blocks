@@ -98,6 +98,7 @@ const mockExpandableBlocks = {
   deletedItemsCount: ref(0),
   loadFailed: ref(false),
   versionLocked: ref(false),
+  listTruncated: ref(false),
   relationUnavailable: ref(false),
   mergedOptions: ref({
     compactMode: false,
@@ -212,6 +213,7 @@ describe('interface.vue', () => {
     mockExpandableBlocks.canAddMoreBlocks.value = true;
     mockExpandableBlocks.loadFailed.value = false;
     mockExpandableBlocks.versionLocked.value = false;
+    mockExpandableBlocks.listTruncated.value = false;
     mockExpandableBlocks.relationUnavailable.value = false;
   });
 
@@ -312,6 +314,20 @@ describe('interface.vue', () => {
 
       const notice = wrapper.find('.load-failed-notice').text();
       expect(notice).toContain('cannot be edited in this content version');
+      expect(notice).not.toContain('Reload the page');
+      expect(wrapper.findComponent({ name: 'block-list' }).props('disabled')).toBe(true);
+    });
+  });
+
+  describe('A list cut at the server\'s QUERY_LIMIT_MAX (final review #2)', () => {
+    it('says that the field cannot be edited here, without reload advice, and locks editing', () => {
+      mockExpandableBlocks.loadFailed.value = true;
+      mockExpandableBlocks.listTruncated.value = true;
+
+      const wrapper = createWrapper();
+
+      const notice = wrapper.find('.load-failed-notice').text();
+      expect(notice).toContain('This field holds more blocks than the server returns at once (QUERY_LIMIT_MAX)');
       expect(notice).not.toContain('Reload the page');
       expect(wrapper.findComponent({ name: 'block-list' }).props('disabled')).toBe(true);
     });

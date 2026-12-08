@@ -23,6 +23,10 @@ const VERSION_LOCK_TEXT = 'Its stored blocks cannot be matched. Edit them on the
 /** Shown when the blocks could not be loaded (a reload may help) */
 const LOAD_FAILED_TITLE = 'Blocks could not be loaded';
 const LOAD_FAILED_TEXT = 'Reload the page. Nothing was changed.';
+/** Shown when the server returned fewer junction rows than match (final review #2) */
+const TRUNCATED_TITLE = 'Blocks cannot be edited here';
+export const TRUNCATED_LIST_TEXT =
+  'This field holds more blocks than the server returns at once (QUERY_LIMIT_MAX) - it cannot be edited safely here.';
 
 /**
  * The key list of the field cannot be matched in the content version edited (R44): no version record of
@@ -33,6 +37,18 @@ class VersionListLockError extends Error {
   constructor(reason: string) {
     super(`The key list cannot be matched in the content version: ${reason}`);
     this.name = 'VersionListLockError';
+  }
+}
+
+/**
+ * The server returned fewer junction rows than match the field: Directus caps `limit=-1` at its
+ * QUERY_LIMIT_MAX. The rows left out would be taken for removed blocks, e.g. a removal a 1.3.x version
+ * stored would be lost (final review #2). Loading again gives the same answer.
+ */
+class TruncatedListError extends Error {
+  constructor(loaded: number, matching: number) {
+    super(`The server returned ${loaded} of ${matching} junction rows`);
+    this.name = 'TruncatedListError';
   }
 }
 
@@ -75,7 +91,7 @@ function namesLoadedRows(keys: string[], baselineMap: ReadonlyMap<string, Baseli
  */
 export function useM2AData(ctx: ExpandableBlocksContext) {
   // Destructure what we need from context
-  const { isReloading, loadFailed, versionLocked } = ctx.state;
+  const { isReloading, loadFailed, versionLocked, listTruncated } = ctx.state;
   const { setBaseline, rememberValue } = ctx.stateFns;
   const { api, props, stores: { relationsStore, fieldsStore, collectionsStore, notificationsStore }, helpers: { m2aHelper } } = ctx.deps;
   const { mergedOptions } = ctx.ui;
@@ -249,7 +265,10 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     };
   }
 
-  /** Junction rows of the current parent, i.e. the saved state of the field */
+  /**
+   * Junction rows of the current parent, i.e. the saved state of the field. The number of matching rows is
+   * read with them (meta filter_count): a list the server cut at its QUERY_LIMIT_MAX throws (fail closed).
+   */
   async function fetchBaselineRows(currentRelation: M2ARelationConfig): Promise<BaselineRow[]> {
     const readable = currentRelation.allowedCollections.filter(
       (collection) => canReadCollection(collection) && isCollectionActive(collectionsStore.getCollection(collection)),
@@ -261,6 +280,15 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       limit: -1,
     });
     const records = Array.isArray(response.data) ? response.data : [];
+    const matching = Number(response.meta?.filter_count);
+    if (Number.isFinite(matching) && matching > records.length) {
+      logger.warn('The server returned fewer blocks than the field holds - locking the blocks', {
+        field: props.field,
+        loaded: records.length,
+        matching,
+      });
+      throw new TruncatedListError(records.length, matching);
+    }
     return records.map((record: Record<string, unknown>) => toInternalRow(record, currentRelation, getItemPrimaryKeyField));
   }
 
@@ -452,6 +480,7 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       setBaseline(rows, applied, value);
       loadFailed.value = false;
       if (versionLocked) versionLocked.value = false;
+      if (listTruncated) listTruncated.value = false;
     } catch (error) {
       // A superseded load reports nothing: a newer one decides what is shown and whether it failed (G3 #8)
       if (token !== loadToken) {
@@ -461,10 +490,14 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
       logger.error('Failed to load blocks', error);
       // The list would show a stale state: lock editing instead of emitting it over the field value
       loadFailed.value = true;
-      // A key list the version cannot explain stays so on every load: no reload advice (Fix round 1 #2)
+      // A key list the version cannot explain, or a list the server cuts, stays so on every load: no reload
+      // advice (Fix round 1 #2, final review #2)
       const lockedByVersion = error instanceof VersionListLockError;
+      const truncated = error instanceof TruncatedListError;
       if (versionLocked) versionLocked.value = lockedByVersion;
+      if (listTruncated) listTruncated.value = truncated;
       if (lockedByVersion) notifyWarning(VERSION_LOCK_TITLE, VERSION_LOCK_TEXT);
+      else if (truncated) notifyWarning(TRUNCATED_TITLE, TRUNCATED_LIST_TEXT);
       else notifyError(LOAD_FAILED_TITLE, LOAD_FAILED_TEXT);
     } finally {
       if (token === loadToken) isReloading.value = false;
