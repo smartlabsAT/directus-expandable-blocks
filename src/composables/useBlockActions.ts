@@ -743,12 +743,6 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     notifyInfo('Items Copied', `${copies.length} item(s) added as copies. Save to persist changes.`);
   }
 
-  /**
-   * Check item usage across the system.
-   * Never returns null: when usage cannot be checked, a flagged result with the reason is
-   * returned so DeleteConfirmationDialog can explain it (null left the dialog without a
-   * confirm button and without any explanation).
-   */
   /** The usage checker of the field being edited (R46: its item and field identify the block's own row) */
   function relationChecker(): RelationChecker {
     // The usage is read through the data model (Task 14)
@@ -756,6 +750,10 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   }
 
   /**
+   * Check item usage across the system.
+   * Never returns null: when usage cannot be checked, a flagged result with the reason is
+   * returned so DeleteConfirmationDialog can explain it (null left the dialog without a
+   * confirm button and without any explanation).
    * @param options.titles - Load the titles of the places (default true); the re-check before a permanent delete
    *   (R42) passes false and loads them with loadUsageTitles only for an answer it shows
    */

@@ -643,7 +643,6 @@ export function useExpandableBlocks(
     return canUpdateItemKey(collection, editedItemKey(item));
   }
 
-
   /**
    * Whether the user may update an existing item (#8): the collection's update permission and, where it
    * has an item filter, the API's answer for the item - read-only until it is known, and when it could
