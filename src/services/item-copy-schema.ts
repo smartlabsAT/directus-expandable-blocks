@@ -56,21 +56,14 @@ interface DeepQuery {
 export interface LoadQuery {
   fields: string[];
   deep: DeepQuery;
-  /** Keys requested only to compare loaded items with the edits (paths of withKeys that were added) */
-  comparisonKeys: string[][];
 }
 
-/** Duplication Fields the copy leaves out of its request and keys it adds */
+/** Duplication Fields the copy leaves out of its request */
 export interface LoadOptions {
   /** Fields of the copied item no path may load (unreadable relations, unresolved lists) */
   skipped: readonly string[];
   /** The relational fields of a collection whose relation the role cannot resolve (R41), on every level of a path */
   unresolvedOf?: (collection: string) => readonly UnresolvedField[];
-  /**
-   * Key paths of m2o items the unsaved edits name by key ("children.category.id"): a key is loaded when
-   * a path expands its item, so the copy can tell whether the edits name the loaded item (R47 d)
-   */
-  withKeys?: readonly string[][];
 }
 
 /** A relational field whose relation the role cannot resolve (R41) */
@@ -101,7 +94,7 @@ interface FieldLike {
 }
 
 /** One step along a field path: the collection it leads to */
-export interface PathStep {
+interface PathStep {
   collection: string;
   /** The step is an o2m-type relation (rows of another collection point to the item) */
   o2m: boolean;
@@ -226,7 +219,7 @@ export function a2oCollection(relation: RelationLike, row: Row): string | null {
 }
 
 /** Where a field path segment of a collection leads, or null for a plain field, a wildcard or an unscoped a2o */
-export function pathStep(deps: ItemCopyDeps, collection: string, segment: string): PathStep | null {
+function pathStep(deps: ItemCopyDeps, collection: string, segment: string): PathStep | null {
   const [field, scope] = segment.split(SCOPE_SEPARATOR);
   for (const relation of deps.getRelationsForCollection(collection)) {
     if (relation.collection === collection && relation.field === field) {
@@ -250,10 +243,12 @@ export function pathStep(deps: ItemCopyDeps, collection: string, segment: string
  *    which the API rejects the nested item (payload.ts 580-585).
  * Like native (get-graphql-query-fields 190-205, `__args` filter), a list whose rows' a2o a path scopes
  * to a collection is filtered to the collections the paths name.
- * Behind an m2o or a2o (author.name, seo.*) no row keys are added: native loads no key there and the
- * object is duplicated (R37). Records the copy links get their key on every level, also inside such
- * duplicated objects (G2-2 #8): the m2m/translations items of junction rows (R35) and records of
- * system collections (R39); nothing behind a linked record reaches the copy.
+ * Every m2o/a2o a path expands gets its key on every level (user decision 2026-12-08; as 1e94dea did):
+ * the copy links such a related item by key - also "author.name" or "seo.*", which native would
+ * create again without a key - and nothing behind it reaches the copy. This covers the m2m/translations
+ * items of junction rows (R35) and records of system collections (R39). Only the item of an m2a junction
+ * row is copied with its row (native clearJunctionRelatedKey): its key is loaded so edits of the same
+ * item can be merged into its copy, and rows inside it get no key (they are copied, never matched).
  */
 function withRelatedKeys(deps: ItemCopyDeps, collection: string, configured: string[]): { fields: string[]; filters: CollectionFilter[] } {
   const fields = [...configured];
@@ -277,25 +272,25 @@ function withRelatedKeys(deps: ItemCopyDeps, collection: string, configured: str
     const segments = configuredPath.split(PATH_SEPARATOR);
     let current = collection;
     let junctionField: string | undefined;
-    let insideObject = false;
+    let insideItem = false;
     let inList = false;
     for (let index = 0; index < segments.length; index++) {
       const step = pathStep(deps, current, segments[index]);
       if (!step) break;
       const path = segments.slice(0, index + 1);
       const last = index === segments.length - 1;
-      const junctionItem = !step.o2m && !step.collectionField && segments[index] === junctionField;
-      const linkedRecord = junctionItem || (!step.o2m && isSystemCollection(step.collection));
+      const m2aItem = !!step.collectionField && firstField(segments[index]) === junctionField;
+      const linkedRecord = !step.o2m && !m2aItem;
       if (step.collectionField) {
         add(segments.slice(0, index), step.collectionField);
         // The copied item itself is never filtered (native would filter the root query)
         if (inList) filterRows(segments.slice(0, index), step.collectionField, step.collection);
       }
-      if (!last && (linkedRecord || (!insideObject && step.o2m))) add(path, deps.getPrimaryKeyField(step.collection));
+      if (!last && (!step.o2m || !insideItem)) add(path, deps.getPrimaryKeyField(step.collection));
       else if (last && index === 0 && step.o2m) add(path, WILDCARD);
       // A linked record is sent as its key: nothing behind it reaches the copy
       if (linkedRecord) break;
-      if (!step.o2m) insideObject = true;
+      if (!step.o2m) insideItem = true;
       inList = step.o2m;
       junctionField = step.junctionField;
       current = step.collection;
@@ -305,28 +300,8 @@ function withRelatedKeys(deps: ItemCopyDeps, collection: string, configured: str
 }
 
 /** The field a Duplication Field path (or one segment) starts with, without the collection an a2o path scopes it to */
-export function firstField(path: string): string {
+function firstField(path: string): string {
   return path.split(PATH_SEPARATOR)[0].split(SCOPE_SEPARATOR)[0];
-}
-
-/** The path segment of an a2o field scoped to a collection ("item:text") */
-export function scopedSegment(field: string, collection: string): string {
-  return `${field}${SCOPE_SEPARATOR}${collection}`;
-}
-
-/**
- * Collections the Duplication Fields scope an a2o field to below a path ("content.item:text.title"
- * scopes "item" below ["content"] to "text")
- */
-export function scopedCollections(configured: readonly string[] | null, path: readonly string[], field: string): string[] {
-  const collections: string[] = [];
-  for (const configuredPath of configured ?? []) {
-    const segments = configuredPath.split(PATH_SEPARATOR);
-    if (segments.length <= path.length || path.some((segment, index) => segments[index] !== segment)) continue;
-    const [segmentField, scope] = segments[path.length].split(SCOPE_SEPARATOR);
-    if (segmentField === field && scope && !collections.includes(scope)) collections.push(scope);
-  }
-  return collections;
 }
 
 /**
@@ -354,28 +329,18 @@ function isLoadable(deps: ItemCopyDeps, collection: string, path: string, option
  * o2m row; the copyable lists of the item are loaded without a row limit
  */
 export function loadQuery(deps: ItemCopyDeps, collection: string, copyable: RelationLike[], options: LoadOptions): LoadQuery {
-  const { withKeys = [] } = options;
   const deep: DeepQuery = Object.fromEntries(copyable.map((relation) => [relation.meta!.one_field!, { _limit: UNLIMITED }]));
   const configured = deps.getDuplicationFields(collection);
   if (!configured || configured.length === 0) {
     // Native without Duplication Fields: every field, o2m rows with every field (use-item 393-404)
-    return { fields: [WILDCARD, ...copyable.map((relation) => `${relation.meta!.one_field}${PATH_SEPARATOR}${WILDCARD}`)], deep, comparisonKeys: [] };
+    return { fields: [WILDCARD, ...copyable.map((relation) => `${relation.meta!.one_field}${PATH_SEPARATOR}${WILDCARD}`)], deep };
   }
 
   const { fields, filters } = withRelatedKeys(deps, collection, configured.filter((path) => isLoadable(deps, collection, path, options)));
-  const comparisonKeys: string[][] = [];
-  for (const keyPath of withKeys) {
-    const prefix = `${keyPath.slice(0, -1).join(PATH_SEPARATOR)}${PATH_SEPARATOR}`;
-    const expanded = fields.filter((path) => path.startsWith(prefix));
-    const key = keyPath.join(PATH_SEPARATOR);
-    if (expanded.length === 0 || expanded.includes(`${prefix}${WILDCARD}`) || fields.includes(key)) continue;
-    fields.push(key);
-    comparisonKeys.push([...keyPath]);
-  }
   for (const { path, collectionField, collections } of filters) {
     let level = deep;
     for (const segment of path) level = (level[segment] ??= {}) as DeepQuery;
     level._filter = { [collectionField]: { _in: collections } };
   }
-  return { fields, deep, comparisonKeys };
+  return { fields, deep };
 }

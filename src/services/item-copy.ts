@@ -7,14 +7,17 @@
  *  3. turn the o2m-type relations (o2m, translations, m2m, m2a) into rows that will be created:
  *     loaded rows lose their generated keys, every update entry is merged into its row, update entries
  *     of rows that were not loaded and the created rows are taken over (native 278-349).
- * Extension-only parts: existing rows are never moved or re-assigned to the copy, also not from
- * unsaved edits (B1/R37), shared records - m2m/translations targets (R35), system records (R39),
- * keyed objects inside copied rows - are linked by key and never carry unsaved edits, linked junction
- * targets take the shape native "Add Existing" stages, an expanded m2o of the item is duplicated
- * without its key (R37), relational lists are staged as change sets (R38), relational fields whose
- * relation the role cannot resolve are left out (R41), the copy suffix never touches a key or
- * relational field, relations the user cannot read are skipped, and the copy is staged as a create
- * in the block list instead of being saved right away.
+ * Existing related items are linked by key, like native "Save as Copy" links a loaded item (user
+ * decision 2026-12-08): every m2o/a2o object the copy loads - its key is loaded for every m2o/a2o the
+ * Duplication Fields expand - and every keyed object of the unsaved edits, also m2m/translations
+ * targets (R35) and system records (R39). Their loaded fields and unsaved edits are never written into
+ * the shared item; only a keyless object of the edits, a new related item, is created with the copy.
+ * Further extension-only parts: existing rows are never moved or re-assigned to the copy, also not
+ * from unsaved edits (B1), linked junction targets take the shape native "Add Existing" stages,
+ * relational lists are staged as change sets (R38), relational fields whose relation the role cannot
+ * resolve are left out (R41), the copy suffix never touches a key or relational field, relations the
+ * user cannot read are skipped, and the copy is staged as a create in the block list instead of being
+ * saved right away.
  */
 import { mergeWith } from 'lodash-es';
 import { deepClone } from '../utils/state-helpers';
@@ -27,7 +30,6 @@ import type { PrimaryKey } from '../types';
 import {
   a2oCollection,
   autoFields,
-  firstField,
   hasGeneratedKey,
   hasKey,
   isRow,
@@ -35,10 +37,7 @@ import {
   junctionRelation,
   loadQuery,
   o2mRelations,
-  pathStep,
   relationalFieldNames,
-  scopedCollections,
-  scopedSegment,
   translationsFields,
   unresolvedRelationalFields,
   type ItemCopyDeps,
@@ -77,8 +76,6 @@ interface RelatedRow {
    * the data of an unsaved block), no data loaded from the item
    */
   edited: boolean;
-  /** The row as loaded, before update entries were merged into it (rows of loaded data only) */
-  loaded?: Row;
 }
 
 /** Looks a value up once per key */
@@ -165,119 +162,67 @@ function placeObjects(deps: CopyDeps, collection: string, data: Row, place: Plac
 }
 
 /**
- * A direct m2o/a2o object of the copied item as loaded. Loaded data is a snapshot: native sends it as
- * loaded, so a `{ key }` object links the row, a keyed object with more fields updates and links the
- * shared row, and an object without a key creates a new row (payload.ts 613-660, 716-763).
- *  - a record of a system collection (R39): linked by key, never duplicated; without its key it is
- *    left out (fail closed),
- *  - an m2o object that carries content (Duplication Fields like "author.name" or "seo.*"): duplicated
- *    without its key (R37, createdObject) - like native when its key is not loaded; for a keyed object a
- *    deliberate deviation (native would write the snapshot into the shared row and link it), so a
- *    one-to-one row like "seo" is never silently shared,
- *  - a bare `{ key }` reference, and an a2o of a junction block loaded with its key (R36 #2): linked,
- *  - an a2o loaded without its key: duplicated like native (R37).
+ * A direct m2o/a2o object of the copied item as loaded: an existing item, linked by its key (user
+ * decision 2026-12-08; loadQuery loads the key of every m2o/a2o the Duplication Fields expand). Its
+ * loaded fields are never written - native sends the loaded object and the API writes the snapshot into
+ * the shared item (payload.ts 613-660, 716-763). An object whose key could not be loaded is left out
+ * (fail closed, as for system records, R39): it can neither be linked nor be created from loaded fields.
  */
 const placeLoaded: PlaceObject = (deps, relation, data) => {
-  const object = data[relation.field] as Row;
   const target = targetOf(relation, data);
-  if (!target) return undefined;
-  const pkField = deps.getPrimaryKeyField(target);
-  if (isSystemCollection(target)) return hasKey(object[pkField]) ? object[pkField] : undefined;
-  if (relation.related_collection && carriesContent(object, pkField)) return createdObject(deps, target, object, false);
-  return hasKey(object[pkField]) ? object[pkField] : createdObject(deps, target, object, false);
+  const key = target ? (data[relation.field] as Row)[deps.getPrimaryKeyField(target)] : undefined;
+  return hasKey(key) ? key : undefined;
 };
 
-/** Key of the item a loaded m2o/a2o value names (a bare key or a keyed object) at the same place, null when none */
-function loadedKeyOf(deps: CopyDeps, relation: RelationLike, loaded: Row | undefined, target: string): string | null {
-  if (!loaded || targetOf(relation, loaded) !== target) return null;
-  const value = loaded[relation.field];
-  return keyString(isRow(value) ? value[deps.getPrimaryKeyField(target)] : value);
-}
-
 /**
- * Whether a keyed related object of the copy names an existing item (R47): always for a record of a
- * system collection (R39) and for a generated key (auto-increment, uuid - the test of native
- * clearPrimaryKey; an unknown key field counts as generated), which cannot be typed in for a new
- * item. A manually entered key names an existing item only when it is the key of the value loaded at
- * the same place; otherwise it may be a new item whose key was typed in.
+ * An m2o/a2o object of the unsaved edits or inside a copied row or a new related item, pointing to
+ * `target`: a keyed object names an existing item (picked, maybe edited) and is linked by its key - its
+ * edits stay with the original, a copy never writes into a shared item (G2-2 #3, user decision
+ * 2026-12-08). This includes a new item whose key was entered manually in the same unsaved session
+ * (known issue: the copy saves only while the original still creates it). An object without a key is a
+ * new related item, created with the copy (createdObject); a new system record is left out (R39).
  */
-function namesExistingItem(deps: CopyDeps, relation: RelationLike, target: string, key: unknown, loaded: Row | undefined): boolean {
-  if (isSystemCollection(target) || deps.generatedKey(target)) return true;
-  return keyString(key) === loadedKeyOf(deps, relation, loaded, target);
-}
-
-/**
- * A keyed m2o/a2o object of the copy (R47): an existing item is linked by key and its edits are never
- * carried into the copy - the original carries them (G2-2 #3); a new item with a manually entered key
- * is kept as an object like native (Directus creates it, or upserts it when the original created it
- * first) - with its key, but cleaned like a created object: no records it would write into (R39), no
- * rows it would take from others (R37), no unresolved relations (R41).
- */
-function placeKeyed(deps: CopyDeps, relation: RelationLike, object: Row, target: string, loaded: Row | undefined): unknown {
+function linkedOrCreated(deps: CopyDeps, target: string, object: Row, edited: boolean): unknown {
   const key = object[deps.getPrimaryKeyField(target)];
-  return namesExistingItem(deps, relation, target, key, loaded) ? key : createdObject(deps, target, object, true, { keepKey: true });
+  if (hasKey(key)) return key;
+  return isSystemCollection(target) ? undefined : createdObject(deps, target, object, edited);
 }
 
 /**
- * A direct m2o/a2o object of the copied item set by the unsaved edits (or of an unsaved block), next to
- * the item as loaded (none for an unsaved block). Native keeps the edits as staged (use-item 267-270,
- * R36 #9). Deviations: a keyed object naming an existing item is linked by key (R47, placeKeyed), a
- * record of a system collection without its key is left out (R39), and a new related item without a
- * key never takes existing rows with it (R37, G2-2 #2: createdObject).
+ * A direct m2o/a2o object of the copied item set by the unsaved edits (or of an unsaved block), see
+ * linkedOrCreated; an a2o naming no collection stays as staged, like native (use-item 267-270)
  */
-function placeEdited(loaded: Row | undefined): PlaceObject {
+const placeEdited: PlaceObject = (deps, relation, data) => {
+  const target = targetOf(relation, data);
+  return target ? linkedOrCreated(deps, target, data[relation.field] as Row, true) : data[relation.field];
+};
+
+/** An m2o/a2o object inside a copied row or a new related item, see linkedOrCreated; left out without a target */
+function placeNested(edited: boolean): PlaceObject {
   return (deps, relation, data) => {
-    const object = data[relation.field] as Row;
     const target = targetOf(relation, data);
-    if (!target) return object;
-    if (hasKey(object[deps.getPrimaryKeyField(target)])) return placeKeyed(deps, relation, object, target, loaded);
-    return isSystemCollection(target) ? undefined : createdObject(deps, target, object, true);
+    return target ? linkedOrCreated(deps, target, data[relation.field] as Row, edited) : undefined;
   };
 }
 
 /**
- * An m2o/a2o object inside a copied row or a created object, next to the row as loaded (R35, task 5,
- * G2-2 #3, R47): a keyed object naming an existing item is linked by key - also when the unsaved
- * edits changed it, a copy never carries edits of shared records - and a new manual-key item is kept
- * (placeKeyed); a system record without its key is left out (R39); an object without a key is created
- * with the copy (createdObject).
- */
-function placeNested(edited: boolean, loaded: Row | undefined): PlaceObject {
-  return (deps, relation, data) => {
-    const object = data[relation.field] as Row;
-    const target = targetOf(relation, data);
-    if (!target) return undefined;
-    if (hasKey(object[deps.getPrimaryKeyField(target)])) return placeKeyed(deps, relation, object, target, loaded);
-    return isSystemCollection(target) ? undefined : createdObject(deps, target, object, edited);
-  };
-}
-
-/** How createdObject treats an object */
-interface CreatedObjectOptions {
-  /** Keep the key: a new item with a manually entered key (R47) */
-  keepKey?: boolean;
-  /** The object as loaded; a duplicated object of loaded data is its own loaded value */
-  loaded?: Row;
-}
-
-/**
- * A related object created with the copy: duplicated from loaded data (R37) or a new related item of
- * the unsaved edits (`edited`). It is created without its key (unless kept, R47), its m2o/a2o objects
+ * A related object created with the copy: a new related item of the unsaved edits (`edited`), or a
+ * loaded m2a item native copies (placeJunctionItem). It is created without its key, its m2o/a2o objects
  * are linked or created as well (placeNested) and its o2m-type lists keep only rows created with it
  * (copyNestedRelations).
  */
-function createdObject(deps: CopyDeps, collection: string, object: Row, edited: boolean, options: CreatedObjectOptions = {}): Row {
+function createdObject(deps: CopyDeps, collection: string, object: Row, edited: boolean): Row {
   const copy = { ...object };
-  if (!options.keepKey) delete copy[deps.getPrimaryKeyField(collection)];
+  delete copy[deps.getPrimaryKeyField(collection)];
   dropUnresolved(deps, collection, copy);
-  placeObjects(deps, collection, copy, placeNested(edited, options.loaded ?? (edited ? undefined : object)));
+  placeObjects(deps, collection, copy, placeNested(edited));
   copyNestedRelations(deps, collection, copy, edited);
   return copy;
 }
 
 /**
  * The rows a list below the copied item (in a copied row or a created object) keeps: only rows created
- * with the copy - a copy never re-assigns existing rows (R37, also for unsaved edits: G2-2 #2, #8).
+ * with the copy - a copy never re-assigns existing rows (B1, also for unsaved edits: G2-2 #2, #8).
  * Loaded rows that carry content are copied as new rows and the creates of a change set are taken
  * over; bare keys, `{ key }` entries, update entries (they name existing rows by key) and keyed
  * objects of unsaved edits reference existing rows and are dropped. Deliberate deviation from native,
@@ -289,7 +234,7 @@ function nestedRows(deps: CopyDeps, relation: RelationLike, value: unknown, edit
   const pkField = deps.getPrimaryKeyField(relation.collection);
   return value
     .filter((row): row is Row => isRow(row) && (edited ? !hasKey(row[pkField]) : carriesContent(row, pkField, relation.field)))
-    .map((row) => ({ row, edited, loaded: edited ? undefined : row }));
+    .map((row) => ({ row, edited }));
 }
 
 /** The o2m-type lists of a copied row or a created object, see nestedRows */
@@ -308,12 +253,10 @@ function mergeUpdate(row: Row, entry: Row): void {
 /**
  * Merges an update entry into a related row like native (mergeUpdate), except for its m2o/a2o values
  * (R48a): an edited value replaces the loaded one unless it names the same item - fields are merged only
- * within one item, never across two items and never from a loaded item into a new one. `asLoaded` is the
- * row as loaded, with the keys loaded only for this comparison; a loaded object without its key stays
- * without it, so R37 still duplicates it with the edits merged in (R47 d). A bare key of the same item
- * keeps the loaded object.
+ * within one item (the item of an m2a row, which the copy copies with the edits), never across two
+ * items and never from a loaded item into a new one. A bare key of the same item keeps the loaded object.
  */
-function mergeEdit(deps: CopyDeps, collection: string, row: Row, entry: Row, asLoaded?: Row): void {
+function mergeEdit(deps: CopyDeps, collection: string, row: Row, entry: Row): void {
   const edit = deepClone(entry);
   for (const relation of deps.getRelationsForCollection(collection)) {
     if (relation.collection !== collection || !(relation.field in edit)) continue;
@@ -328,14 +271,9 @@ function mergeEdit(deps: CopyDeps, collection: string, row: Row, entry: Row, asL
       continue;
     }
     const pkField = deps.getPrimaryKeyField(target);
-    const loadedObject = isRow(asLoaded?.[relation.field]) ? (asLoaded![relation.field] as Row) : undefined;
-    const currentKey = hasKey(current[pkField]) ? current[pkField] : loadedObject?.[pkField];
     const editKey = isRow(value) ? value[pkField] : value;
-    if (!hasKey(editKey) || keyString(editKey) !== keyString(currentKey)) row[relation.field] = value;
-    else if (isRow(value)) {
-      const { [pkField]: _key, ...fields } = value;
-      mergeEdit(deps, target, current, hasKey(current[pkField]) ? value : fields, loadedObject);
-    }
+    if (!hasKey(editKey) || keyString(editKey) !== keyString(current[pkField])) row[relation.field] = value;
+    else if (isRow(value)) mergeEdit(deps, target, current, value);
   }
   mergeUpdate(row, edit);
 }
@@ -344,10 +282,8 @@ function mergeEdit(deps: CopyDeps, collection: string, row: Row, entry: Row, asL
 interface MergeOptions {
   /** Whether an update entry of a row that was not loaded becomes a row */
   copiesUnloaded: (entry: Row) => boolean;
-  /** Merges an update entry into a row; `asLoaded` is the loaded row as loaded (none for an entry of a row not loaded) */
-  merge: (row: Row, entry: Row, asLoaded?: Row) => void;
-  /** A loaded row as loaded, with the keys loaded for comparisons */
-  asLoaded: (row: Row) => Row;
+  /** Merges an update entry into a row */
+  merge: (row: Row, entry: Row) => void;
 }
 
 /**
@@ -361,10 +297,10 @@ interface MergeOptions {
  */
 function mergeChanges(rows: readonly unknown[], delta: Partial<M2AChanges>, pkField: string, options: MergeOptions): RelatedRow[] {
   const deleted = new Set(listOf(delta.delete).map((key) => keyString(key)));
-  const loaded = new Map<string, RelatedRow>();
+  const loaded = new Map<string, Row>();
   for (const row of rows) {
     const key = isRow(row) ? keyString(row[pkField]) : null;
-    if (key !== null && !deleted.has(key)) loaded.set(key, { row: deepClone(row as Row), edited: false, loaded: options.asLoaded(row as Row) });
+    if (key !== null && !deleted.has(key)) loaded.set(key, deepClone(row as Row));
   }
 
   const unloaded = new Map<string, Row>();
@@ -373,15 +309,14 @@ function mergeChanges(rows: readonly unknown[], delta: Partial<M2AChanges>, pkFi
     if (!isRow(entry)) continue;
     const key = keyString(entry[pkField]);
     if (key !== null && deleted.has(key)) continue;
-    const loadedRow = key === null ? undefined : loaded.get(key);
-    const row = loadedRow?.row ?? (key === null ? undefined : unloaded.get(key));
-    if (row) options.merge(row, entry, loadedRow?.loaded);
+    const row = key === null ? undefined : loaded.get(key) ?? unloaded.get(key);
+    if (row) options.merge(row, entry);
     else if (key === null) keyless.push(deepClone(entry));
     else unloaded.set(key, deepClone(entry));
   }
 
   return [
-    ...loaded.values(),
+    ...[...loaded.values()].map((row) => ({ row, edited: false })),
     ...[...unloaded.values(), ...keyless].filter(options.copiesUnloaded).map((row) => ({ row, edited: true })),
     ...listOf(delta.create).filter(isRow).map((row) => ({ row: deepClone(row), edited: true })),
   ];
@@ -389,7 +324,7 @@ function mergeChanges(rows: readonly unknown[], delta: Partial<M2AChanges>, pkFi
 
 /** Applies a nested change set to loaded related rows (their keys are still present), see mergeChanges */
 export function applyO2MDelta(rows: Record<string, unknown>[], delta: Partial<M2AChanges>, pkField: string): Record<string, unknown>[] {
-  const options: MergeOptions = { copiesUnloaded: () => true, merge: mergeUpdate, asLoaded: (row) => row };
+  const options: MergeOptions = { copiesUnloaded: () => true, merge: mergeUpdate };
   return mergeChanges(rows, delta, pkField, options).map(({ row }) => row);
 }
 
@@ -414,7 +349,7 @@ function copiesAsNewRow(deps: CopyDeps, relation: RelationLike, entry: Row): boo
  * its loaded row like Directus does, an object without a key is a new row. Keys of rows that are not
  * loaded are ignored (fail closed).
  */
-function applyO2MArray(rows: Row[], listed: unknown[], pkField: string, asLoaded: (row: Row) => Row): RelatedRow[] {
+function applyO2MArray(rows: Row[], listed: unknown[], pkField: string): RelatedRow[] {
   const listedRows = new Map<string, Row>();
   const created: Row[] = [];
   for (const entry of listed) {
@@ -426,50 +361,40 @@ function applyO2MArray(rows: Row[], listed: unknown[], pkField: string, asLoaded
   }
   const kept = rows
     .filter((row) => listedRows.has(String(row[pkField])))
-    .map((row) => ({ row: { ...row, ...deepClone(listedRows.get(String(row[pkField]))!) }, edited: false, loaded: asLoaded(row) }));
+    .map((row) => ({ row: { ...row, ...deepClone(listedRows.get(String(row[pkField]))!) }, edited: false }));
   return [...kept, ...created.map((row) => ({ row, edited: true }))];
 }
 
-/**
- * The rows a relation value stands for: a change set over the loaded rows, an edited array, or
- * loaded/local rows. `asLoadedValue` holds the loaded rows as loaded, with the keys loaded only for
- * comparisons with the edits.
- */
-function relatedRows(deps: CopyDeps, relation: RelationLike, value: unknown, loadedValue: unknown, asLoadedValue: unknown): RelatedRow[] {
+/** The rows a relation value stands for: a change set over the loaded rows, an edited array, or loaded/local rows */
+function relatedRows(deps: CopyDeps, relation: RelationLike, value: unknown, loadedValue: unknown): RelatedRow[] {
   const pkField = deps.getPrimaryKeyField(relation.collection);
   const loadedRows = Array.isArray(loadedValue) ? loadedValue.filter(isRow) : null;
-  const asLoadedRows = new Map((Array.isArray(asLoadedValue) ? asLoadedValue.filter(isRow) : []).map((row) => [keyString(row[pkField]), row]));
-  const asLoaded = (row: Row): Row => asLoadedRows.get(keyString(row[pkField])) ?? row;
   if (isChangesObject(value)) {
     return mergeChanges(loadedRows ?? [], value, pkField, {
       copiesUnloaded: (entry) => copiesAsNewRow(deps, relation, entry),
-      merge: (row, entry, loaded) => mergeEdit(deps, relation.collection, row, entry, loaded),
-      asLoaded,
+      merge: (row, entry) => mergeEdit(deps, relation.collection, row, entry),
     });
   }
   if (!Array.isArray(value)) return [];
-  if (loadedRows && value !== loadedValue) return applyO2MArray(loadedRows, value, pkField, asLoaded);
+  if (loadedRows && value !== loadedValue) return applyO2MArray(loadedRows, value, pkField);
   const edited = value !== loadedValue;
-  return value.filter(isRow).map((row) => ({ row, edited, loaded: edited ? undefined : asLoaded(row) }));
+  return value.filter(isRow).map((row) => ({ row, edited }));
 }
 
 /**
  * The item of a junction row in the copy; false when the row cannot be copied.
- *  - m2m/translations target (a language, file, tag) and a system record (R35, R39): an existing
- *    target is shared and referenced by key, also when it carries content or unsaved edits (G2-2 #3,
- *    R47) - deliberate deviation from native, which would create a duplicate language or file record
- *    (use-item 449-456); a new target with a manually entered key is kept (placeKeyed), so the API
- *    never creates a stub record holding only the key. A loaded target without its key cannot be
- *    linked: the row is left out. A new target without a key is created with the copy (a new system
- *    record is left out, R39).
+ *  - m2m/translations target (a language, file, tag) and a system record (R35, R39): a keyed target is
+ *    shared and referenced by key, also when it carries content or unsaved edits (G2-2 #3) - deliberate
+ *    deviation from native, which would create a duplicate language or file record (use-item 449-456).
+ *    A loaded target without its key cannot be linked: the row is left out. A new target without a key
+ *    is created with the copy (a new system record is left out, R39).
  *  - m2a item (native clearJunctionRelatedKey, use-item 429-457): a loaded item that carries content is
  *    copied as a new item (createdObject; also a manually entered key is removed, the API would update
  *    and link the shared item otherwise); a key reference stays a reference; a keyed item of the
- *    unsaved edits (picked with Add Existing, maybe edited) is referenced by key when it names an
- *    existing item and kept as a new manual-key item otherwise (R47, placeKeyed); a new item without
- *    a key is created with the copy.
+ *    unsaved edits (picked with Add Existing, maybe edited) is referenced by key; a new item without a
+ *    key is created with the copy.
  */
-function placeJunctionItem(deps: CopyDeps, relation: RelationLike, row: Row, { edited, loaded }: RelatedRow): boolean {
+function placeJunctionItem(deps: CopyDeps, relation: RelationLike, row: Row, edited: boolean): boolean {
   const junctionField = relation.meta!.junction_field!;
   const item = row[junctionField];
   const itemRelation = junctionRelation(deps, relation);
@@ -477,16 +402,14 @@ function placeJunctionItem(deps: CopyDeps, relation: RelationLike, row: Row, { e
   if (!isRow(item) || !target) return true;
 
   const pkField = deps.getPrimaryKeyField(target);
-  const key = item[pkField];
-  if (itemRelation!.related_collection || isSystemCollection(target)) {
-    if (hasKey(key)) row[junctionField] = placeKeyed(deps, itemRelation!, item, target, loaded);
-    else if (edited && !isSystemCollection(target)) row[junctionField] = createdObject(deps, target, item, true);
-    else return false;
+  const shared = !!itemRelation!.related_collection || isSystemCollection(target);
+  if (hasKey(item[pkField])) {
+    const copied = !shared && !edited && carriesContent(item, pkField);
+    row[junctionField] = copied ? createdObject(deps, target, item, false) : item[pkField];
     return true;
   }
-  if (!hasKey(key)) row[junctionField] = createdObject(deps, target, item, edited);
-  else if (edited) row[junctionField] = placeKeyed(deps, itemRelation!, item, target, loaded);
-  else row[junctionField] = carriesContent(item, pkField) ? createdObject(deps, target, item, false) : key;
+  if (shared && (!edited || isSystemCollection(target))) return false;
+  row[junctionField] = createdObject(deps, target, item, edited);
   return true;
 }
 
@@ -497,15 +420,14 @@ function placeJunctionItem(deps: CopyDeps, relation: RelationLike, row: Row, { e
  * a created row as well; rows are staged as creates (R38), so a kept key of an existing row makes the
  * save fail instead of moving the row (known issue, as natively). Null when the row cannot be copied.
  */
-function copyRow(deps: CopyDeps, relation: RelationLike, entry: RelatedRow): Row | null {
-  const { row, edited, loaded } = entry;
+function copyRow(deps: CopyDeps, relation: RelationLike, { row, edited }: RelatedRow): Row | null {
   const { [relation.field]: _parent, ...copy } = row;
   if (deps.generatedKey(relation.collection)) delete copy[deps.getPrimaryKeyField(relation.collection)];
   dropUnresolved(deps, relation.collection, copy);
 
   const junctionField = relation.meta?.junction_field ?? undefined;
-  if (junctionField && !placeJunctionItem(deps, relation, copy, entry)) return null;
-  placeObjects(deps, relation.collection, copy, placeNested(edited, loaded), (field) => field !== junctionField);
+  if (junctionField && !placeJunctionItem(deps, relation, copy, edited)) return null;
+  placeObjects(deps, relation.collection, copy, placeNested(edited), (field) => field !== junctionField);
   copyNestedRelations(deps, relation.collection, copy, edited);
   referenceJunctionTarget(deps, relation, copy);
   return copy;
@@ -550,11 +472,11 @@ function referenceJunctionTarget(deps: CopyDeps, relation: RelationLike, row: Ro
  * unsaved items) arrays are the rows themselves and bare keys are dropped - they would move the row
  * (B1). A relation without rows is left out of the copy.
  */
-function copyRelations(deps: CopyDeps, collection: string, item: Row, loaded: Row, asLoaded: Row = loaded, skipped: readonly string[] = []): void {
+function copyRelations(deps: CopyDeps, collection: string, item: Row, loaded: Row, skipped: readonly string[] = []): void {
   for (const relation of o2mRelations(deps, collection)) {
     const field = relation.meta!.one_field!;
     if (!(field in item)) continue;
-    const rows = skipped.includes(field) ? [] : relatedRows(deps, relation, item[field], loaded[field], asLoaded[field]);
+    const rows = skipped.includes(field) ? [] : relatedRows(deps, relation, item[field], loaded[field]);
     setCopiedRows(deps, relation, item, rows);
   }
 }
@@ -603,109 +525,15 @@ function withoutKeys(deps: CopyDeps, collection: string, source: Record<string, 
 }
 
 /**
- * R37 with unsaved edits: when the copy duplicates the loaded related object, edits of that same item
- * (its key in the edits) are merged into the duplicate (native merge, use-item 325-328) and never
- * written into the shared item - whether the copy shares or duplicates never depends on a drawer edit.
- * Undefined when R37 does not duplicate the loaded value or the edits name another item.
- */
-function duplicateWithEdits(deps: CopyDeps, relation: RelationLike, asLoaded: Row, item: Row, comparisonKeys: readonly string[][]): Row | undefined {
-  const target = relation.related_collection;
-  if (!target || isSystemCollection(target)) return undefined;
-  const pkField = deps.getPrimaryKeyField(target);
-  const loadedObject = asLoaded[relation.field];
-  if (!isRow(loadedObject) || !carriesContent(loadedObject, pkField) || !hasKey(loadedObject[pkField])) return undefined;
-  if (keyString(editedKeyOf(deps, relation, item)) !== keyString(loadedObject[pkField])) return undefined;
-
-  // The duplicate is the copy data of the item: keys loaded only for comparisons below it are removed
-  // (its nested items stay R37 duplicates), the item as loaded keeps them for the comparisons
-  const merged = deepClone(loadedObject);
-  for (const keyPath of comparisonKeys) {
-    if (keyPath.length > 2 && keyPath[0] === relation.field) removeComparisonKey(deps, target, merged, keyPath.slice(1));
-  }
-  const edit = item[relation.field];
-  if (isRow(edit)) mergeEdit(deps, target, merged, edit, loadedObject);
-  return createdObject(deps, target, merged, false, { loaded: loadedObject });
-}
-
-/** Key of the item the unsaved edits set for a direct m2o (a bare key or a keyed object), undefined when none */
-function editedKeyOf(deps: CopyDeps, relation: RelationLike, edits: Row): unknown {
-  const edit = edits[relation.field];
-  return isRow(edit) ? edit[deps.getPrimaryKeyField(relation.related_collection!)] : edit;
-}
-
-/**
- * Key paths of the m2o/a2o items the unsaved edits name by key - on the copied item, inside update
- * entries of its rows and inside those items ("children.category.id", "content.item:text.id") - so the
- * copy can load the key of an item that R37 or native clearJunctionRelatedKey would duplicate and tell
- * whether the edits name that same item (R47 d at every level). An a2o item is scoped to the collection
- * its row names, or else to the collections the Duplication Fields scope it to.
- */
-function keyedEditPaths(deps: CopyDeps, collection: string, edits: Row, configured: readonly string[] | null, path: string[] = []): string[][] {
-  const paths: string[][] = [];
-  const follow = (field: string, segment: string, target: string) => {
-    const value = edits[field];
-    const pkField = deps.getPrimaryKeyField(target);
-    const fieldPath = [...path, segment];
-    if (hasKey(isRow(value) ? value[pkField] : value)) paths.push([...fieldPath, pkField]);
-    if (isRow(value)) paths.push(...keyedEditPaths(deps, target, value, configured, fieldPath));
-  };
-  for (const relation of deps.getRelationsForCollection(collection)) {
-    const target = relation.related_collection;
-    if (relation.collection === collection && relation.field in edits) {
-      if (target && !isSystemCollection(target)) follow(relation.field, relation.field, target);
-      if (!target) {
-        const named = a2oCollection(relation, edits);
-        for (const scope of named ? [named] : scopedCollections(configured, path, relation.field)) {
-          follow(relation.field, scopedSegment(relation.field, scope), scope);
-        }
-      }
-    }
-    const oneField = target === collection ? relation.meta?.one_field : null;
-    if (oneField && isChangesObject(edits[oneField])) {
-      for (const entry of listOf((edits[oneField] as M2AChanges).update).filter(isRow)) {
-        paths.push(...keyedEditPaths(deps, relation.collection, entry, configured, [...path, oneField]));
-      }
-    }
-  }
-  return paths;
-}
-
-/**
- * Removes a key loaded only for comparisons from loaded data of a collection, so R37 treats its item as
- * configured; a scoped a2o segment ("item:text") only reaches rows naming that collection
- */
-function removeComparisonKey(deps: CopyDeps, collection: string, value: unknown, path: readonly string[]): void {
-  if (Array.isArray(value)) {
-    for (const entry of value) removeComparisonKey(deps, collection, entry, path);
-    return;
-  }
-  if (!isRow(value) || path.length === 0) return;
-  const [segment, ...rest] = path;
-  if (rest.length === 0) {
-    delete value[segment];
-    return;
-  }
-  const step = pathStep(deps, collection, segment);
-  if (!step || (step.collectionField && value[step.collectionField] !== step.collection)) return;
-  removeComparisonKey(deps, step.collection, value[firstField(segment)], rest);
-}
-
-/** Direct m2o relations of a collection to a collection that is no system collection (those R37 may duplicate) */
-function duplicableRelations(deps: CopyDeps, collection: string): RelationLike[] {
-  return deps.getRelationsForCollection(collection).filter(
-    (relation) => relation.collection === collection && !!relation.related_collection && !isSystemCollection(relation.related_collection),
-  );
-}
-
-/**
  * Copy of a block item that exists only in this form (new, duplicated or staged by a version): native
  * "Save as Copy" with nothing loaded - its data are the edits, kept as staged (R36 #9: a new related
- * item stays a nested create, see placeEdited), only existing related rows never reach the copy (B1).
+ * item stays a nested create, an existing one is linked, see placeEdited), only existing related rows
+ * never reach the copy (B1).
  */
 export function buildLocalItemCopy(itemDeps: ItemCopyDeps, collection: string, source: Record<string, unknown>): Record<string, unknown> {
   const deps = forOneCopy(itemDeps);
   const item = withoutKeys(deps, collection, deepClone(source));
-  placeObjects(deps, collection, item, placeEdited(undefined));
+  placeObjects(deps, collection, item, placeEdited);
   dropUnresolved(deps, collection, item);
   copyRelations(deps, collection, item, {});
   addCopySuffix(deps, collection, item);
@@ -725,38 +553,27 @@ export async function buildItemCopy(
   const unreadable = relations.filter((relation) => !deps.canRead(relation.collection)).map((relation) => relation.meta!.one_field!);
   const skipped = [...unreadable, ...unresolvedLists];
   const copyable = relations.filter((relation) => deps.canRead(relation.collection));
-  // R37 with edits: the key of a duplicated m2o is needed to tell whether the edits name the same item
-  const withKeys = keyedEditPaths(deps, collection, unsavedEdits, deps.getDuplicationFields(collection));
 
-  const { fields, deep, comparisonKeys } = loadQuery(deps, collection, copyable, { skipped, unresolvedOf: deps.unresolved, withKeys });
+  const { fields, deep } = loadQuery(deps, collection, copyable, { skipped, unresolvedOf: deps.unresolved });
 
   // No field left to request (all through relations the role cannot resolve): nothing is loaded - an
   // empty field list would make the API return every field (G2 round 3 #7). SEC-1 helper: every
   // segment is encoded, dot segments are refused.
   const response = fields.length > 0 ? await deps.api.get(encodedPath`/items/${collection}/${sourceKey}`, { params: { fields, deep } }) : null;
   const primaryKeyField = deps.getPrimaryKeyField(collection);
-  const asLoaded = deepClone(response?.data.data ?? {});
-  const loaded = deepClone(asLoaded);
-  for (const keyPath of comparisonKeys) removeComparisonKey(deps, collection, loaded, keyPath);
+  const loaded = deepClone(response?.data.data ?? {});
   placeObjects(deps, collection, loaded, placeLoaded);
 
   // Native 267-272: the unsaved edits replace loaded values field by field, the primary key is cleared
   const item = withoutKeys(deps, collection, loaded);
   const edited = new Set(Object.keys(unsavedEdits).filter((key) => key !== primaryKeyField));
   for (const key of edited) item[key] = deepClone(unsavedEdits[key]);
-  for (const relation of duplicableRelations(deps, collection)) {
-    const duplicate = edited.has(relation.field) ? duplicateWithEdits(deps, relation, asLoaded, item, comparisonKeys) : undefined;
-    if (duplicate) {
-      item[relation.field] = duplicate;
-      edited.delete(relation.field);
-    }
-  }
   // Linking is applied again to the edited relations: a copy never carries edits of shared records (G2-2 #3)
-  placeObjects(deps, collection, item, placeEdited(asLoaded), (field) => edited.has(field));
+  placeObjects(deps, collection, item, placeEdited, (field) => edited.has(field));
   const dropped = dropUnresolved(deps, collection, item);
 
   // Unreadable relations are left out of the copy
-  copyRelations(deps, collection, item, loaded, asLoaded, skipped);
+  copyRelations(deps, collection, item, loaded, skipped);
   addCopySuffix(deps, collection, item);
 
   return { item, skipped: [...skipped, ...dropped.filter((field) => !skipped.includes(field))] };
