@@ -489,7 +489,7 @@ describe('useBlockActions', () => {
       await actions.duplicateItem(unsaved, 2);
 
       expect(ctx.state.items.value[3].item).toEqual({ title: 'Draft (Copy)' });
-      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'Left out: seo_id');
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'Left out (no access, or a field that must stay unique): seo_id');
     });
 
     it('never copies keys of related rows from an unsaved block', async () => {
@@ -643,8 +643,8 @@ describe('useBlockActions', () => {
 
       await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
 
-      // The fields left out are named without a reason: no access, a missing key or a unique link (final review #5)
-      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'Left out: translations');
+      // Both reasons are named: no access (or a key that could not be loaded) and a unique link (final review #5)
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Copied without some relations', 'Left out (no access, or a field that must stay unique): translations');
     });
 
     it('keeps the list unchanged when copying fails', async () => {

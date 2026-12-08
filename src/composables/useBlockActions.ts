@@ -83,7 +83,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    */
   function notifySkippedRelations(skipped: string[]): void {
     if (skipped.length > 0) {
-      notifyWarning('Copied without some relations', `Left out: ${skipped.join(', ')}`);
+      notifyWarning('Copied without some relations', `Left out (no access, or a field that must stay unique): ${skipped.join(', ')}`);
     }
   }
 
