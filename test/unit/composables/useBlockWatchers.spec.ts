@@ -56,6 +56,57 @@ describe('useBlockWatchers', () => {
     expect(reload).toHaveBeenCalledWith([1, 2, 3]);
   });
 
+  describe('a switch of the content version only reloads when it decides how the value is read (R54)', () => {
+    function setupR54(value: unknown, readsVersion: boolean) {
+      const props = reactive({ value, primaryKey: 5 as string | number });
+      const reload = vi.fn().mockResolvedValue(undefined);
+      const state = { isOwnValue: () => true, rememberValue: vi.fn() };
+      const versionKey = ref<string | null>(null);
+      const versionId = ref<string | number | null>(null);
+      const dependsOnVersion = ref(readsVersion);
+      useBlockWatchers({
+        props,
+        state,
+        reload,
+        versionKey: () => versionKey.value,
+        versionId: () => versionId.value,
+        reloadsOnVersionSwitch: () => dependsOnVersion.value
+      }).setupWatchers();
+      return { reload, versionKey, versionId };
+    }
+
+    it('does not reload when Directus moves an edited item from main to its draft (change set value)', async () => {
+      const { reload, versionKey, versionId } = setupR54({ create: [], update: [{ id: 1, item: { id: 11, title: 'a' } }], delete: [] }, false);
+
+      versionKey.value = 'draft';
+      versionId.value = '+';
+      await nextTick();
+      await Promise.resolve();
+
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it('does not reload for a key list naming exactly the loaded rows', async () => {
+      const { reload, versionKey } = setupR54([1, 2], false);
+
+      versionKey.value = 'A';
+      await nextTick();
+      await Promise.resolve();
+
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it('reloads a key list that the version decides about (it differs from the loaded rows)', async () => {
+      const { reload, versionKey } = setupR54([1], true);
+
+      versionKey.value = 'B';
+      await nextTick();
+      await Promise.resolve();
+
+      expect(reload).toHaveBeenCalledWith([1]);
+    });
+  });
+
   describe('a switch of the content version (R43)', () => {
     it('reloads even when the primary key and the value stay the same', async () => {
       const { reload, versionKey } = setup([1]);

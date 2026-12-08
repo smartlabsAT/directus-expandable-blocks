@@ -386,7 +386,10 @@ export function useExpandableBlocks(
     state: { isOwnValue, rememberValue },
     reload: reloadBlocks,
     versionKey: () => versionKey.value,
-    versionId: () => versionId.value
+    versionId: () => versionId.value,
+    // Only a key list the version decides about is shown differently after a switch (R54); a locked list has no
+    // editor to disturb and is retried
+    reloadsOnVersionSwitch: () => loadFailed.value || m2aData.readsVersion(props.value)
   });
   const uiHelpers = useUIHelpers(ctx);
 

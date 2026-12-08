@@ -1399,7 +1399,7 @@ describe('field value changes', () => {
       (mounted.findComponent(BlockList).props('modelValue') as FakeJunctionRow[]).map((row) => row.id);
     const lastEmit = (mounted: VueWrapper) => mounted.emitted('input')?.at(-1)?.[0] as { delete: unknown[] } | undefined;
 
-    it('loads the blocks again on the switch and again with B\'s value once it arrives', async () => {
+    it('keeps the blocks on the switch and loads them again with B\'s value once it arrives', async () => {
       // A removed block 2; B changes only the page title
       const mounted = mountInterface(rows, false, {
         props: { value: removalOf2, version: versionOf('A', { [PARENT_FIELD]: removalOf2 }) }
@@ -1410,20 +1410,54 @@ describe('field value changes', () => {
       const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
       const before = baselineRequests();
 
-      // Version B is handed over before its item was read again: the field still holds A's change set. The
-      // switch loads the blocks with it (known issue: an edit in this moment carries A's change into B)
+      // Version B is handed over before its item was read again: the field still holds A's change set. A
+      // change set is read the same in every version, so the switch alone loads nothing (R54; known issue:
+      // an edit in this moment carries A's change into B)
       await wrapper.setProps({ version: versionOf('B', { title: 'Edited in B' }) });
       await vi.advanceTimersByTimeAsync(SETTLE_MS);
-      expect(baselineRequests()).toBe(before + 1);
+      expect(baselineRequests()).toBe(before);
 
       // B's value arrives: main's key list
       await wrapper.setProps({ value: [1, 2] });
       await vi.advanceTimersByTimeAsync(SETTLE_MS);
-      expect(baselineRequests()).toBe(before + 2);
+      expect(baselineRequests()).toBe(before + 1);
       expect(shownIds(wrapper)).toEqual([1, 2]);
       wrapper.findComponent(BlockList).vm.$emit('update-item', 0, { title: 'Block 1 edited in B' });
       await vi.advanceTimersByTimeAsync(10);
       expect(lastEmit(wrapper)?.delete).toEqual([]);
+    });
+
+    it('keeps focus and every keystroke when the first edit moves the item to its unsaved draft (R54, live smoke 12.7 scenario 3)', async () => {
+      window.history.replaceState(null, '', `/admin/content/${PARENT_COLLECTION}/${PARENT_ID}`);
+      onTestFinished(() => window.history.replaceState(null, '', '/'));
+      const mounted = mountInterface(rows, false, { props: { value: [1, 2], version: null } });
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const list = () => wrapper!.findComponent(BlockList);
+      // The first keystroke on main
+      list().vm.$emit('update-item', 0, { title: 'Block 1 a' });
+      await vi.advanceTimersByTimeAsync(10);
+      const typed = wrapper.emitted('input')!.at(-1)![0];
+      await wrapper.setProps({ value: typed });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+      const before = baselineRequests();
+      const rowsBefore = list().props('modelValue');
+
+      // Directus 12 moves the edited item to its unsaved draft: main's item plus the stashed edits
+      await wrapper.setProps({ version: { id: '+', key: 'draft', name: null, type: 'global' }, value: { ...(typed as object) } });
+      expect(list().props('disabled')).toBe(false);
+      // The next keystrokes arrive meanwhile
+      list().vm.$emit('update-item', 0, { title: 'Block 1 abc' });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(baselineRequests()).toBe(before);
+      expect(list().props('disabled')).toBe(false);
+      const shown = list().props('modelValue') as FakeJunctionRow[];
+      expect(shown[0].item).toMatchObject({ title: 'Block 1 abc' });
+      expect(shown[1]).toBe((rowsBefore as FakeJunctionRow[])[1]);
+      const emitted = wrapper.emitted('input')!.at(-1)![0] as { update: Array<{ item: { title: string } }> };
+      expect(emitted.update[0].item.title).toBe('Block 1 abc');
     });
 
     it('neither loads nor locks the blocks when the draft is saved for the first time; a new block keeps its id and stays expanded (G3 simplify B)', async () => {
@@ -1514,7 +1548,7 @@ describe('field value changes', () => {
         return router;
       }
 
-      it('loads the blocks again at once after a switch to a draft, and stays editable', async () => {
+      it('keeps the blocks after a switch to a draft for a key list naming the loaded rows, and stays editable (R54)', async () => {
         const router = await routerAt(`/content/${PARENT_COLLECTION}/${PARENT_ID}`);
         const mounted = mountInterface(rows, false, { props: { value: [1, 2], version: null }, router });
         wrapper = mounted.wrapper;
@@ -1525,9 +1559,29 @@ describe('field value changes', () => {
         await router.push(`/content/${PARENT_COLLECTION}/${PARENT_ID}?version=draft`);
         await vi.advanceTimersByTimeAsync(SETTLE_MS);
 
-        expect(baselineRequests()).toBe(before + 1);
+        expect(baselineRequests()).toBe(before);
         expect(wrapper.findComponent(BlockList).props('disabled')).toBe(false);
         expect(shownIds(wrapper)).toEqual([1, 2]);
+      });
+
+      it('keeps the blocks of an edited field when the first edit moves the item to its draft (R54)', async () => {
+        const router = await routerAt(`/content/${PARENT_COLLECTION}/${PARENT_ID}`);
+        const mounted = mountInterface(rows, false, { props: { value: [1, 2], version: null }, router });
+        wrapper = mounted.wrapper;
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        wrapper.findComponent(BlockList).vm.$emit('update-item', 0, { title: 'a' });
+        await vi.advanceTimersByTimeAsync(10);
+        await wrapper.setProps({ value: wrapper.emitted('input')!.at(-1)![0] });
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+        const before = baselineRequests();
+
+        // A field of a group gets no version: only the route names the draft
+        await router.push(`/content/${PARENT_COLLECTION}/${PARENT_ID}?version=draft`);
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+        expect(baselineRequests()).toBe(before);
+        expect((wrapper.findComponent(BlockList).props('modelValue') as FakeJunctionRow[])[0].item).toMatchObject({ title: 'a' });
       });
     });
   });

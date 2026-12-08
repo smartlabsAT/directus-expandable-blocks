@@ -405,6 +405,16 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
     throw ambiguousKeyList('the version stores another value for this field');
   }
 
+  /**
+   * Whether the content version decides how this field value is shown: a key list that does not name exactly
+   * the loaded rows is read through the version (see versionKeyList - R44, R45, R50). Every other value - a
+   * change set, a full array of an older release, a key list of the loaded rows - is shown the same in every
+   * version (R54).
+   */
+  function readsVersion(value: unknown): boolean {
+    return isKeyList(value) && !namesLoadedRows(value.map(String), ctx.state.baseline.value);
+  }
+
   let loadToken = 0;
 
   /**
@@ -485,6 +495,7 @@ export function useM2AData(ctx: ExpandableBlocksContext) {
 
     // Loading
     reload,
+    readsVersion,
     getItemPrimaryKeyField,
 
     // M2A Structure
