@@ -10,6 +10,9 @@ import { createScopedLogger } from '../../../src/utils/logger-wrapper';
 // Mock dependencies
 vi.mock('@directus/extensions-sdk', () => ({
   useStores: () => ({
+    useFieldsStore: () => ({
+      getPrimaryKeyFieldForCollection: (collection: string) => ({ field: collection === 'hero_blocks' ? 'slug' : 'id' })
+    }),
     useCollectionsStore: () => ({
       getCollection: vi.fn((name: string) => ({
         name: name,
@@ -232,6 +235,14 @@ describe('useItemSelector (Shared)', () => {
     
     await itemSelector.open('test_collection');
     
+    expect(itemSelector.selectedCollectionIcon.value).toBe('box'); // From mocked collectionsStore
+  });
+
+  it('uses the icon of the collection for a collection named like an inherited property (G4 #6)', async () => {
+    const itemSelector = useItemSelector(mockApi);
+
+    await itemSelector.open('constructor');
+
     expect(itemSelector.selectedCollectionIcon.value).toBe('box'); // From mocked collectionsStore
   });
 
@@ -475,6 +486,44 @@ describe('useItemSelector (Shared)', () => {
 
       expect(selector.translationInfo.value).toBeNull();
       expect(imageSearch.options.fields).toEqual(['*']);
+    });
+  });
+
+  describe('custom primary key', () => {
+    it('loads item details by the primary key and keys the usage relations by it', async () => {
+      const usage = { usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'pages', id: 5, field: 'blocks' }] };
+      const client = {
+        getCollectionMetadata: vi.fn().mockResolvedValue({ fields: [] }),
+        searchItems: vi.fn().mockResolvedValue({ data: [{ slug: 'hero' }, { slug: 'footer' }], meta: { filter_count: 2 } }),
+        loadItemsWithRelations: vi.fn().mockResolvedValue([{ slug: 'hero', ...usage }])
+      };
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+
+      await selector.open('hero_blocks');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(client.loadItemsWithRelations).toHaveBeenCalledWith('hero_blocks', ['hero', 'footer'], ['*.*'], 'slug');
+      expect(Object.keys(selector.itemRelations.value)).toEqual(['hero']);
+    });
+
+    it('keys the usage relations by keys that are names of object properties as own entries only (G4 #6)', async () => {
+      const usage = { usage_summary: { total_count: 1 }, usage_locations: [{ collection: 'pages', id: 5, field: 'blocks' }] };
+      const keys = ['constructor', '__proto__', 'toString', 'unused'];
+      const client = {
+        getCollectionMetadata: vi.fn().mockResolvedValue({ fields: [] }),
+        searchItems: vi.fn().mockResolvedValue({ data: keys.map((slug) => ({ slug })), meta: { filter_count: keys.length } }),
+        loadItemsWithRelations: vi.fn().mockResolvedValue(['constructor', '__proto__'].map((slug) => ({ slug, ...usage })))
+      };
+      const selector = useItemSelector(mockApi, [], { apiClient: client as any });
+
+      await selector.open('hero_blocks');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const relations = selector.itemRelations.value;
+      expect(Object.keys(relations).sort()).toEqual(['__proto__', 'constructor']);
+      expect(Object.prototype.hasOwnProperty.call(relations, '__proto__')).toBe(true);
+      expect(relations['__proto__']).toEqual([expect.objectContaining({ collection: 'pages', count: 1 })]);
+      expect(Object.prototype.hasOwnProperty.call(relations, 'toString')).toBe(false);
     });
   });
 });

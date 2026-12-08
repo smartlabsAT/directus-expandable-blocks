@@ -11,6 +11,8 @@ const ACTIVE_COLLECTION_STATUS = 'active';
 
 /** Read access that covers every item of a collection (no item filter) */
 const FULL_ACCESS = 'full';
+/** Access of a permission with an item filter: whether it covers an item only the API knows */
+const PARTIAL_ACCESS = 'partial';
 
 export interface CollectionStatusLike {
   meta?: { status?: string | null } | null;
@@ -74,4 +76,22 @@ export function createRowAccess(stores: RowAccessDeps): RowAccess {
   }
 
   return { hasUnrestrictedRead, isDeletedItem, isRestrictedItem };
+}
+
+export interface ItemRuleStores {
+  permissionsStore?: {
+    getPermission?: (collection: string, action: 'update') => { access?: string | null } | null | undefined;
+  } | null;
+  userStore?: { isAdmin?: boolean } | null;
+}
+
+/**
+ * Whether the update permission of a collection depends on the item: access 'partial', i.e. an item
+ * filter (#8). Like the Directus app (is-action-allowed) only then the API is asked per item (see
+ * services/item-permissions); admins, access 'full' or 'none' and a missing store are decided by the
+ * collection.
+ */
+export function hasItemUpdateRules(stores: ItemRuleStores, collection: string): boolean {
+  if (!stores.permissionsStore?.getPermission || stores.userStore?.isAdmin === true) return false;
+  return stores.permissionsStore.getPermission(collection, 'update')?.access === PARTIAL_ACCESS;
 }

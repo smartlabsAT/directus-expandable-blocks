@@ -88,7 +88,7 @@
       <div v-if="false">
         <v-list-item
             v-for="item in items"
-            :key="item.id || item"
+            :key="getItemKey(item)"
             clickable
             :active="isSelected(item)"
             @click="toggleSelection(item)"
@@ -126,16 +126,16 @@
 
               <!-- Relations/Usage Indicator -->
               <UsagePopover
-                v-if="itemRelations?.[item.id]"
-                :item-relations="itemRelations?.[item.id] ?? []"
-                :item-id="item.id"
+                v-if="ownValue(itemRelations, getItemKey(item))"
+                :item-relations="ownValue(itemRelations, getItemKey(item)) ?? []"
+                :item-id="getItemKey(item)"
                 @item-click="handleUsageItemClick"
               />
 
               <!-- ID Badge -->
-              <v-chip v-if="showIds && item.id" x-small label class="item-id-badge">
+              <v-chip v-if="showIds && getItemKey(item) != null" x-small label class="item-id-badge">
                 <v-icon name="fingerprint" x-small />
-                {{ item.id }}
+                {{ getItemKey(item) }}
               </v-chip>
 
               <!-- Edit Button -->
@@ -192,6 +192,7 @@
           ref="tableRef"
           :items="items"
           :selected-items="selectedItems"
+          :primary-key-field="primaryKeyField"
           :display-fields="displayFields"
           :collection-name="props.collection ?? undefined"
           :available-fields="allAvailableFields"
@@ -261,17 +262,21 @@
 
   <!-- Item Edit Drawer -->
   <ItemEditDrawer
-    v-if="editingItem && collection"
+    v-if="editingItem != null && collection"
     v-model="editDrawerOpen"
     :collection="collection"
-    :primary-key="editingItem.id"
+    :primary-key="getItemKey(editingItem)"
     @refresh="handleEditRefresh"
+    @saved="handleEditSaved"
   />
 </template>
 
 <script setup lang="ts">
 import {ref, computed, watch, onMounted} from 'vue';
 import {extractItemTitle} from '../utils/helpers';
+import {useStores} from '@directus/extensions-sdk';
+import {resolvePrimaryKeyField} from '../utils/primary-key';
+import {ownValue} from '../utils/keyed-records';
 import ItemSearchPanel from './ItemSearchPanel.vue';
 import FieldDisplay from './FieldDisplay.vue';
 import UsagePopover from './UsagePopover.vue';
@@ -341,10 +346,23 @@ const emit = defineEmits<{
   'update:selected-language': [language: string];
   'update:sort': [field: string | null, direction: 'asc' | 'desc'];
   'update:items-per-page': [value: number];
+  /** An item was saved in the edit drawer: what the user may update of it can have changed */
+  'item-saved': [item: { collection: string; key: string | number }];
 }>();
 
 // Local state
 const selectedItems = ref<(string | number)[]>([]);
+/**
+ * The rows of the selected items, by key. Like the Directus app's collection drawer the selection is kept
+ * by key across pages and searches, so Link and Copy pass every selected item - not only those of the page
+ * shown (G4 #7). A row listed again (e.g. after it was edited) replaces the one remembered.
+ */
+const selectedRows = new Map<unknown, any>();
+
+// Primary key of the listed collection: rows are selected, keyed and looked up by it
+const { useFieldsStore } = useStores();
+const fieldsStore = useFieldsStore?.();
+const primaryKeyField = computed(() => resolvePrimaryKeyField(fieldsStore, props.collection));
 const searchQuery = ref('');
 const displayFields = ref<string[]>([]);
 const selectedLanguageLocal = ref<string>('');
@@ -484,39 +502,49 @@ function handleClose() {
 // Removed clearSearch - not used
 
 function deselectAll() {
+  clearSelection();
+}
+
+function clearSelection() {
   selectedItems.value = [];
+  selectedRows.clear();
+}
+
+/** Every selected item, also those selected on another page or before a search */
+function selectedFullItems(): any[] {
+  return selectedItems.value.map((key) => selectedRows.get(key) ?? { [primaryKeyField.value]: key });
+}
+
+/** Primary key value of an item (a bare key is its own key). */
+function getItemKey(item: any): any {
+  return item?.[primaryKeyField.value] ?? item;
 }
 
 function isSelected(item: any) {
-  const itemId = item.id || item;
-  return selectedItems.value.includes(itemId);
+  return selectedItems.value.includes(getItemKey(item));
 }
 
 function toggleSelection(item: any) {
-  const itemId = item.id || item;
+  const itemId = getItemKey(item);
   const index = selectedItems.value.indexOf(itemId);
 
   if (index > -1) {
     selectedItems.value.splice(index, 1);
+    selectedRows.delete(itemId);
   } else {
     selectedItems.value.push(itemId);
+    selectedRows.set(itemId, item);
   }
 }
 
+/** Links every selected item (the consumer adds them by key and collection) */
 function handleConfirm() {
-  const selectedFullItems = selectedItems.value
-      .map(itemId => props.items.find(item => item.id === itemId))
-      .filter(item => item !== undefined);
-
-  emit('confirm', selectedFullItems);
+  emit('confirm', selectedFullItems());
 }
 
+/** Copies every selected item (the consumer loads each by key: what the user may not read is skipped) */
 function handleConfirmCopy() {
-  const selectedFullItems = selectedItems.value
-      .map(itemId => props.items.find(item => item.id === itemId))
-      .filter(item => item !== undefined);
-
-  emit('confirmCopy', selectedFullItems);
+  emit('confirmCopy', selectedFullItems());
 }
 
 async function toggleFieldDisplay(field: string) {
@@ -769,15 +797,27 @@ function handleEditRefresh() {
   emit('search', searchQuery.value);
 }
 
+/** Passes on which item the edit drawer saved, e.g. so the block list checks its permission again (G4 #2) */
+function handleEditSaved(item: { collection: string; key: string | number }) {
+  emit('item-saved', item);
+}
+
 function toggleAll(value: boolean) {
+  // Like the Directus app's table: selecting all selects the page shown, deselecting clears everything
+  clearSelection();
   if (value) {
-    // Select all items
-    selectedItems.value = props.items.map(item => item.id || item);
-  } else {
-    // Deselect all
-    selectedItems.value = [];
+    for (const item of props.items) selectedRows.set(getItemKey(item), item);
+    selectedItems.value = props.items.map(item => getItemKey(item));
   }
 }
+
+// A selected item listed again - another page, a search, a refresh after it was edited - is passed as listed last
+watch(() => props.items, (items) => {
+  for (const item of items ?? []) {
+    const key = getItemKey(item);
+    if (selectedRows.has(key)) selectedRows.set(key, item);
+  }
+});
 
 // View mode switcher removed - always table view
 
@@ -890,7 +930,7 @@ function getUserDisplayName(user: any): string {
 // Reset when drawer opens/closes
 watch(() => props.open, async (isOpen) => {
   if (isOpen) {
-    selectedItems.value = [];
+    clearSelection();
     showSearchHelp.value = false;
     
     // Load presets if not already initialized
@@ -958,7 +998,7 @@ watch(() => props.open, async (isOpen) => {
 
 // Reset when collection changes
 watch(() => props.collection, async (collection) => {
-  selectedItems.value = [];
+  clearSelection();
   showSearchHelp.value = false;
   
   if (collection && preferencesInitialized.value) {

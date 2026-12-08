@@ -93,12 +93,12 @@
         <div class="table-cell actions-cell header-actions-cell"
              :class="{ 
                'is-sortable': props.showIds,
-               'is-sorted': props.sortField === 'id' 
+               'is-sorted': props.sortField === props.primaryKeyField 
              }"
-             @click="props.showIds && handleHeaderClick('id')">
+             @click="props.showIds && handleHeaderClick(props.primaryKeyField)">
           <span class="actions-header-content">
             <v-icon 
-                v-if="props.showIds && props.sortField === 'id'"
+                v-if="props.showIds && props.sortField === props.primaryKeyField"
                 :name="props.sortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward'" 
                 small
                 class="sort-icon"
@@ -115,7 +115,7 @@
     <div class="table-body">
       <div 
           v-for="item in items" 
-          :key="item.id || item"
+          :key="getItemKey(item)"
           class="table-row item-row"
           :class="{ 
             'is-selected': isSelected(item),
@@ -182,16 +182,16 @@
           <div class="action-buttons">
             <!-- Relations/Usage Indicator -->
             <UsagePopover
-              v-if="itemRelations && itemRelations[item.id]"
-              :item-relations="itemRelations[item.id]"
-              :item-id="item.id"
+              v-if="relationsOf(item)"
+              :item-relations="relationsOf(item)!"
+              :item-id="getItemKey(item)"
               @item-click="handleUsageItemClick"
             />
             
             <!-- ID Badge -->
-            <v-chip v-if="showIds && item.id" x-small label class="item-id-badge">
+            <v-chip v-if="showIds && getItemKey(item) != null" x-small label class="item-id-badge">
               <v-icon name="fingerprint" x-small />
-              {{ item.id }}
+              {{ getItemKey(item) }}
             </v-chip>
             
             <!-- Edit Button -->
@@ -233,6 +233,7 @@ import ColumnWidthPopover from './ColumnWidthPopover.vue';
 import { extractItemTitle, detectTitleField } from '../utils/helpers';
 import { createScopedLogger } from '../utils/logger-wrapper';
 import { calculateColumnWidth, getFieldTypeFromInfo } from '../utils/column-width-helpers';
+import { ownValue } from '../utils/keyed-records';
 
 // Create scoped logger
 const logger = createScopedLogger('ItemSelectorTable');
@@ -273,6 +274,8 @@ interface Props {
   userPresets?: any;
   sortField?: string | null;
   sortDirection?: 'asc' | 'desc';
+  /** Primary key field of the listed collection (rows are keyed and selected by it). */
+  primaryKeyField?: string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -280,7 +283,8 @@ const props = withDefaults(defineProps<Props>(), {
   hideEmptyFields: false,
   showLastUpdate: false,
   sortField: null,
-  sortDirection: 'asc'
+  sortDirection: 'asc',
+  primaryKeyField: 'id'
 });
 
 const emit = defineEmits<{
@@ -442,9 +446,13 @@ const gridTemplateColumns = computed(() => {
 });
 
 // Methods
+/** Primary key value of a row (rows that are bare keys are their own key). */
+function getItemKey(item: any): any {
+  return item?.[props.primaryKeyField] ?? item;
+}
+
 function isSelected(item: any): boolean {
-  const itemId = item.id || item;
-  return props.selectedItems.includes(itemId);
+  return props.selectedItems.includes(getItemKey(item));
 }
 
 function toggleSelection(item: any) {
@@ -455,8 +463,14 @@ function toggleAll(value: boolean) {
   emit('toggle-all', value);
 }
 
+/** Usage of a row: only an entry of its own counts, never an inherited property such as "constructor" (G4 #6) */
+function relationsOf(item: any): any[] | undefined {
+  const relations = ownValue(props.itemRelations, getItemKey(item));
+  return Array.isArray(relations) ? relations : undefined;
+}
+
 function hasRelations(item: any): boolean {
-  return !!(props.itemRelations && props.itemRelations[item.id]);
+  return relationsOf(item) !== undefined;
 }
 
 function getFieldLabel(field: string): string {

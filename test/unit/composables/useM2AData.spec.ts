@@ -507,6 +507,15 @@ describe('useM2AData', () => {
       expect(state.items.value).toHaveLength(2);
     });
 
+    it('loads the blocks of a saved parent whose manual primary key is "new" (only "+" marks an unsaved item)', async () => {
+      const { m2aData, api, state } = createM2AFixture({ primaryKey: 'new', baselineRows: [ROW_A] });
+
+      await m2aData.reload(undefined);
+
+      expect(api.get).toHaveBeenCalledWith(JUNCTION_PATH, expect.anything());
+      expect(state.items.value).toHaveLength(1);
+    });
+
     it('requests nothing for an unsaved parent', async () => {
       const { m2aData, api, state } = createM2AFixture({ primaryKey: '+' });
 

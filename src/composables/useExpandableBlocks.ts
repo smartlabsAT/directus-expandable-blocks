@@ -1,17 +1,24 @@
-import { ref, computed, markRaw, getCurrentInstance } from 'vue';
+import { ref, computed, markRaw, getCurrentInstance, getCurrentScope, onScopeDispose, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useApi, useStores } from '@directus/extensions-sdk';
 import { M2AHelper, type M2AFieldInfo } from '../utils/m2a-helper';
 import type { M2ARelationConfig } from '../utils/m2a-relation';
 import { deepEqual, getLinkedItemRef } from '../utils/helpers';
-import { isExistingLink } from '../utils/validation';
+import { isExistingLink, isItemObject } from '../utils/validation';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { DEFAULT_PRIMARY_KEY_FIELD, relatedCollectionResolver } from '../utils/m2a-relation';
-import { createRowAccess } from '../utils/collection-access';
+import { createRowAccess, hasItemUpdateRules } from '../utils/collection-access';
 import { resolveFieldPermissions } from '../utils/field-permissions';
-import { collectAutoFields } from '../utils/m2a-changes';
+import { createNotificationHelpers } from '../utils/notifications';
+import { collectAutoFields, diffItemFields, isSameKey, keyString, relatedKeyOf } from '../utils/m2a-changes';
+import { deepClone } from '../utils/state-helpers';
+import { onItemSaved } from '../services/item-saves';
+import { itemRefOf } from '../utils/m2a-patch';
 import { getUsageService, usageKey, type ItemRef } from '../services/usage-service';
 import { toBlockUsageInfo, type BlockUsageInfo } from '../services/RelationChecker';
+import { createItemPermissions, type LoadItemPermissionsResult } from '../services/item-permissions';
+import { itemReadOnlyReason, type ReadOnlyReason } from '../utils/read-only-reason';
+import { ownValue } from '../utils/keyed-records';
 import { useBlockState, type M2AFieldValue } from './useBlockState';
 import { useBlockActions } from './useBlockActions';
 import { useM2AData } from './useM2AData';
@@ -22,6 +29,8 @@ import { usePermissionChecks } from './usePermissionChecks';
 import type { 
   ExpandableBlocksOptions, 
   JunctionRecord, 
+  ItemRecord,
+  PrimaryKey,
   CollectionInfo, 
   RelationInfo,
   DirectusFieldsStore,
@@ -43,6 +52,12 @@ export interface UseExpandableBlocksProps extends BaseProps {
 const VERSION_QUERY_PARAM = 'version';
 /** Field the block header shows and changes as the block's status */
 const STATUS_FIELD = 'status';
+/** Warning shown once per load when item permissions could not be checked (R40: the blocks stay read-only) */
+const ITEM_PERMISSIONS_FAILED_TITLE = 'Some blocks are read-only';
+const ITEM_PERMISSIONS_FAILED_TEXT = 'Their permissions could not be checked. Reload the page to check them again.';
+/** Warning per block whose unsaved changes were removed because its item may no longer be updated (R51) */
+const ITEM_EDITS_WITHDRAWN_TITLE = 'Unsaved changes removed';
+const ITEM_EDITS_WITHDRAWN_TEXT = ' can no longer be edited by you; its unsaved changes were removed so the page can be saved.';
 
 export function useExpandableBlocks(
   props: UseExpandableBlocksProps,
@@ -56,14 +71,19 @@ export function useExpandableBlocks(
   const relationsStore = useRelationsStore() as DirectusRelationsStore;
   const collectionsStore = useCollectionsStore() as DirectusCollectionsStore;
   const notificationsStore = useNotificationsStore() as DirectusNotificationsStore;
+  const { notifyWarning } = createNotificationHelpers(notificationsStore);
   const permissionsStore = usePermissionsStore ? usePermissionsStore() : null;
   const userStore = useUserStore ? (useUserStore() as DirectusUserStore) : null;
+  /** The stores the permission checks of the Directus app read */
+  const permissionStores = { permissionsStore, userStore };
   // The server store reports the host's Directus version (hydrated by the app before any interface mounts)
   const serverStore = stores.useServerStore ? (stores.useServerStore() as { info?: { version?: string } }) : null;
 
   // Initialize M2A Helper and the shared (session-wide) usage service
   const m2aHelper = new M2AHelper(api, stores);
   const usageService = getUsageService(api);
+  // Update permissions of single items, for collections whose update permission has an item filter (#8)
+  const itemPermissions = createItemPermissions(api);
 
   // Local state
   const relationInfo = ref<RelationInfo | null>(null);
@@ -100,7 +120,8 @@ export function useExpandableBlocks(
   let usageRefresh: Promise<void> | null = null;
 
   // Computed properties
-  const sortable = computed(() => mergedOptions.value?.enableSorting !== false);
+  // Like native list-m2a: dragging needs a sort field to store the order in; without one a swap would not persist
+  const sortable = computed(() => mergedOptions.value?.enableSorting !== false && !!relation.value?.sortField);
   
   // The app's route (vue-router is shared with extensions). Outside a component - unit tests - the
   // page URL stands in for it.
@@ -162,6 +183,7 @@ export function useExpandableBlocks(
     relation,
     isVersion,
     canUpdateCollection: (collection: string) => canUpdateCollection(collection),
+    canUpdateItem: (collection: string, key: PrimaryKey | null) => canWriteItemEdits(collection, key),
     getItemPrimaryKeyField,
     getAutoFields,
     getRelatedCollection: relatedCollectionResolver(relationsStore),
@@ -186,6 +208,7 @@ export function useExpandableBlocks(
     effectiveTargetOf,
     getBaselineRow,
     getLinkBaseline,
+    itemBeforeEdits,
     setBaseline,
     rememberLinkBaseline,
     emitCurrentState,
@@ -296,6 +319,7 @@ export function useExpandableBlocks(
       canDeleteItem,
       canReadCollection,
       canUpdateCollection,
+      canCreateCollection,
       getFieldPermissions,
       ...rowAccess,
       isDeletedItem
@@ -327,6 +351,147 @@ export function useExpandableBlocks(
   // interface unmounts, and Directus 12 swaps in a version's or draft's delta once the versions are
   // loaded - possibly before or while the blocks load. A newer reload supersedes an older one.
   watchers.setupWatchers();
+
+  /**
+   * The existing items whose update permission only the API knows (see hasItemUpdateRules), by
+   * collection: of every block that may be edited once it is known - not of blocks whose item will be
+   * created, whose item the user cannot read (restricted or deleted references) or whose item after
+   * saving is unclear, and none while the field is disabled
+   */
+  const itemPermissionTargets = computed(() => {
+    const targets = new Map<string, Set<string>>();
+    if (props.disabled) return targets;
+    for (const row of items.value) {
+      if (!row?.collection || !isItemObject(row.item) || (isNewItem(row) && !isExistingLink(row.id))) continue;
+      if (!hasItemUpdateRules(permissionStores, row.collection)) continue;
+      if (typeof hasClearTarget === 'function' && !hasClearTarget(row)) continue;
+      const key = keyString(editedItemKey(row));
+      if (key !== null) targets.set(row.collection, (targets.get(row.collection) ?? new Set<string>()).add(key));
+    }
+    return targets;
+  });
+
+  /** Changes only when the set of those items changes - not on edits, moves or status changes */
+  const itemPermissionSignature = computed(() =>
+    JSON.stringify([...itemPermissionTargets.value.keys()].sort().map((collection) => [collection, [...itemPermissionTargets.value.get(collection)!].sort()])));
+
+  /** Counts the item permission loads: only the latest one reports lookups that failed */
+  let itemPermissionLoad = 0;
+  /** The user was told in this load of the blocks that permissions could not be checked (R40, G4 #5) */
+  let itemPermissionFailureReported = false;
+  /**
+   * Items (see itemRefOf) whose re-check failed after they were allowed (R51b): their unsaved edits stay in
+   * what is emitted - the server enforces the rule on save - while their forms are read-only. Until the
+   * next load of the blocks or a definite answer.
+   */
+  const editsKeptUnchecked = new Set<string>();
+
+  /** Tells the user once per load of the blocks - not per block or per lookup - why blocks stay read-only */
+  function reportFailedItemPermissions(results: readonly LoadItemPermissionsResult[]): void {
+    if (itemPermissionFailureReported || !results.some((result) => result.failed.length > 0)) return;
+    itemPermissionFailureReported = true;
+    notifyWarning(ITEM_PERMISSIONS_FAILED_TITLE, ITEM_PERMISSIONS_FAILED_TEXT);
+  }
+
+  // Item permissions load next to the list, never before it (not awaited). An item linked meanwhile is
+  // asked for once; a load of the blocks - a save, a discard, a version switch - forgets every answer,
+  // also those of blocks no longer shown, since what the user may update can have changed with the saved
+  // data. Blocks whose permission could not be checked stay read-only (fail closed) and are asked again by
+  // the next load of the blocks; the user is told once per load, not per block (R40, G4 #5).
+  watch([itemPermissionSignature, () => reloadGeneration?.value], async ([, generation], [, previousGeneration]) => {
+    if (generation !== previousGeneration) {
+      itemPermissions.reset();
+      itemPermissionFailureReported = false;
+      editsKeptUnchecked.clear();
+    }
+    const load = ++itemPermissionLoad;
+    const results = await Promise.all(
+      [...itemPermissionTargets.value].map(([collection, keys]) => itemPermissions.load(collection, [...keys])),
+    );
+    // A newer load waits for the same lookups (or asks again) and reports them itself
+    if (load !== itemPermissionLoad) return;
+    reportFailedItemPermissions(results);
+  });
+
+  /** The field is gone (unmounted): its item permissions ask nothing more and report nothing (G4 fix 2 #6) */
+  let disposed = false;
+
+  /**
+   * Checks the update permission of an item again after it was saved outside the field - in the item
+   * selector's edit drawer of this or another field of the page (G4 #2, G4 fix 2 #4): what the user may
+   * update can have changed with the saved data (e.g. an item filter that passes drafts only).
+   * R51: while it is asked, the answer before stays in force - for the forms and for what is emitted. When
+   * the new answer denies it, the unsaved changes of its blocks are removed and emitted once more (see
+   * withdrawItemEdits); when it allows it again, nothing removed comes back (the user edits again), so
+   * nothing is emitted. R51b: a lookup that fails withdraws nothing - edits emitted before stay emitted
+   * (see canWriteItemEdits) - but the blocks are read-only for new edits and it is reported (R40).
+   * Collections without item rules need no answer; an item no block shows is only forgotten (asked for
+   * when it is linked).
+   */
+  function recheckItemPermission(collection: string, key: PrimaryKey): void {
+    if (disposed || !hasItemUpdateRules(permissionStores, collection)) return;
+    const shownKey = keyString(key);
+    if (shownKey === null || !itemPermissionTargets.value.get(collection)?.has(shownKey)) {
+      itemPermissions.forget(collection, key);
+      return;
+    }
+    const generation = reloadGeneration?.value;
+    void itemPermissions.refresh(collection, key).then(({ previous, answer }) => {
+      // A load of the blocks meanwhile asked every item again and reports itself
+      if (disposed || reloadGeneration?.value !== generation) return;
+      const ref = itemRefOf(collection, key)!;
+      // Its edits were written until now: allowed, or kept after a failed re-check
+      const wasWritten = previous === 'allowed' || (previous === 'unchecked' && editsKeptUnchecked.has(ref));
+      if (answer === 'unchecked') {
+        if (wasWritten) editsKeptUnchecked.add(ref);
+        reportFailedItemPermissions([{ failed: [key] }]);
+        return;
+      }
+      editsKeptUnchecked.delete(ref);
+      if (answer === 'denied' && wasWritten) withdrawItemEdits(collection, key);
+    });
+  }
+
+  /**
+   * Removes the unsaved changes of the blocks of an item the user may no longer update (R51), so the page
+   * can be saved: their item data goes back to what the change set diffs them with, the change set is
+   * emitted once more (without them, see canUpdateItemKey) and one warning names the item - also when
+   * several of its blocks had changes. Nothing is done while the blocks load (the load asks every item again).
+   */
+  function withdrawItemEdits(collection: string, key: PrimaryKey): void {
+    if (typeof itemBeforeEdits !== 'function' || isReloading.value || loadFailed?.value) return;
+    const withdrawn: JunctionRecord[] = [];
+    const rows = items.value.map((row) => {
+      // The item a block edits is the one it points to once saved (see editedItemKey)
+      const targetCollection = typeof effectiveTargetOf === 'function' ? effectiveTargetOf(row).collection : row.collection;
+      if (targetCollection !== collection || !isSameKey(editedItemKey(row), key) || !isItemObject(row.item)) return row;
+      const before = itemBeforeEdits(getItemId(row));
+      if (!before) return row;
+      const edits = diffItemFields(before, row.item as ItemRecord);
+      delete edits[getItemPrimaryKeyField(collection)];
+      if (Object.keys(edits).length === 0) return row;
+      const restored = { ...row, item: deepClone(before) };
+      withdrawn.push(restored);
+      return restored;
+    });
+    if (withdrawn.length === 0) return;
+    items.value = rows;
+    emitCurrentState('item permission withdrawn (R51)');
+    // The blocks show the same item: one warning names it
+    const title = uiHelpers.getItemTitle?.(withdrawn[0]) ?? String(key);
+    notifyWarning(ITEM_EDITS_WITHDRAWN_TITLE, `${title}${ITEM_EDITS_WITHDRAWN_TEXT}`);
+  }
+
+  // A save of an item in any selector of the page (G4 fix 2 #4); the field's lookups end with it (G4 fix 2 #6).
+  // Only inside a scope (the component's setup), whose end stops the listening again.
+  if (getCurrentScope()) {
+    const stopListeningToSaves = onItemSaved(api, recheckItemPermission);
+    onScopeDispose(() => {
+      disposed = true;
+      stopListeningToSaves();
+      itemPermissions.dispose();
+    });
+  }
 
   /** References to items that no longer exist (rows the user merely cannot see are not counted) */
   const deletedItemsCount = computed(() => items.value.filter((item) => isDeletedItem(item)).length);
@@ -422,26 +587,50 @@ export function useExpandableBlocks(
     return canReadCollection(collection);
   }
   
-  // Check if user can update a specific item
+  // Check if user can update the existing item of a block (see canUpdateItemKey)
   function canUpdateItem(item: JunctionRecord): boolean {
     // M2A structure: item.collection contains the target collection name
     const collection = item.collection;
-    
-    // logDebug('Checking update permission for item', {
-    //   collection,
-    //   itemStructure: {
-    //     hasCollection: !!item.collection,
-    //     hasItem: !!item.item,
-    //     collectionValue: item.collection
-    //   }
-    // });
-    //
+
     if (!collection) {
       logWarn('No collection found for item, assuming can update', { item });
       return true;
     }
-    
-    return canUpdateCollection(collection);
+
+    return canUpdateItemKey(collection, editedItemKey(item));
+  }
+
+
+  /**
+   * Whether the user may update an existing item (#8): the collection's update permission and, where it
+   * has an item filter, the API's answer for the item - read-only until it is known, and when it could
+   * not be loaded (fail closed)
+   */
+  function canUpdateItemKey(collection: string, key: PrimaryKey | null): boolean {
+    if (!canUpdateCollection(collection)) return false;
+    if (!hasItemUpdateRules(permissionStores, collection)) return true;
+    return key !== null && itemPermissions.canUpdate(collection, key) === true;
+  }
+
+  /**
+   * Whether the change set writes the edits of an existing item: where the user may update it (see
+   * canUpdateItemKey), and - R51b - where its re-check failed after it was allowed, since the edits emitted
+   * before stay (the block is read-only, so they are the only ones). 'full'/'none' follow the collection.
+   */
+  function canWriteItemEdits(collection: string, key: PrimaryKey | null): boolean {
+    if (canUpdateItemKey(collection, key)) return true;
+    if (key === null || !canUpdateCollection(collection) || !hasItemUpdateRules(permissionStores, collection)) return false;
+    return itemPermissions.answerOf(collection, key) === 'unchecked' && editsKeptUnchecked.has(itemRefOf(collection, key)!);
+  }
+
+  /**
+   * Key of the existing item a block edits: the item it points to once saved (R27; for a block that may
+   * be edited, the one it shows). A block state without targets (partial test contexts) means the item
+   * shown.
+   */
+  function editedItemKey(row: JunctionRecord): PrimaryKey | null {
+    if (typeof effectiveTargetOf === 'function') return effectiveTargetOf(row).key;
+    return row.collection ? relatedKeyOf(row.item, getItemPrimaryKeyField(row.collection)) : null;
   }
   
   // Check if user can create items in a collection
@@ -457,7 +646,8 @@ export function useExpandableBlocks(
 
   /**
    * Whether the user may fill in a block's fields: a block whose item will be created needs the
-   * create permission, an existing item - also one linked from the selector - the update permission.
+   * create permission, an existing item - also one linked from the selector - the update permission,
+   * per item where it has an item filter (#8, see canUpdateItemKey).
    * A block whose item after saving is unclear (see hasClearTarget) is read-only: a staged value points
    * it to a target it cannot show (R5, R8, R9, passed on as staged) or to an item that could not be
    * loaded (G1-3 #2).
@@ -468,7 +658,20 @@ export function useExpandableBlocks(
     // always provides it
     if (typeof hasClearTarget === 'function' && !hasClearTarget(item)) return false;
     const willBeCreated = isNewItem(item) && !isExistingLink(item.id);
-    return willBeCreated ? canCreateCollection(item.collection) : canUpdateCollection(item.collection);
+    return willBeCreated ? canCreateCollection(item.collection) : canUpdateItemKey(item.collection, editedItemKey(item));
+  }
+
+  /**
+   * Why a block's form is read-only (asked for blocks canEditItem refuses): for an item of a collection
+   * whose update permission has an item filter, the state of its answer - still being checked (no
+   * notice), denied, or not checked - else the collection's update permission
+   */
+  function readOnlyReason(item: JunctionRecord): ReadOnlyReason {
+    if (!item?.collection || !isItemObject(item.item) || (isNewItem(item) && !isExistingLink(item.id))) return 'collection';
+    if (!canUpdateCollection(item.collection) || !hasItemUpdateRules(permissionStores, item.collection)) return 'collection';
+    if (typeof hasClearTarget === 'function' && !hasClearTarget(item)) return 'collection';
+    const key = editedItemKey(item);
+    return key === null ? 'unchecked' : itemReadOnlyReason(itemPermissions.answerOf(item.collection, key));
   }
 
   /** Fields the user may read and write in a block form (see utils/field-permissions) */
@@ -578,7 +781,8 @@ export function useExpandableBlocks(
     lastUsageSignature = signature;
 
     try {
-      const entries = await usageService.fetchUsage(refs, { force: options.force });
+      // Collections not keyed by id cannot be checked by the usage API (G4 #8)
+      const entries = await usageService.fetchUsage(refs, { force: options.force, primaryKeyFieldOf: getItemPrimaryKeyField });
       // Usages on the item being edited are matched by collection AND id
       const currentItem = { collection: props.collection, id: props.primaryKey };
       const nextUsageData: Record<string, BlockUsageInfo> = { ...blockUsageDataStore.value };
@@ -629,7 +833,7 @@ export function useExpandableBlocks(
     if (!ref) {
       return null;
     }
-    const data = blockUsageDataStore.value[usageKey(ref)];
+    const data = ownValue(blockUsageDataStore.value, usageKey(ref));
     // Shallow copy to avoid reactivity chains
     return data ? { ...data } : null;
   }
@@ -683,7 +887,10 @@ export function useExpandableBlocks(
     canDeleteItem,
     canEditItem,
     canCreateItem,
+    canCreateCollection,
     canEditStatus,
+    readOnlyReason,
+    recheckItemPermission,
     getFieldPermissions,
     getItemPrimaryKeyField,
     

@@ -41,6 +41,44 @@ describe('useBlockState', () => {
     expect(evaluations).not.toHaveBeenCalled();
   });
 
+  it('emits item edits only for items the user may update (an update permission with an item filter, #8)', () => {
+    const emit = vi.fn();
+    const state = useBlockState({
+      emit, relation: ref(relation), isVersion: ref(false), getItemPrimaryKeyField: () => 'id',
+      canUpdateCollection: () => true,
+      canUpdateItem: (_collection, key) => String(key) === '11',
+    });
+    state.setBaseline(
+      [{ id: 1, collection: 'headline', item: { id: 11, title: 'Own' }, sort: 1, itemKey: 11 },
+       { id: 2, collection: 'headline', item: { id: 12, title: 'Foreign' }, sort: 2, itemKey: 12 }],
+      null,
+    );
+    state.items.value = state.items.value.map((row) => ({ ...row, item: { ...row.item, title: 'Edited' } }));
+
+    state.emitCurrentState('test');
+
+    expect(emit).toHaveBeenLastCalledWith('input', {
+      create: [], delete: [],
+      update: [{ id: 1, collection: 'headline', item: { id: 11, title: 'Edited' } }],
+    });
+  });
+
+  describe('the item data a block\'s edits are made on (R51)', () => {
+    it('is the item as loaded, as linked, or as shown right after a staged value was applied', () => {
+      const { state } = setup();
+      state.rememberLinkBaseline('existing_1', { id: 14, title: 'Linked' });
+      expect(state.itemBeforeEdits('1')).toEqual({ id: 11, title: 'A' });
+      expect(state.itemBeforeEdits('existing_1')).toEqual({ id: 14, title: 'Linked' });
+      // A row whose item the user cannot read has none
+      expect(state.itemBeforeEdits('2')).toBeNull();
+
+      const rows: BaselineRow[] = [{ id: 1, collection: 'headline', item: { id: 11, title: 'A' }, sort: 1, itemKey: 11 }];
+      const ctx = { relation, canUpdateCollection: () => true, getItemPrimaryKeyField: () => 'id' };
+      state.setBaseline(rows, applyM2AValue(new Map(rows.map((row) => [String(row.id), row])), { create: [], delete: [], update: [{ id: 1, item: { id: 11, title: 'Draft' } }] }, ctx), undefined);
+      expect(state.itemBeforeEdits('1')).toEqual({ id: 11, title: 'Draft' });
+    });
+  });
+
   describe('the target a block points to once saved: its staged entries applied in order over the loaded row (#9, R27)', () => {
     const rows: BaselineRow[] = [{ id: 1, collection: 'headline', item: { id: 11, title: 'A' }, sort: 1, itemKey: 11 }];
     const baselineMap = new Map(rows.map((row) => [String(row.id), row]));

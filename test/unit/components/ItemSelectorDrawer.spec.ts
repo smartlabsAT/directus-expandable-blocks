@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ItemSelectorDrawer from '@/components/ItemSelectorDrawer.vue';
 import { resetUserPresetsCache } from '@/composables/useUserPresets';
+import ItemSelectorTable from '@/components/ItemSelectorTable.vue';
+import { useStores } from '@directus/extensions-sdk';
 
 // Mock child components
 const mockComponents = {
@@ -178,6 +180,144 @@ describe('ItemSelectorDrawer.vue', () => {
 
       wrapper.unmount();
       outerDrawer.remove();
+    });
+  });
+  describe('edit drawer', () => {
+    it('tells which item was saved in its edit drawer and searches again (G4 #2)', async () => {
+      const ItemEditDrawerStub = { name: 'ItemEditDrawer', template: '<div class="item-edit-drawer-stub" />', props: ['modelValue', 'collection', 'primaryKey'], emits: ['refresh', 'saved', 'update:modelValue'] };
+      const item = { id: 7, title: 'Seven' };
+      const wrapper = createWrapper({ items: [item], totalItems: 1 }, {
+        global: {
+          components: mockComponents,
+          stubs: { ItemSearchPanel: true, FieldSettingsMenu: true, 'field-display': true, ItemSelectorTable: true, ItemEditDrawer: ItemEditDrawerStub, UsagePopover: true, 'v-pagination': true, 'v-notice': true }
+        }
+      });
+      await wrapper.findComponent(ItemSelectorTable).vm.$emit('open-edit', item);
+      const editDrawer = wrapper.findComponent({ name: 'ItemEditDrawer' });
+      expect(editDrawer.props('primaryKey')).toBe(7);
+
+      editDrawer.vm.$emit('refresh');
+      editDrawer.vm.$emit('saved', { collection: 'test_collection', key: 7 });
+
+      expect(wrapper.emitted('search')).toHaveLength(1);
+      expect(wrapper.emitted('item-saved')).toEqual([[{ collection: 'test_collection', key: 7 }]]);
+    });
+  });
+
+  describe('edit drawer with primary key 0 (G4 #3)', () => {
+    it('opens the edit drawer for a row that is the bare key 0', async () => {
+      const ItemEditDrawerStub = { name: 'ItemEditDrawer', template: '<div class="item-edit-drawer-stub" />', props: ['modelValue', 'collection', 'primaryKey'] };
+      const wrapper = createWrapper({ items: [{ id: 0, title: 'Zero' }], totalItems: 1 }, {
+        global: {
+          components: mockComponents,
+          stubs: { ItemSearchPanel: true, FieldSettingsMenu: true, 'field-display': true, ItemSelectorTable: true, ItemEditDrawer: ItemEditDrawerStub, UsagePopover: true, 'v-pagination': true, 'v-notice': true }
+        }
+      });
+
+      await wrapper.findComponent(ItemSelectorTable).vm.$emit('open-edit', 0);
+
+      const editDrawer = wrapper.findComponent({ name: 'ItemEditDrawer' });
+      expect(editDrawer.exists()).toBe(true);
+      expect(editDrawer.props('primaryKey')).toBe(0);
+      expect(editDrawer.props('modelValue')).toBe(true);
+    });
+  });
+
+  describe('custom primary key', () => {
+    const mountWithPrimaryKey = (primaryKey: string, items: Record<string, unknown>[]) => {
+      const base = vi.mocked(useStores).getMockImplementation()!;
+      vi.mocked(useStores).mockImplementation(() => {
+        const stores = base() as Record<string, () => Record<string, unknown>>;
+        return { ...stores, useFieldsStore: () => ({ ...stores.useFieldsStore(), getPrimaryKeyFieldForCollection: () => ({ field: primaryKey }) }) } as never;
+      });
+      const wrapper = createWrapper({ collection: 'hero_blocks', items, totalItems: items.length, allowLink: true, allowDuplicate: true }, {
+        global: {
+          components: { ...mockComponents, 'v-button': { template: '<button class="v-button" @click="$emit(\'click\')" :disabled="disabled"><slot /></button>', props: ['disabled', 'icon', 'secondary'], emits: ['click'] } },
+          stubs: { ItemSearchPanel: true, FieldSettingsMenu: true, 'field-display': true, ItemSelectorTable: true, ItemEditDrawer: true, UsagePopover: true, 'v-pagination': true, 'v-notice': true }
+        }
+      });
+      vi.mocked(useStores).mockImplementation(base);
+      return wrapper;
+    };
+    const table = (w: ReturnType<typeof mountWithPrimaryKey>) => w.findComponent(ItemSelectorTable);
+    const actionButtons = (w: ReturnType<typeof mountWithPrimaryKey>) => w.findAll('button.v-button');
+
+    it('links and copies the selected item of a collection keyed by slug', async () => {
+      const hero = { slug: 'hero', title: 'Hero' };
+      const wrapper = mountWithPrimaryKey('slug', [hero, { slug: 'footer', title: 'Footer' }]);
+      await table(wrapper).vm.$emit('toggle-selection', hero);
+      expect(table(wrapper).props('primaryKeyField')).toBe('slug');
+      expect(table(wrapper).props('selectedItems')).toEqual(['hero']);
+
+      const buttons = actionButtons(wrapper);
+      await buttons[buttons.length - 2].trigger('click');
+      await buttons[buttons.length - 1].trigger('click');
+      const emitted = [wrapper.emitted('confirm'), wrapper.emitted('confirmCopy')].flat();
+      expect(emitted).toEqual([[[hero]], [[hero]]]);
+    });
+
+    it('links and copies items selected on different pages (G4 #7)', async () => {
+      const alpha = { slug: 'alpha', title: 'Alpha' };
+      const bravo = { slug: 'bravo', title: 'Bravo' };
+      const wrapper = mountWithPrimaryKey('slug', [alpha]);
+      await table(wrapper).vm.$emit('toggle-selection', alpha);
+      // Page 2
+      await wrapper.setProps({ items: [bravo], currentPage: 2 });
+      await table(wrapper).vm.$emit('toggle-selection', bravo);
+      expect(table(wrapper).props('selectedItems')).toEqual(['alpha', 'bravo']);
+
+      const buttons = actionButtons(wrapper);
+      await buttons[buttons.length - 2].trigger('click');
+      await buttons[buttons.length - 1].trigger('click');
+
+      expect(wrapper.emitted('confirmCopy')).toEqual([[[alpha, bravo]]]);
+      expect(wrapper.emitted('confirm')).toEqual([[[alpha, bravo]]]);
+    });
+
+    it('keeps the selection across a search and passes the data of a selected item as listed last (G4 #7)', async () => {
+      const alpha = { slug: 'alpha', title: 'Alpha' };
+      const wrapper = mountWithPrimaryKey('slug', [alpha, { slug: 'bravo', title: 'Bravo' }]);
+      await table(wrapper).vm.$emit('toggle-selection', alpha);
+      // A search without alpha, then one listing it again after it was edited
+      await wrapper.setProps({ items: [{ slug: 'charlie', title: 'Charlie' }] });
+      const edited = { slug: 'alpha', title: 'Alpha edited' };
+      await wrapper.setProps({ items: [edited] });
+
+      const buttons = actionButtons(wrapper);
+      await buttons[buttons.length - 1].trigger('click');
+
+      expect(wrapper.emitted('confirm')).toEqual([[[edited]]]);
+    });
+
+    it('drops an item deselected on another page than the one it was selected on (G4 #7)', async () => {
+      const alpha = { slug: 'alpha', title: 'Alpha' };
+      const bravo = { slug: 'bravo', title: 'Bravo' };
+      const wrapper = mountWithPrimaryKey('slug', [alpha]);
+      await table(wrapper).vm.$emit('toggle-selection', alpha);
+      await wrapper.setProps({ items: [bravo] });
+      await table(wrapper).vm.$emit('toggle-selection', bravo);
+      await wrapper.setProps({ items: [{ ...alpha }] });
+      await table(wrapper).vm.$emit('toggle-selection', { ...alpha });
+
+      const buttons = actionButtons(wrapper);
+      await buttons[buttons.length - 1].trigger('click');
+
+      expect(wrapper.emitted('confirm')).toEqual([[[bravo]]]);
+    });
+
+    it('selects all items by their slug', async () => {
+      const items = [{ slug: 'a' }, { slug: 'b' }];
+      const wrapper = mountWithPrimaryKey('slug', items);
+      await table(wrapper).vm.$emit('toggle-all', true);
+      expect(table(wrapper).props('selectedItems')).toEqual(['a', 'b']);
+    });
+
+    it('keeps id as the key for collections without a custom primary key', async () => {
+      const block = { id: 7, title: 'Seven' };
+      const wrapper = mountWithPrimaryKey('id', [block]);
+      await table(wrapper).vm.$emit('toggle-selection', block);
+      expect(table(wrapper).props('primaryKeyField')).toBe('id');
+      expect(table(wrapper).props('selectedItems')).toEqual([7]);
     });
   });
 });

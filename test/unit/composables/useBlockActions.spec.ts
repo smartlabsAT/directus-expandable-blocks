@@ -585,6 +585,58 @@ describe('useBlockActions', () => {
       expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
     });
 
+    it('says that no item was copied when none of them could be loaded (G4 #7)', async () => {
+      mockBuildItemCopy.mockRejectedValue(new Error('Forbidden'));
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }, { id: 8, title: 'B' }]);
+
+      const { notifyWarning, notifyInfo } = createNotificationHelpers.mock.results.at(-1)!.value;
+      expect(notifyWarning).toHaveBeenCalledWith('No items were copied', expect.stringContaining('2 item(s)'));
+      expect(notifyWarning).not.toHaveBeenCalledWith('Some items were not copied', expect.anything());
+      expect(notifyInfo).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+    });
+
+    it('copies the items it can load and skips with a warning those it may not read (G4 #7)', async () => {
+      mockBuildItemCopy
+        .mockResolvedValueOnce({ item: { title: 'A (Copy)' }, skipped: [] })
+        .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { response: { status: 403 } }))
+        .mockResolvedValueOnce({ item: { title: 'C (Copy)' }, skipped: [] });
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }, { id: 8 }, { id: 9, title: 'C' }]);
+
+      expect(mockBuildItemCopy).toHaveBeenCalledTimes(3);
+      expect(ctx.state.items.value.slice(2).map((row) => row.item)).toEqual([{ title: 'A (Copy)' }, { title: 'C (Copy)' }]);
+      expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledTimes(1);
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Some items were not copied', expect.stringContaining('1 item'));
+    });
+
+    it('stages no copy and warns for a collection the user may not create items in (#9)', async () => {
+      const { createNotificationHelpers } = vi.mocked(await import('@/utils/notifications'));
+      ctx.permissions = { canCreateCollection: vi.fn((collection: string) => collection !== 'content_text') };
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+
+      expect(mockBuildItemCopy).not.toHaveBeenCalled();
+      expect(ctx.state.items.value).toHaveLength(2);
+      expect(ctx.stateFns.emitCurrentState).not.toHaveBeenCalled();
+      expect(createNotificationHelpers.mock.results.at(-1)!.value.notifyWarning).toHaveBeenCalledWith('Permission denied', expect.stringContaining('create'));
+    });
+
+    it('copies when the user may create items in the collection (#9)', async () => {
+      mockBuildItemCopy.mockResolvedValueOnce({ item: { title: 'A (Copy)' }, skipped: [] });
+      ctx.permissions = { canCreateCollection: vi.fn(() => true) };
+
+      await useBlockActions(ctx).addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+
+      expect(ctx.state.items.value).toHaveLength(3);
+    });
+
     it('does nothing while the blocks reload', async () => {
       ctx.state.isReloading.value = true;
       const actions = useBlockActions(ctx);
@@ -1440,6 +1492,18 @@ describe('useBlockActions', () => {
       expect(mockRelationCheckerUsage).toHaveBeenCalledWith('content_text', 'a1');
     });
 
+    it('tells the usage check the primary key of each block collection (G4 #8)', async () => {
+      mockRelationCheckerUsage.mockResolvedValueOnce({ totalCount: 0, currentPageUsage: false, locations: [], canDelete: true });
+      ctx.deps.getItemPrimaryKeyField = vi.fn((collection: string) => (collection === 'content_text' ? 'slug' : 'id'));
+      const actions = useBlockActions(ctx);
+
+      await actions.checkItemUsage({ id: '4', collection: 'content_text', item: { slug: 'hero', title: 'Hero' } });
+
+      const primaryKeyFieldOf = vi.mocked(RelationChecker).mock.calls.at(-1)![3] as (collection: string) => string;
+      expect(primaryKeyFieldOf('content_text')).toBe('slug');
+      expect(primaryKeyFieldOf('other')).toBe('id');
+    });
+
     // Regression test for #72: when the usage check throws, the result must not
     // be swallowed to null (which makes DeleteConfirmationDialog block the delete
     // with no explanation). It must return the flagged unverified-usage result so
@@ -1469,7 +1533,8 @@ describe('useBlockActions', () => {
       const actions = useBlockActions(ctx);
       await actions.checkItemUsage(usageItem);
 
-      expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages');
+      // ... and the primary key of the block collections (G4 #8: a key other than id cannot be checked)
+      expect(RelationChecker).toHaveBeenCalledWith(ctx.deps.api, 1, 'pages', ctx.deps.getItemPrimaryKeyField);
     });
 
     // TS F6: these branches used to return null, which left DeleteConfirmationDialog

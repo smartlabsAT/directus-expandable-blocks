@@ -23,8 +23,9 @@ export interface ItemUsageLocation {
  * - no-permission: the item could not be read with the current user's permissions
  * - check-failed: the usage request failed or returned no usage data
  * - missing-reference: the block carries no item/collection that could be checked
+ * - unsupported-key: the collection's primary key is not `id`, the only key the usage API looks items up by
  */
-export type UsageUncheckedReason = 'usage-api-unavailable' | 'no-permission' | 'check-failed' | 'missing-reference';
+export type UsageUncheckedReason = 'usage-api-unavailable' | 'no-permission' | 'check-failed' | 'missing-reference' | 'unsupported-key';
 
 export interface ItemUsageInfo {
   totalCount: number;
@@ -140,21 +141,34 @@ const UNCHECKED_REASON_BY_FAILURE: Record<UsageFailureReason, UsageUncheckedReas
   unavailable: 'usage-api-unavailable',
   'rate-limited': 'check-failed',
   error: 'check-failed',
-  missing: 'no-permission'
+  missing: 'no-permission',
+  'unsupported-key': 'unsupported-key'
 };
 
 export class RelationChecker {
   private api: DirectusAPI;
   private currentPage: UsageLocationRef | null;
+  private primaryKeyFieldOf?: (collection: string) => string;
 
   /**
    * @param currentPageId - Primary key of the item being edited
    * @param currentPageCollection - Collection of the item being edited; without it,
    *   usage locations are matched by id only (legacy behaviour)
+   * @param primaryKeyFieldOf - Primary key field of a collection: items of a collection whose key is not
+   *   `id` cannot be checked (see FetchUsageOptions); without it every collection is assumed to use `id`
    */
-  constructor(api: DirectusAPI, currentPageId?: string | number | null, currentPageCollection?: string | null) {
+  constructor(
+    api: DirectusAPI,
+    currentPageId?: string | number | null,
+    currentPageCollection?: string | null,
+    primaryKeyFieldOf?: (collection: string) => string
+  ) {
     this.api = api;
-    this.currentPage = currentPageId ? { id: currentPageId, collection: currentPageCollection ?? null } : null;
+    // Key presence is != null: a parent whose key is 0 is a current page (G4 fix 2 #10)
+    this.currentPage = currentPageId !== null && currentPageId !== undefined && currentPageId !== ''
+      ? { id: currentPageId, collection: currentPageCollection ?? null }
+      : null;
+    this.primaryKeyFieldOf = primaryKeyFieldOf;
   }
 
   /**
@@ -175,7 +189,7 @@ export class RelationChecker {
 
     try {
       const entries = await getUsageService(this.api as unknown as DirectusApiInstance)
-        .fetchUsage(items, { force: true });
+        .fetchUsage(items, { force: true, primaryKeyFieldOf: this.primaryKeyFieldOf });
       entries.forEach((entry, key) => results.set(key, this.toUsageInfo(entry)));
     } catch (error) {
       logError('Failed to check item usage', error, { itemCount: items.length });

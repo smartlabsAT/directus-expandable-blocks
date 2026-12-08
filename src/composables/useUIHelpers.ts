@@ -4,6 +4,7 @@ import { DEFAULT_PRIMARY_KEY_FIELD, isGeneratedKeyField, resolveM2ARelation } fr
 import { isExistingLink, isItemObject, isValidCollection } from '../utils/validation';
 import { canReadField, withWriteAccess } from '../utils/field-permissions';
 import { DEFAULT_M2A_ROW_FIELDS, isChangesObject, nestedM2ARows, type M2ARowFields } from '../utils/m2a-changes';
+import { resolvePrimaryKeyField } from '../utils/primary-key';
 import type { JunctionRecord, ItemRecord } from '../types';
 import type { ExpandableBlocksContext } from '../types/composable-context';
 
@@ -212,9 +213,14 @@ export function useUIHelpers(ctx: ExpandableBlocksContext) {
       .replace(/\b\w/g, l => l.toUpperCase());
   }
 
+  /** Key of the item a block shows, by the primary key field of its collection (the block header's ID) */
+  function getShownItemId(item: JunctionRecord): string | number {
+    return getActualItemId(item, resolvePrimaryKeyField(fieldsStore, item?.collection));
+  }
+
   return {
     // Item helpers (directly from utils/helpers)
-    getActualItemId,
+    getActualItemId: getShownItemId,
     getItemTitle: extractItemTitle,
     
     // Collection helpers

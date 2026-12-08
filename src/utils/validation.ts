@@ -6,12 +6,20 @@
  */
 
 /**
+ * Key Directus 11 and 12 use for an item that does not exist yet: the native item page of a new item
+ * passes it to its form, and native list interfaces stage it as the parent of a linked item (select(),
+ * use-relation-multiple 393-426); the API replaces it with the new item's key (payload.ts 952-997)
+ */
+export const NEW_ITEM_KEY = '+';
+
+/**
  * Check if a primary key is valid for operations
  * @param primaryKey - The primary key to validate
- * @returns true if the key is valid, false if it's new/temporary
+ * @returns false only for an item that is not saved yet: no key, '+' (the only marker Directus uses) or ''
+ *   (no key at all - never a path segment); 0 and a manual key such as 'new' are keys (G4 #3, G4 fix 2 #8)
  */
 export function isValidPrimaryKey(primaryKey: string | number | undefined): boolean {
-  return !(!primaryKey || primaryKey === '+' || primaryKey === 'new');
+  return primaryKey !== undefined && primaryKey !== null && primaryKey !== '' && primaryKey !== NEW_ITEM_KEY;
 }
 
 /**
@@ -38,7 +46,8 @@ export function isNotNullish<T>(value: T | null | undefined): value is T {
  * @returns true if the ID represents a new item
  */
 export function isTemporaryId(id: string | number | undefined): boolean {
-  if (!id) return true;
+  // A missing id is no saved row; 0 is a key - a generated temporary id is a prefixed string (G4 fix 2 #9)
+  if (id === undefined || id === null || id === '') return true;
   const idStr = String(id);
   return idStr.startsWith('temp_') || idStr.startsWith('idx_') || idStr.startsWith('new_') || idStr.startsWith('dup_') || idStr.startsWith('existing_');
 }

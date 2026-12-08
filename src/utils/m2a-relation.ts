@@ -59,12 +59,8 @@ export interface CollectionsStoreLike {
 /** Primary key field name Directus uses when a collection does not report one */
 export const DEFAULT_PRIMARY_KEY_FIELD = 'id';
 
-/**
- * Key Directus uses for an item that does not exist yet: the native item page of a new item passes it
- * to its form, and native list interfaces stage it as the parent of a linked item (select(),
- * use-relation-multiple 393-426); the API replaces it with the new item's key (payload.ts 952-997)
- */
-export const NEW_ITEM_KEY = '+';
+/** Key Directus uses for an item that does not exist yet (defined once in validation, see there) */
+export { NEW_ITEM_KEY } from './validation';
 
 /** Special of a primary key the API generates as a uuid */
 const UUID_SPECIAL = 'uuid';

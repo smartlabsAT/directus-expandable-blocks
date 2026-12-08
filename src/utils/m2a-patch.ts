@@ -21,6 +21,7 @@ import { logDebug } from './logger-wrapper';
 import {
   SORT_OFFSET,
   buildM2AChanges,
+  canUpdateItemOf,
   diffItemFields,
   isEmptyChanges,
   isNewRow,
@@ -369,7 +370,7 @@ function patchedEntry(
 
 /**
  * Fields the editor changed in a block's item since the value was applied - none for a block that is
- * not patched (R5, R8, R9, R10) or whose item this user may not update
+ * not patched (R5, R8, R9, R10) or whose item this user may not update (per item, #8)
  */
 function itemEditsOf(row: JunctionRecord, patch: StagedPatch, input: PatchInput, ctx: ChangesContext): Record<string, unknown> {
   const rowId = String(row.id);
@@ -378,9 +379,13 @@ function itemEditsOf(row: JunctionRecord, patch: StagedPatch, input: PatchInput,
   const before = patch.virtual.get(rowId)?.item;
   if (!isItemObject(row.item) || !isItemObject(before)) return {};
 
-  // A new item is created from the block's fields; an existing one - saved or linked - is updated
+  // A new item is created from the block's fields; an existing one - saved or linked - is updated: the
+  // item the patched entry writes into, i.e. the one the block points to once saved
   const createsItem = isNewRow(row, input.baseline) && !isExistingLink(row.id);
-  if (!createsItem && !ctx.canUpdateCollection(row.collection)) return {};
+  if (!createsItem) {
+    const target = effectiveTargetOf(patch, rowId, input.baseline.get(rowId), ctx.relation, ctx.getItemPrimaryKeyField, () => NO_TARGET);
+    if (!canUpdateItemOf(ctx, target.collection ?? row.collection, target.key)) return {};
+  }
   const edits = diffItemFields(before as ItemRecord, row.item as ItemRecord);
   // A key typed into the block's form never points it to another item (C2)
   if (!createsItem) delete edits[ctx.getItemPrimaryKeyField(row.collection)];

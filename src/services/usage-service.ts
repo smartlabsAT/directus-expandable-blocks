@@ -14,12 +14,19 @@
  * - a TTL cache: re-renders and repeated loads do not hit the API again
  * - rate-limit handling: HTTP 429 is retried once after a back-off; a lookup
  *   that still fails is reported as "unverified" - never as "not used"
+ *
+ * The endpoint finds items by a primary key field named `id` only. Items of a
+ * collection with another primary key are never sent to it (they would be reported
+ * as missing): their usage is "unverified" (G4 #8). No native Directus endpoint
+ * reports usage, so there is no other path for them (known issue).
  */
 
 import { logDebug, logWarn } from '../utils/logger-wrapper';
 import { createApiAvailabilityChecker, type ApiAvailabilityChecker } from './api-availability-checker';
 import type { DirectusApiInstance } from './api-client.types';
 import { encodedPath } from '../utils/url-safety';
+import { createRequestSlots, type RequestSlots } from '../utils/request-slots';
+import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 
 /** Maximum number of item ids sent in one /detail request. */
 export const USAGE_BATCH_MAX_IDS = 100;
@@ -68,8 +75,9 @@ export interface UsageSummary {
  * - rate-limited: HTTP 429, also after the single retry
  * - error: any other failure, incl. an inconclusive health probe
  * - missing: the API answered but did not return the item
+ * - unsupported-key: the collection's primary key is not `id`, which the API looks items up by (not asked)
  */
-export type UsageFailureReason = 'unavailable' | 'rate-limited' | 'error' | 'missing';
+export type UsageFailureReason = 'unavailable' | 'rate-limited' | 'error' | 'missing' | 'unsupported-key';
 
 export type ItemUsageEntry =
   | { status: 'verified'; locations: UsageLocation[]; summary: UsageSummary }
@@ -83,6 +91,11 @@ export interface ItemRef {
 export interface FetchUsageOptions {
   /** Ignore cached results; requests already in flight are still shared. */
   force?: boolean;
+  /**
+   * Primary key field of a collection. Items of a collection whose key is not `id` are not sent to the
+   * API (see 'unsupported-key'); without it every collection is assumed to be keyed by `id`.
+   */
+  primaryKeyFieldOf?: (collection: string) => string;
 }
 
 interface CacheEntry {
@@ -143,8 +156,8 @@ export class UsageService {
   private readonly availability: ApiAvailabilityChecker;
   private readonly cache = new Map<string, CacheEntry>();
   private readonly inFlight = new Map<string, Promise<ItemUsageEntry>>();
-  private activeRequests = 0;
-  private readonly waiting: Array<() => void> = [];
+  /** At most USAGE_MAX_CONCURRENT_REQUESTS /detail requests in flight */
+  private readonly withRequestSlot: RequestSlots = createRequestSlots(USAGE_MAX_CONCURRENT_REQUESTS);
 
   constructor(api: DirectusApiInstance) {
     this.api = api;
@@ -164,6 +177,11 @@ export class UsageService {
     for (const ref of refs) {
       const key = usageKey(ref);
       if (result.has(key) || pending.has(key)) continue;
+
+      if (options.primaryKeyFieldOf && options.primaryKeyFieldOf(ref.collection) !== DEFAULT_PRIMARY_KEY_FIELD) {
+        result.set(key, { status: 'unverified', reason: 'unsupported-key' });
+        continue;
+      }
 
       const cached = this.cache.get(key);
       if (!options.force && cached && cached.expiresAt > now) {
@@ -302,25 +320,6 @@ export class UsageService {
       const oldestKey = this.cache.keys().next().value;
       if (oldestKey === undefined) break;
       this.cache.delete(oldestKey);
-    }
-  }
-
-  private async withRequestSlot<T>(task: () => Promise<T>): Promise<T> {
-    if (this.activeRequests < USAGE_MAX_CONCURRENT_REQUESTS) {
-      this.activeRequests++;
-    } else {
-      // The releasing request hands its slot over directly (no increment here)
-      await new Promise<void>((resolve) => this.waiting.push(resolve));
-    }
-    try {
-      return await task();
-    } finally {
-      const next = this.waiting.shift();
-      if (next) {
-        next();
-      } else {
-        this.activeRequests--;
-      }
     }
   }
 }

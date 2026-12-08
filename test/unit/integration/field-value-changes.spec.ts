@@ -934,4 +934,291 @@ describe('field value changes', () => {
     const emitted = wrapper.emitted('input')!.at(-1)![0] as { update: Record<string, unknown>[] } | undefined;
     expect(emitted?.update.filter((entry) => entry.id === rows[0].id) ?? []).toEqual([]);
   });
+  describe('an update permission with an item filter (#8)', () => {
+    const PERMISSIONS_ME = '/permissions/me/';
+    /** The item of the first block passes the item filter of the role, the others do not */
+    const OWN_ITEM_PERMISSIONS = `${PERMISSIONS_ME}${BLOCK_COLLECTIONS[0]}/1`;
+
+    /** A role with the given update access on the block collection (read and create: full) */
+    function withUpdateAccess(update: 'full' | 'partial'): void {
+      const defaultStores = vi.mocked(useStores).getMockImplementation()!;
+      onTestFinished(() => { vi.mocked(useStores).mockImplementation(defaultStores); });
+      const permissions: Record<string, { access: string; fields: string[] }> = {
+        read: { access: 'full', fields: ['*'] },
+        create: { access: 'full', fields: ['*'] },
+        update: { access: update, fields: ['*'] }
+      };
+      vi.mocked(useStores).mockImplementation(() => ({
+        ...defaultStores(),
+        useUserStore: () => ({ isAdmin: false }),
+        usePermissionsStore: () => ({
+          permissions: [],
+          hasPermission: vi.fn((_collection: string, action: string) => (permissions[action]?.access ?? 'none') !== 'none'),
+          getPermission: vi.fn((_collection: string, action: string) => permissions[action] ?? null)
+        })
+      }) as ReturnType<typeof defaultStores>);
+    }
+
+    /** Mounts the list; GET /permissions/me/:collection/:pk answers like Directus for that role */
+    function mountWithItemPermissions(rows: FakeJunctionRow[], allowed: string[] = [OWN_ITEM_PERMISSIONS]) {
+      const mounted = mountInterface(rows);
+      const loadItems = mounted.get.getMockImplementation()!;
+      mounted.get.mockImplementation(async (url: string, config?: unknown) =>
+        url.startsWith(PERMISSIONS_ME)
+          ? { status: 200, statusText: '', data: { data: { update: { access: allowed.includes(url) } } } }
+          : loadItems(url, config)
+      );
+      const permissionRequests = () => mounted.get.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith(PERMISSIONS_ME));
+      return { ...mounted, permissionRequests };
+    }
+
+    it('keeps the block of another user read-only and never writes its item', async () => {
+      withUpdateAccess('partial');
+      const rows = buildJunctionRows(2, BLOCK_COLLECTIONS);
+      const mounted = mountWithItemPermissions(rows);
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const list = wrapper.findComponent(BlockList);
+      const shown = list.props('modelValue') as FakeJunctionRow[];
+      const blocks = list.props('expandableBlocks') as { canEditItem: (row: FakeJunctionRow) => boolean };
+
+      expect(mounted.permissionRequests().sort()).toEqual([OWN_ITEM_PERMISSIONS, `${PERMISSIONS_ME}${BLOCK_COLLECTIONS[0]}/2`]);
+      expect(blocks.canEditItem(shown[0])).toBe(true);
+      expect(blocks.canEditItem(shown[1])).toBe(false);
+
+      list.vm.$emit('update-item', 0, { title: 'Own edited' });
+      list.vm.$emit('update-item', 1, { title: 'Foreign edited' });
+      await vi.advanceTimersByTimeAsync(10);
+
+      const emitted = wrapper.emitted('input')!.at(-1)![0] as { update: Record<string, unknown>[] };
+      expect(emitted.update).toEqual([{ id: rows[0].id, collection: rows[0].collection, item: { id: rows[0].item!.id, title: 'Own edited' } }]);
+    });
+
+    it('asks for an item linked through Add Existing and writes its edits only where the user may update it', async () => {
+      withUpdateAccess('partial');
+      const rows = buildJunctionRows(1, BLOCK_COLLECTIONS);
+      const allowedLink = `${PERMISSIONS_ME}${BLOCK_COLLECTIONS[0]}/10`;
+      const mounted = mountWithItemPermissions(rows, [OWN_ITEM_PERMISSIONS, allowedLink]);
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const list = wrapper.findComponent(BlockList);
+      const blocks = list.props('expandableBlocks') as {
+        canEditItem: (row: FakeJunctionRow) => boolean;
+        addExistingItems: (collection: string, items: Record<string, unknown>[]) => void;
+      };
+
+      blocks.addExistingItems(BLOCK_COLLECTIONS[0], [{ id: 9, title: 'Foreign' }, { id: 10, title: 'Own' }]);
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const shown = list.props('modelValue') as FakeJunctionRow[];
+
+      expect(mounted.permissionRequests()).toEqual(
+        expect.arrayContaining([`${PERMISSIONS_ME}${BLOCK_COLLECTIONS[0]}/9`, allowedLink])
+      );
+      expect(blocks.canEditItem(shown[1])).toBe(false);
+      expect(blocks.canEditItem(shown[2])).toBe(true);
+
+      list.vm.$emit('update-item', 1, { title: 'Foreign edited' });
+      list.vm.$emit('update-item', 2, { title: 'Own edited' });
+      await vi.advanceTimersByTimeAsync(10);
+
+      const emitted = wrapper.emitted('input')!.at(-1)![0] as { create: Record<string, unknown>[] };
+      expect(emitted.create).toEqual([
+        { collection: BLOCK_COLLECTIONS[0], item: 9 },
+        { collection: BLOCK_COLLECTIONS[0], item: { id: 10, title: 'Own edited' } }
+      ]);
+    });
+
+    it('checks an item saved in the selector\'s edit drawer again and writes no edit the new answer forbids (G4 #2)', async () => {
+      withUpdateAccess('partial');
+      const rows = buildJunctionRows(1, BLOCK_COLLECTIONS);
+      const allowed = [OWN_ITEM_PERMISSIONS];
+      const mounted = mountWithItemPermissions(rows, allowed);
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const list = wrapper.findComponent(BlockList);
+      const blocks = list.props('expandableBlocks') as { canEditItem: (row: FakeJunctionRow) => boolean };
+      const shown = list.props('modelValue') as FakeJunctionRow[];
+      expect(blocks.canEditItem(shown[0])).toBe(true);
+
+      // Saved as published in the selector: the item filter of the role passes drafts only
+      allowed.length = 0;
+      wrapper.findComponent(ItemSelectorDrawer).vm.$emit('item-saved', { collection: BLOCK_COLLECTIONS[0], key: rows[0].item!.id });
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      list.vm.$emit('update-item', 0, { title: 'Edited after the save' });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(mounted.permissionRequests()).toEqual([OWN_ITEM_PERMISSIONS, OWN_ITEM_PERMISSIONS]);
+      expect(blocks.canEditItem(shown[0])).toBe(false);
+      const emitted = wrapper.emitted('input')?.at(-1)?.[0] as { update?: Record<string, unknown>[] } | undefined;
+      expect(emitted?.update ?? []).toEqual([]);
+    });
+
+    describe('a save in the selector while its item has unsaved changes (R51)', () => {
+      const allowed = (update: boolean) => ({ status: 200, statusText: '', data: { data: { update: { access: update } } } });
+
+      /** Two blocks the role may update; GET /permissions/me answers from `answers` (pending ones stay open) */
+      async function mountTwoBlocks() {
+        withUpdateAccess('partial');
+        const notifications = { add: vi.fn() };
+        const withAccess = vi.mocked(useStores).getMockImplementation()!;
+        vi.mocked(useStores).mockImplementation(() => ({ ...withAccess(), useNotificationsStore: () => notifications }) as ReturnType<typeof withAccess>);
+        const rows = buildJunctionRows(2, BLOCK_COLLECTIONS);
+        const mounted = mountInterface(rows);
+        wrapper = mounted.wrapper;
+        const loadItems = mounted.get.getMockImplementation()!;
+        /** Answers an open lookup: true/false as the API does, an Error as a failed request */
+        const answers: Array<(update: boolean | Error) => void> = [];
+        const permissionAnswers: Array<boolean | undefined> = [true, true];
+        mounted.get.mockImplementation(async (url: string, config?: unknown) => {
+          if (!url.startsWith(PERMISSIONS_ME)) return loadItems(url, config);
+          const next = permissionAnswers.shift();
+          return next !== undefined
+            ? allowed(next)
+            : new Promise((resolve, reject) => { answers.push((update) => (update instanceof Error ? reject(update) : resolve(allowed(update)))); });
+        });
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        const list = wrapper.findComponent(BlockList);
+        const lastEmitted = () => wrapper!.emitted('input')!.at(-1)![0] as { update: Array<{ id: number; item: Record<string, unknown> }> };
+        /** Directus hands the emitted value back to the field */
+        const echo = async () => {
+          await wrapper!.setProps({ value: lastEmitted() });
+          await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        };
+        const saveInSelector = async () => {
+          wrapper!.findComponent(ItemSelectorDrawer).vm.$emit('item-saved', { collection: BLOCK_COLLECTIONS[0], key: rows[0].item!.id });
+          await vi.advanceTimersByTimeAsync(10);
+        };
+        const baselineRequests = () => mounted.get.mock.calls.filter(([url]) => url === `/items/${JUNCTION_COLLECTION}`).length;
+        return { rows, list, lastEmitted, echo, saveInSelector, answers, notifications, baselineRequests };
+      }
+
+      it('keeps emitting the edits of an item while it is checked again, and after it is allowed again', async () => {
+        const { rows, list, lastEmitted, echo, saveInSelector, answers, baselineRequests } = await mountTwoBlocks();
+        list.vm.$emit('update-item', 0, { title: 'A edited' });
+        await vi.advanceTimersByTimeAsync(10);
+        await echo();
+        const loads = baselineRequests();
+
+        await saveInSelector();
+        list.vm.$emit('update-item', 1, { title: 'B edited' });
+        await vi.advanceTimersByTimeAsync(10);
+        const editedBoth = [
+          { id: rows[0].id, collection: rows[0].collection, item: { id: rows[0].item!.id, title: 'A edited' } },
+          { id: rows[1].id, collection: rows[1].collection, item: { id: rows[1].item!.id, title: 'B edited' } }
+        ];
+        expect(lastEmitted().update).toEqual(editedBoth);
+        await echo();
+
+        answers[0](true);
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        expect(lastEmitted().update).toEqual(editedBoth);
+        expect(baselineRequests()).toBe(loads);
+      });
+
+      it('keeps emitting the edits of an item whose re-check failed, keeps it read-only and says only why (R51b)', async () => {
+        const { rows, list, lastEmitted, echo, saveInSelector, answers, notifications } = await mountTwoBlocks();
+        list.vm.$emit('update-item', 0, { title: 'A edited' });
+        await vi.advanceTimersByTimeAsync(10);
+        await echo();
+
+        await saveInSelector();
+        answers[0](new Error('Service unavailable'));
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        list.vm.$emit('update-item', 1, { title: 'B edited' });
+        await vi.advanceTimersByTimeAsync(10);
+
+        expect(lastEmitted().update).toEqual([
+          { id: rows[0].id, collection: rows[0].collection, item: { id: rows[0].item!.id, title: 'A edited' } },
+          { id: rows[1].id, collection: rows[1].collection, item: { id: rows[1].item!.id, title: 'B edited' } }
+        ]);
+        const blocks = list.props('expandableBlocks') as { canEditItem: (row: FakeJunctionRow) => boolean };
+        const shown = list.props('modelValue') as FakeJunctionRow[];
+        expect(shown[0].item).toEqual({ ...rows[0].item, title: 'A edited' });
+        expect(blocks.canEditItem(shown[0])).toBe(false);
+        const warnings = notifications.add.mock.calls.map(([notification]) => notification).filter((notification) => notification.type === 'warning');
+        expect(warnings).toEqual([expect.objectContaining({ title: 'Some blocks are read-only' })]);
+      });
+
+      it('removes the edits of an item it may no longer update from what it emits, says so, and re-adds nothing when it is allowed again', async () => {
+        const { rows, list, lastEmitted, echo, saveInSelector, answers, notifications, baselineRequests } = await mountTwoBlocks();
+        list.vm.$emit('update-item', 0, { title: 'A edited' });
+        list.vm.$emit('update-item', 1, { title: 'B edited' });
+        await vi.advanceTimersByTimeAsync(10);
+        await echo();
+        const loads = baselineRequests();
+        const emits = wrapper!.emitted('input')!.length;
+        const editedB = { id: rows[1].id, collection: rows[1].collection, item: { id: rows[1].item!.id, title: 'B edited' } };
+
+        // Published in the selector: the item filter of the role passes drafts only
+        await saveInSelector();
+        answers[0](false);
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+        expect(wrapper!.emitted('input')!.length).toBe(emits + 1);
+        // Only A's edits are withdrawn: B's unsaved edits stay
+        expect(lastEmitted().update).toEqual([editedB]);
+        const shown = list.props('modelValue') as FakeJunctionRow[];
+        expect(shown[0].item).toEqual(rows[0].item);
+        expect(notifications.add).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'warning',
+          text: `${rows[0].item!.title} can no longer be edited by you; its unsaved changes were removed so the page can be saved.`
+        }));
+        await echo();
+        expect(baselineRequests()).toBe(loads);
+
+        // Allowed again (e.g. back to draft): nothing removed comes back
+        await saveInSelector();
+        answers[1](true);
+        await vi.advanceTimersByTimeAsync(SETTLE_MS);
+        expect(wrapper!.emitted('input')!.length).toBe(emits + 1);
+        list.vm.$emit('update-item', 1, { title: 'B edited again' });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(lastEmitted().update).toEqual([{ ...editedB, item: { ...editedB.item, title: 'B edited again' } }]);
+      });
+    });
+
+    it('sends no queued permission request once the field is gone (G4 fix 2 #6)', async () => {
+      withUpdateAccess('partial');
+      const rows = buildJunctionRows(13, BLOCK_COLLECTIONS);
+      const mounted = mountInterface(rows);
+      wrapper = mounted.wrapper;
+      const loadItems = mounted.get.getMockImplementation()!;
+      const pending: Array<() => void> = [];
+      mounted.get.mockImplementation(async (url: string, config?: unknown) =>
+        url.startsWith(PERMISSIONS_ME)
+          ? new Promise((resolve) => { pending.push(() => resolve({ status: 200, statusText: '', data: { data: { update: { access: true } } } })); })
+          : loadItems(url, config)
+      );
+      const permissionRequests = () => mounted.get.mock.calls.filter(([url]) => String(url).startsWith(PERMISSIONS_ME)).length;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(permissionRequests()).toBe(4);
+
+      wrapper.unmount();
+      wrapper = undefined;
+      pending.forEach((answer) => answer());
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+
+      expect(permissionRequests()).toBe(4);
+    });
+
+    it('[control] with update access "full" asks nothing per item and emits every edit as before', async () => {
+      withUpdateAccess('full');
+      const rows = buildJunctionRows(2, BLOCK_COLLECTIONS);
+      const mounted = mountWithItemPermissions(rows);
+      wrapper = mounted.wrapper;
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const list = wrapper.findComponent(BlockList);
+
+      list.vm.$emit('update-item', 0, { title: 'Own edited' });
+      list.vm.$emit('update-item', 1, { title: 'Foreign edited' });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(mounted.permissionRequests()).toEqual([]);
+      const emitted = wrapper.emitted('input')!.at(-1)![0] as { update: Record<string, unknown>[] };
+      expect(emitted.update).toEqual([
+        { id: rows[0].id, collection: rows[0].collection, item: { id: rows[0].item!.id, title: 'Own edited' } },
+        { id: rows[1].id, collection: rows[1].collection, item: { id: rows[1].item!.id, title: 'Foreign edited' } }
+      ]);
+    });
+  });
 });

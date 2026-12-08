@@ -568,6 +568,12 @@ describe('DeleteConfirmationDialog', () => {
       expect(wrapper.find('.unchecked-usage-notice').text()).toContain('expandable-blocks-api');
     });
 
+    it('says that usage is tracked only for collections whose primary key is id (G4 #8)', () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: uncheckedUsage('unsupported-key') });
+
+      expect(wrapper.find('.unchecked-usage-notice').text()).toContain('primary key field named "id"');
+    });
+
     it('keeps requiring the risk acknowledgement before deleting permanently', async () => {
       const wrapper = createWrapper({ item: mockItem, usageInfo: uncheckedUsage('check-failed') });
 
@@ -582,4 +588,27 @@ describe('DeleteConfirmationDialog', () => {
       expect(wrapper.emitted('confirm')?.[0]).toEqual([{ deleteContent: true, otherUsages: 0 }]);
     });
   });
+
+  describe('values that are names of object properties (G4 #6)', () => {
+    const usageIn = (collection: string): ItemUsageInfo => ({
+      totalCount: 1,
+      currentPageUsage: false,
+      locations: [{ collection, id: 3, field: 'blocks', title: 'Odd place' }],
+      canDelete: false
+    });
+
+    it('shows a status named like an inherited property as it is', () => {
+      const wrapper = createWrapper({ item: { ...mockItem, item: { id: 1, title: 'Test Content', status: 'constructor' } }, usageInfo: usageIn('pages') });
+
+      expect(wrapper.find('.status-text').text()).toBe('constructor');
+    });
+
+    it('shows the default icon for a place in a collection named like an inherited property', async () => {
+      const wrapper = createWrapper({ item: mockItem, usageInfo: usageIn('toString') });
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true);
+
+      expect(wrapper.find('.location-icon').text()).toBe('folder');
+    });
+  });
 });
+

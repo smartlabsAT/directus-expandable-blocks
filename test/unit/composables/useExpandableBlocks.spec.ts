@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ref, computed } from 'vue';
 import { useExpandableBlocks } from '@/composables/useExpandableBlocks';
+import { notifyItemSaved } from '@/services/item-saves';
 
 // Block state mock with the change-set state API
 const { blockStateMock } = vi.hoisted(() => ({
@@ -518,6 +519,26 @@ describe('useExpandableBlocks', () => {
     });
   });
 
+  describe('Sorting (no sort field, #14)', () => {
+    it('offers dragging only when the relation has a sort field', () => {
+      const composable = useExpandableBlocks(props, emit);
+
+      composable.relation.value = { allowedCollections: ['headline'], sortField: null } as never;
+      expect(composable.sortable.value).toBe(false);
+
+      composable.relation.value = { allowedCollections: ['headline'], sortField: 'sort' } as never;
+      expect(composable.sortable.value).toBe(true);
+
+      composable.relation.value = { allowedCollections: ['headline'], sortField: 'sort' } as never;
+      props.options = { enableSorting: false };
+      expect(useExpandableBlocks(props, emit).sortable.value).toBe(false);
+    });
+
+    it('offers no dragging while the relation is unresolved', () => {
+      expect(useExpandableBlocks(props, emit).sortable.value).toBe(false);
+    });
+  });
+
   describe('Deleted references', () => {
     it('counts only rows whose item was deleted, not rows hidden by read permissions', async () => {
       const vue = await import('vue');
@@ -697,6 +718,518 @@ describe('useExpandableBlocks', () => {
 
       expect(deps.canEditRow).toEqual(expect.any(Function));
       expect(deps.canEditRow).toBe(composable.canEditItem);
+    });
+  });
+
+  describe('item-level update permissions: an update permission with an item filter (#8)', () => {
+    type Access = 'full' | 'partial' | 'none';
+    /** A block; `itemKey` is the key its junction row holds, also for an item the user cannot read */
+    type Row = { id: number | string; collection: string; item: Record<string, unknown> | null; itemKey?: number };
+    const OWN: Row = { id: 1, collection: 'headline', item: { id: 11, title: 'Own', user_created: 'me' } };
+    const FOREIGN: Row = { id: 3, collection: 'headline', item: { id: 13, title: 'Foreign', user_created: 'other-user' } };
+    const PERMISSIONS_ME = '/permissions/me/';
+    /** GET /permissions/me/headline/:pk as Directus answers it: only item 11 passes the item filter */
+    const ownItemsOnly = () => vi.fn(async (url: string) => ({ data: { data: { update: { access: url.endsWith('/headline/11') } } } }));
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    /** The composable for a role whose update permission on the block collection has the given access */
+    async function setup(update: Access, options: { admin?: boolean; get?: ReturnType<typeof vi.fn>; api?: Record<string, unknown>; blockState?: Record<string, unknown>; scope?: import('vue').EffectScope } = {}) {
+      const { useStores, useApi } = vi.mocked(await import('@directus/extensions-sdk'));
+      const permissions: Record<string, { access: Access; fields?: string[] }> = {
+        read: { access: 'full', fields: ['*'] },
+        create: { access: 'full', fields: ['*'] },
+        update: { access: update, fields: ['*'] },
+      };
+      const notificationsStore = { add: vi.fn() };
+      useStores.mockReturnValueOnce({
+        useFieldsStore: () => ({
+          getFieldsForCollection: () => [],
+          getField: (_c: string, field: string) => (field === 'status' ? { field: 'status', meta: {} } : null),
+        }),
+        useRelationsStore: () => ({ getRelationsForField: () => [] }),
+        useCollectionsStore: () => ({ getCollection: () => null }),
+        useNotificationsStore: () => notificationsStore,
+        usePermissionsStore: () => ({
+          hasPermission: (_c: string, action: string) => options.admin === true || (permissions[action]?.access ?? 'none') !== 'none',
+          getPermission: (_c: string, action: string) => permissions[action] ?? null,
+        }),
+        useUserStore: () => ({ isAdmin: options.admin === true }),
+      } as never);
+      const get = options.get ?? ownItemsOnly();
+      // Fields of one page share the API instance of the app session
+      const api = options.api ?? { get };
+      useApi.mockReturnValueOnce(api as never);
+      const vue = await import('vue');
+      const items = vue.ref<Row[]>([]);
+      const reloadGeneration = vue.ref(0);
+      const { useBlockState } = vi.mocked(await import('@/composables/useBlockState'));
+      // The real option checks expose no item checks (the module mock above does)
+      const { usePermissionChecks } = vi.mocked(await import('@/composables/usePermissionChecks'));
+      usePermissionChecks.mockReturnValueOnce({} as never);
+      useBlockState.mockReturnValueOnce(blockStateMock(vue, {
+        items,
+        reloadGeneration,
+        isNewItem: vi.fn((item: { id: unknown }) => /^(new_|existing_)/.test(String(item.id))),
+        // Like useBlockState: the item a block points to once saved, its key as a string
+        effectiveTargetOf: vi.fn((row: Row) => {
+          const key = row.item?.id ?? row.itemKey;
+          return { collection: row.collection, key: key === undefined || key === null ? null : String(key) };
+        }),
+        ...options.blockState,
+      }) as never);
+
+      // Inside a scope like the component's setup: its end disposes what the field holds
+      const composable = options.scope ? options.scope.run(() => useExpandableBlocks(props, emit))! : useExpandableBlocks(props, emit);
+      const blockStateOptions = useBlockState.mock.calls.at(-1)![0];
+      /** Shows the rows as a load of the blocks does it */
+      const load = async (rows: Row[]) => {
+        items.value = rows;
+        reloadGeneration.value += 1;
+        await settle();
+      };
+      const permissionRequests = () => get.mock.calls.map(([url]) => url as string).filter((url) => url.startsWith(PERMISSIONS_ME));
+      const warnings = () => notificationsStore.add.mock.calls.map(([notification]) => notification).filter((notification) => notification.type === 'warning');
+      return { composable, api, get, items, load, blockStateOptions, permissionRequests, warnings, notificationsStore };
+    }
+
+    it('keeps the block of another user read-only and its item edits out of the change set; an own block stays editable', async () => {
+      const { composable, load, blockStateOptions, permissionRequests } = await setup('partial');
+
+      await load([OWN, FOREIGN]);
+
+      expect(permissionRequests().sort()).toEqual(['/permissions/me/headline/11', '/permissions/me/headline/13']);
+      expect(composable.canEditItem(FOREIGN as never)).toBe(false);
+      expect(composable.canEditStatus(FOREIGN as never)).toBe(false);
+      expect(composable.canUpdateItem(FOREIGN as never)).toBe(false);
+      expect(composable.canEditItem(OWN as never)).toBe(true);
+      expect(composable.canEditStatus(OWN as never)).toBe(true);
+      // The change set never writes the foreign item (see buildM2AChanges / patchStagedValue)
+      expect(blockStateOptions.canUpdateItem!('headline', 13)).toBe(false);
+      expect(blockStateOptions.canUpdateItem!('headline', 11)).toBe(true);
+      // An item whose key is not known cannot be looked up (fail closed)
+      expect(blockStateOptions.canUpdateItem!('headline', null)).toBe(false);
+    });
+
+    it('tells why a block is read-only: checking, denied by the item filter, not checked, or the collection (#8)', async () => {
+      let answer: (value: unknown) => void = () => {};
+      const get = vi.fn((url: string) => url.endsWith('/13')
+        ? Promise.reject(new Error('Service unavailable'))
+        : new Promise((resolve) => { answer = resolve; }));
+      const { composable, items } = await setup('partial', { get });
+
+      items.value = [OWN, FOREIGN];
+      await settle();
+      expect(composable.readOnlyReason(OWN as never)).toBe('pending');
+      expect(composable.readOnlyReason(FOREIGN as never)).toBe('unchecked');
+
+      answer({ data: { data: { update: { access: false } } } });
+      await settle();
+      expect(composable.readOnlyReason(OWN as never)).toBe('item');
+      // Blocks without a readable item keep the notice of the collection
+      expect(composable.readOnlyReason({ id: 5, collection: 'headline', item: null, itemKey: 15 } as never)).toBe('collection');
+    });
+
+    it('names the collection when its update access is "none"', async () => {
+      const { composable, load } = await setup('none');
+      await load([FOREIGN]);
+      expect(composable.readOnlyReason(FOREIGN as never)).toBe('collection');
+    });
+
+    it('keeps such a block read-only until its permission is known', async () => {
+      let answer: (value: unknown) => void = () => {};
+      const get = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+      const { composable, items } = await setup('partial', { get });
+
+      items.value = [OWN];
+      await settle();
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(composable.canEditItem(OWN as never)).toBe(false);
+
+      answer({ data: { data: { update: { access: true } } } });
+      await settle();
+      expect(composable.canEditItem(OWN as never)).toBe(true);
+    });
+
+    it('counts a failed lookup as no permission (fail closed)', async () => {
+      const get = vi.fn().mockRejectedValue(new Error('Service unavailable'));
+      const { composable, load, blockStateOptions } = await setup('partial', { get });
+
+      await load([OWN]);
+
+      expect(get).toHaveBeenCalledWith('/permissions/me/headline/11');
+      expect(composable.canEditItem(OWN as never)).toBe(false);
+      expect(blockStateOptions.canUpdateItem!('headline', 11)).toBe(false);
+    });
+
+    it('says once per load - not per block - why blocks stay read-only when their permissions cannot be checked (R40)', async () => {
+      const get = vi.fn().mockRejectedValue(new Error('Service unavailable'));
+      const { load, warnings } = await setup('partial', { get });
+      const OTHER: Row = { id: 4, collection: 'text', item: { id: 21, title: 'Other collection' } };
+
+      await load([OWN, FOREIGN, OTHER]);
+
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(warnings()).toEqual([{ type: 'warning', title: 'Some blocks are read-only', text: expect.stringContaining('could not be checked') }]);
+
+      // The next load asks again - and says it again when the lookups fail again
+      await load([OWN, FOREIGN, OTHER]);
+      expect(get).toHaveBeenCalledTimes(6);
+      expect(warnings()).toHaveLength(2);
+    });
+
+    it('says nothing when every permission could be checked', async () => {
+      const { load, warnings } = await setup('partial');
+
+      await load([OWN, FOREIGN]);
+
+      expect(warnings()).toEqual([]);
+    });
+
+    it('reports the failures of a load once, when a newer load started before its answers arrived', async () => {
+      const pending: Array<(error: Error) => void> = [];
+      const get = vi.fn(() => new Promise((_resolve, reject) => { pending.push(reject); }));
+      const { items, load, warnings } = await setup('partial', { get });
+
+      items.value = [OWN];
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // A save loads the blocks again while the first lookup is still open
+      await load([OWN]);
+      pending.forEach((reject) => reject(new Error('Service unavailable')));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(warnings()).toHaveLength(1);
+    });
+
+    it('asks a failed item once per load of the blocks and says so once, also when more items are linked meanwhile (G4 #5)', async () => {
+      const get = vi.fn().mockRejectedValue(new Error('Service unavailable'));
+      const { load, items, warnings, permissionRequests } = await setup('partial', { get });
+
+      await load([OWN]);
+      items.value = [...items.value, { id: 'existing_1', collection: 'headline', item: { id: 14, title: 'Linked' } }];
+      await settle();
+      items.value = [...items.value, { id: 'existing_2', collection: 'headline', item: { id: 15, title: 'Linked too' } }];
+      await settle();
+
+      expect(permissionRequests()).toEqual(['/permissions/me/headline/11', '/permissions/me/headline/14', '/permissions/me/headline/15']);
+      expect(warnings()).toHaveLength(1);
+
+      // The next load of the blocks asks every item again - and says it again (R40)
+      await load([...items.value]);
+      expect(permissionRequests()).toHaveLength(6);
+      expect(warnings()).toHaveLength(2);
+    });
+
+    it('says why blocks stay read-only when a lookup failed before a newer load of the same blocks started (R40)', async () => {
+      let answerForeign: (value: unknown) => void = () => {};
+      const get = vi.fn((url: string) => {
+        if (url.endsWith('/11')) return Promise.reject(new Error('Service unavailable'));
+        if (url.endsWith('/13')) return new Promise((resolve) => { answerForeign = resolve; });
+        return Promise.resolve({ data: { data: { update: { access: true } } } });
+      });
+      const { items, load, warnings } = await setup('partial', { get });
+
+      // The lookup of 11 fails while 13 is still open
+      await load([OWN, FOREIGN]);
+      // Another item is linked: this newer run skips the known failure of 11 and joins 13
+      items.value = [...items.value, { id: 'existing_1', collection: 'headline', item: { id: 14, title: 'Linked' } }];
+      await settle();
+      answerForeign({ data: { data: { update: { access: false } } } });
+      await settle();
+
+      expect(warnings()).toHaveLength(1);
+    });
+
+    it('checks an item saved in the selector again: the answer before stays in force while it is asked, then the new one (G4 #2, R51)', async () => {
+      let answerAgain: (update: boolean) => void = () => {};
+      const get = vi.fn()
+        .mockResolvedValueOnce({ data: { data: { update: { access: true } } } })
+        .mockImplementationOnce(() => new Promise((resolve) => {
+          answerAgain = (update) => resolve({ data: { data: { update: { access: update } } } });
+        }));
+      const { composable, load, blockStateOptions, permissionRequests } = await setup('partial', { get });
+      await load([OWN]);
+      expect(composable.canEditItem(OWN as never)).toBe(true);
+
+      // Saved as published in the selector's edit drawer: the item filter (drafts only) no longer passes
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+      expect(permissionRequests()).toEqual(['/permissions/me/headline/11', '/permissions/me/headline/11']);
+      // R51: a pending re-check changes nothing - neither the form nor what is emitted
+      expect(composable.canEditItem(OWN as never)).toBe(true);
+      expect(blockStateOptions.canUpdateItem!('headline', 11)).toBe(true);
+
+      answerAgain(false);
+      await settle();
+      expect(composable.canEditItem(OWN as never)).toBe(false);
+      expect(composable.readOnlyReason(OWN as never)).toBe('item');
+      expect(blockStateOptions.canUpdateItem!('headline', 11)).toBe(false);
+    });
+
+    it('removes the unsaved changes of an item it may no longer update, emits once more and names the block (R51)', async () => {
+      const edited = { ...OWN, item: { ...OWN.item!, title: 'Own edited' } };
+      const get = vi.fn()
+        .mockResolvedValueOnce({ data: { data: { update: { access: true } } } })
+        .mockResolvedValueOnce({ data: { data: { update: { access: false } } } });
+      const emitCurrentState = vi.fn();
+      const { useUIHelpers } = vi.mocked(await import('@/composables/useUIHelpers'));
+      useUIHelpers.mockReturnValueOnce({ getItemTitle: (row: Row) => String(row.item?.title) } as never);
+      const { composable, items, load, warnings } = await setup('partial', {
+        get,
+        blockState: { emitCurrentState, itemBeforeEdits: vi.fn((rowId: string) => (rowId === '1' ? OWN.item : null)), getItemId: vi.fn((row: Row) => String(row.id)) },
+      });
+      await load([edited]);
+
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      expect(items.value[0].item).toEqual(OWN.item);
+      expect(emitCurrentState).toHaveBeenCalledTimes(1);
+      expect(warnings()).toEqual([{ type: 'warning', title: 'Unsaved changes removed', text: 'Own can no longer be edited by you; its unsaved changes were removed so the page can be saved.' }]);
+    });
+
+    it('keeps the unsaved edits of an item whose re-check failed in the change set, but not in the form (R51b)', async () => {
+      const edited = { ...OWN, item: { ...OWN.item!, title: 'Own edited' } };
+      const get = vi.fn()
+        .mockResolvedValueOnce({ data: { data: { update: { access: true } } } })
+        .mockRejectedValueOnce(new Error('Service unavailable'))
+        // The next load fails again: only the reset of the kept edits stops writing them
+        .mockRejectedValueOnce(new Error('Service unavailable'));
+      const emitCurrentState = vi.fn();
+      const { composable, items, load, blockStateOptions, warnings } = await setup('partial', {
+        get,
+        blockState: { emitCurrentState, itemBeforeEdits: vi.fn(() => OWN.item), getItemId: vi.fn((row: Row) => String(row.id)) },
+      });
+      await load([edited]);
+
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      expect(items.value[0].item).toEqual(edited.item);
+      expect(emitCurrentState).not.toHaveBeenCalled();
+      expect(blockStateOptions.canUpdateItem!('headline', 11)).toBe(true);
+      expect(composable.canEditItem(edited as never)).toBe(false);
+      expect(composable.readOnlyReason(edited as never)).toBe('unchecked');
+      expect(warnings()).toEqual([{ type: 'warning', title: 'Some blocks are read-only', text: expect.stringContaining('could not be checked') }]);
+
+      // The next load of the blocks asks again: a failure there is no longer written (R40)
+      await load([edited]);
+      expect(blockStateOptions.canUpdateItem!('headline', 11)).toBe(false);
+    });
+
+    it('withdraws the kept edits when the item is then denied explicitly (R51, R51b)', async () => {
+      const edited = { ...OWN, item: { ...OWN.item!, title: 'Own edited' } };
+      const get = vi.fn()
+        .mockResolvedValueOnce({ data: { data: { update: { access: true } } } })
+        .mockRejectedValueOnce(new Error('Service unavailable'))
+        .mockResolvedValueOnce({ data: { data: { update: { access: false } } } });
+      const emitCurrentState = vi.fn();
+      const { composable, items, load, blockStateOptions } = await setup('partial', {
+        get,
+        blockState: { emitCurrentState, itemBeforeEdits: vi.fn(() => OWN.item), getItemId: vi.fn((row: Row) => String(row.id)) },
+      });
+      await load([edited]);
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      expect(items.value[0].item).toEqual(OWN.item);
+      expect(emitCurrentState).toHaveBeenCalledTimes(1);
+      expect(blockStateOptions.canUpdateItem!('headline', 11)).toBe(false);
+    });
+
+    it('warns once per item when several blocks of the item had unsaved changes (R51)', async () => {
+      const first = { ...OWN, item: { ...OWN.item!, title: 'Own edited' } };
+      const second = { id: 2, collection: 'headline', item: { ...OWN.item!, title: 'Own edited too' } };
+      const get = vi.fn()
+        .mockResolvedValueOnce({ data: { data: { update: { access: true } } } })
+        .mockResolvedValueOnce({ data: { data: { update: { access: false } } } });
+      const emitCurrentState = vi.fn();
+      const { useUIHelpers } = vi.mocked(await import('@/composables/useUIHelpers'));
+      useUIHelpers.mockReturnValueOnce({ getItemTitle: (row: Row) => String(row.item?.title) } as never);
+      const { composable, items, load, warnings } = await setup('partial', {
+        get,
+        blockState: { emitCurrentState, itemBeforeEdits: vi.fn(() => OWN.item), getItemId: vi.fn((row: Row) => String(row.id)) },
+      });
+      await load([first, second]);
+
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      expect(items.value.map((row) => row.item)).toEqual([OWN.item, OWN.item]);
+      expect(emitCurrentState).toHaveBeenCalledTimes(1);
+      expect(warnings()).toEqual([{ type: 'warning', title: 'Unsaved changes removed', text: 'Own can no longer be edited by you; its unsaved changes were removed so the page can be saved.' }]);
+    });
+
+    it('re-adds nothing and emits nothing when an item it may not update becomes allowed again (R51)', async () => {
+      const get = vi.fn()
+        .mockResolvedValueOnce({ data: { data: { update: { access: false } } } })
+        .mockResolvedValueOnce({ data: { data: { update: { access: true } } } });
+      const emitCurrentState = vi.fn();
+      const { composable, load, warnings } = await setup('partial', { get, blockState: { emitCurrentState, itemBeforeEdits: vi.fn(() => OWN.item) } });
+      await load([OWN]);
+
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      expect(composable.canEditItem(OWN as never)).toBe(true);
+      expect(emitCurrentState).not.toHaveBeenCalled();
+      expect(warnings()).toEqual([]);
+    });
+
+    it('tells every field of the page that shows the item to check it again after a save in any selector (G4 fix 2 #4)', async () => {
+      const get = vi.fn(async () => ({ data: { data: { update: { access: true } } } }));
+      const api = { get };
+      const { effectScope } = await import('vue');
+      // Each field listens inside its component's scope
+      const first = await setup('partial', { get, api, scope: effectScope() });
+      const second = await setup('partial', { get, api, scope: effectScope() });
+      await first.load([OWN]);
+      await second.load([OWN]);
+      expect(get).toHaveBeenCalledTimes(2);
+
+      notifyItemSaved(api, 'headline', 11);
+      await settle();
+
+      expect(get).toHaveBeenCalledTimes(4);
+    });
+
+    it('does not listen to saves outside a scope that could stop it again', async () => {
+      const get = vi.fn(async () => ({ data: { data: { update: { access: true } } } }));
+      const api = { get };
+      const { load } = await setup('partial', { get, api });
+      await load([OWN]);
+
+      notifyItemSaved(api, 'headline', 11);
+      await settle();
+
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks nothing more once the field is gone (G4 fix 2 #6)', async () => {
+      const get = vi.fn(async () => ({ data: { data: { update: { access: true } } } }));
+      const api = { get };
+      const { effectScope } = await import('vue');
+      const scope = effectScope();
+      const mounted = await setup('partial', { get, api, scope });
+      await mounted.load([OWN]);
+      expect(get).toHaveBeenCalledTimes(1);
+
+      scope.stop();
+      notifyItemSaved(api, 'headline', 11);
+      mounted.composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it('says why an item saved in the selector stays read-only when it cannot be checked again (G4 #2, R40)', async () => {
+      const get = vi.fn()
+        .mockResolvedValueOnce({ data: { data: { update: { access: true } } } })
+        .mockRejectedValueOnce(new Error('Service unavailable'));
+      const { composable, load, warnings } = await setup('partial', { get });
+      await load([OWN]);
+
+      composable.recheckItemPermission('headline', '11');
+      await settle();
+
+      expect(composable.canEditItem(OWN as never)).toBe(false);
+      expect(composable.readOnlyReason(OWN as never)).toBe('unchecked');
+      expect(warnings()).toEqual([{ type: 'warning', title: 'Some blocks are read-only', text: expect.stringContaining('could not be checked') }]);
+    });
+
+    it('asks nothing again for a saved item no block shows', async () => {
+      const { composable, load, permissionRequests } = await setup('partial');
+      await load([OWN]);
+
+      composable.recheckItemPermission('headline', 99);
+      await settle();
+
+      expect(permissionRequests()).toEqual(['/permissions/me/headline/11']);
+      expect(composable.canEditItem(OWN as never)).toBe(true);
+    });
+
+    it.each(['full', 'none'] as const)('[control] asks nothing again for a saved item with update access "%s"', async (access) => {
+      const { composable, load, permissionRequests } = await setup(access);
+      await load([OWN]);
+
+      composable.recheckItemPermission('headline', 11);
+      await settle();
+
+      expect(permissionRequests()).toEqual([]);
+    });
+
+    it('asks for an existing item linked later, and again for every item after the blocks were loaded again', async () => {
+      const { load, items, permissionRequests } = await setup('partial');
+      await load([OWN]);
+      expect(permissionRequests()).toEqual(['/permissions/me/headline/11']);
+
+      // Add Existing: only the newly linked item is asked for
+      items.value = [...items.value, { id: 'existing_1', collection: 'headline', item: { id: 14, title: 'Linked' } }];
+      await settle();
+      expect(permissionRequests()).toEqual(['/permissions/me/headline/11', '/permissions/me/headline/14']);
+
+      // A save or a version switch loads the blocks again: what the user may update may have changed
+      await load([...items.value]);
+      expect(permissionRequests()).toHaveLength(4);
+    });
+
+    it('forgets the answers of blocks no longer shown when the blocks load again', async () => {
+      const { load, items, permissionRequests } = await setup('partial');
+      await load([OWN]);
+      // Saved without the own block
+      await load([FOREIGN]);
+      expect(permissionRequests()).toEqual(['/permissions/me/headline/11', '/permissions/me/headline/13']);
+
+      // Linked again: what the user may update may have changed with the save, so it is asked again
+      items.value = [FOREIGN, OWN];
+      await settle();
+      expect(permissionRequests()).toHaveLength(3);
+    });
+
+    it('asks nothing for blocks without a readable item (restricted or deleted references)', async () => {
+      const { load, permissionRequests } = await setup('partial');
+
+      await load([{ id: 5, collection: 'headline', item: null, itemKey: 15 }]);
+
+      expect(permissionRequests()).toEqual([]);
+    });
+
+    it('needs no lookup for a block whose item will be created', async () => {
+      const { composable, load, permissionRequests } = await setup('partial');
+
+      await load([{ id: 'new_1', collection: 'headline', item: { title: 'New' } }]);
+
+      expect(permissionRequests()).toEqual([]);
+      expect(composable.canEditItem({ id: 'new_1', collection: 'headline', item: { title: 'New' } } as never)).toBe(true);
+    });
+
+    it.each([
+      ['full', true],
+      ['none', false],
+    ] as const)('[control] update access "%s" is decided by the collection, without any request', async (access, editable) => {
+      const { composable, load, blockStateOptions, permissionRequests } = await setup(access);
+
+      await load([OWN, FOREIGN]);
+
+      expect(permissionRequests()).toEqual([]);
+      expect(composable.canEditItem(FOREIGN as never)).toBe(editable);
+      expect(composable.canEditItem(OWN as never)).toBe(editable);
+      // The change set keeps the rule of the collection (emits for rows without a staged value unchanged)
+      expect(blockStateOptions.canUpdateItem!('headline', 13)).toBe(blockStateOptions.canUpdateCollection('headline'));
+      expect(blockStateOptions.canUpdateItem!('headline', 13)).toBe(editable);
+      expect(blockStateOptions.canUpdateItem!('headline', null)).toBe(editable);
+    });
+
+    it('[control] an admin is never asked per item', async () => {
+      const { composable, load, permissionRequests } = await setup('partial', { admin: true });
+
+      await load([OWN, FOREIGN]);
+
+      expect(permissionRequests()).toEqual([]);
+      expect(composable.canEditItem(FOREIGN as never)).toBe(true);
     });
   });
 

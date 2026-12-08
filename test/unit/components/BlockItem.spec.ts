@@ -13,6 +13,10 @@ const mockComponents = {
   'v-progress-circular': {
     template: '<div class="v-progress-circular"></div>',
     props: ['indeterminate']
+  },
+  'v-notice': {
+    template: '<div class="v-notice"><slot /></div>',
+    props: ['type', 'icon']
   }
 };
 
@@ -340,6 +344,34 @@ describe('BlockItem.vue', () => {
       const wrapper = createWrapper({ isExpanded: true, validationErrors });
 
       expect(wrapper.findComponent(mockComponents['v-form']).props('validationErrors')).toEqual(validationErrors);
+    });
+  });
+
+  describe('Read-only notice (#8)', () => {
+    const noticeOf = (props: Record<string, unknown>) =>
+      createWrapper({ isExpanded: true, canUpdate: false, ...props }).find('.read-only-notice');
+    const formOf = (props: Record<string, unknown>) =>
+      createWrapper({ isExpanded: true, canUpdate: false, ...props }).findComponent(mockComponents['v-form']);
+
+    it('names the collection permission by default', () => {
+      expect(noticeOf({}).text()).toBe("Read-only: You don't have permission to update this collection");
+    });
+
+    it('names the item when an item filter of the update permission excludes it', () => {
+      expect(noticeOf({ readOnlyReason: 'item' }).text()).toBe("Read-only: You don't have permission to update this item");
+    });
+
+    it('says when the permission of the item could not be checked', () => {
+      expect(noticeOf({ readOnlyReason: 'unchecked' }).text()).toBe('Read-only: The permissions of this item could not be checked');
+    });
+
+    it('shows no denial while the permission of the item is still being checked, but keeps the form read-only', () => {
+      expect(noticeOf({ readOnlyReason: 'pending' }).exists()).toBe(false);
+      expect(formOf({ readOnlyReason: 'pending' }).props('disabled')).toBe(true);
+    });
+
+    it('shows no read-only notice for an editable block', () => {
+      expect(noticeOf({ canUpdate: true, readOnlyReason: 'item' }).exists()).toBe(false);
     });
   });
 

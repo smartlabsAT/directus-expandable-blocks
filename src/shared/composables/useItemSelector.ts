@@ -8,6 +8,8 @@ import type { IDirectusApiClient, SearchOptions } from '../../services/api-clien
 import type { ItemSelectorConfig } from '../types/ItemSelectorConfig';
 import { DEFAULT_ITEM_SELECTOR_CONFIG } from '../types/ItemSelectorConfig';
 import { createScopedLogger } from '../../utils/logger-wrapper';
+import { resolvePrimaryKeyField } from '../../utils/primary-key';
+import { createKeyedRecord, ownValue } from '../../utils/keyed-records';
 
 /** Matches a bracketed logger prefix such as "[LayoutBlocks]" and captures its inner name. */
 const BRACKETED_PREFIX_PATTERN = /^\[(.*)\]$/;
@@ -37,9 +39,11 @@ export function useItemSelector(
   // Create scoped logger with configurable prefix (createScopedLogger adds the brackets itself)
   const logger = createScopedLogger(finalConfig.loggerPrefix.replace(BRACKETED_PREFIX_PATTERN, '$1'));
   
-  const { useCollectionsStore } = useStores();
+  const { useCollectionsStore, useFieldsStore } = useStores();
   const collectionsStore = useCollectionsStore();
-  const itemRelations = ref<Record<string, any[]>>({});
+  const fieldsStore = useFieldsStore?.();
+  /** Usage of the listed items by primary key (own entries only: see createKeyedRecord) */
+  const itemRelations = ref<Record<string, any[]>>(createKeyedRecord<any[]>());
   
   // Initialize API client - use provided one or create default
   const apiClient: IDirectusApiClient = finalConfig.apiClient || createApiClient(api);
@@ -631,7 +635,8 @@ export function useItemSelector(
 
       // Load details for the items (non-blocking)
       if (availableItems.value.length > 0) {
-        const itemIds = availableItems.value.map(item => item.id);
+        const primaryKeyField = resolvePrimaryKeyField(fieldsStore, selectedCollection.value);
+        const itemIds = availableItems.value.map(item => item[primaryKeyField]);
         loadItemDetails(itemIds);
       }
     } catch (error: any) {
@@ -671,14 +676,17 @@ export function useItemSelector(
       const items = await apiClient.loadItemsWithRelations(
         collection,
         itemIds,
-        ['*.*']
+        ['*.*'],
+        resolvePrimaryKeyField(fieldsStore, collection)
       );
 
       if (requestId !== currentRequestId.value || collection !== selectedCollection.value) {
           return;
       }
 
-      const transformedRelations: Record<string, any[]> = {};
+      const primaryKeyField = resolvePrimaryKeyField(fieldsStore, collection);
+      // A key such as "__proto__" or "constructor" must become an entry of its own (G4 #6)
+      const transformedRelations = createKeyedRecord<any[]>();
 
       items.forEach((item: any) => {
         if (item.usage_summary?.total_count > 0 && item.usage_locations) {
@@ -709,7 +717,7 @@ export function useItemSelector(
             });
           });
 
-          transformedRelations[item.id] = Array.from(byCollection.values());
+          transformedRelations[item[primaryKeyField]] = Array.from(byCollection.values());
         }
       });
 
@@ -761,7 +769,8 @@ export function useItemSelector(
     selectedCollectionName.value = storeCollectionInfo?.name || collection;
     
     // Use custom collection icon if provided, otherwise use default
-    selectedCollectionIcon.value = finalConfig.collectionIcons[collection] || 
+    // Own entries only: a collection named like an inherited property ("constructor") has no custom icon
+    selectedCollectionIcon.value = ownValue(finalConfig.collectionIcons, collection) || 
                                    storeCollectionInfo?.meta?.icon || 'box';
     
     initializeSettings(collection, userPrefs);
@@ -833,7 +842,7 @@ export function useItemSelector(
     invalidateRequests();
     loading.value = false;
     loadingDetails.value = false;
-    itemRelations.value = {};
+    itemRelations.value = createKeyedRecord<any[]>();
   }
 
   /**

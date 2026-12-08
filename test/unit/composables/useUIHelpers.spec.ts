@@ -164,6 +164,17 @@ describe('useUIHelpers', () => {
       expect(helpers.getActualItemId(item)).toBe(101);
     });
 
+    it('getActualItemId reads the primary key field of the block collection (G4 fix 2 #11)', async () => {
+      const { getActualItemId } = vi.mocked(await import('@/utils/helpers'));
+      ctx.deps.stores.fieldsStore.getPrimaryKeyFieldForCollection = vi.fn((collection: string) => ({ field: collection === 'hero_blocks' ? 'slug' : 'id' }));
+      const helpers = useUIHelpers(ctx);
+      const item = { id: 1, collection: 'hero_blocks', item: { slug: 'hero', id: 17 } };
+
+      helpers.getActualItemId(item as never);
+
+      expect(getActualItemId).toHaveBeenLastCalledWith(item, 'slug');
+    });
+
     it('getItemTitle returns the item title', () => {
       const helpers = useUIHelpers(ctx);
       const item = { id: 1, collection: 'content_text', item: { id: 101, title: 'Test Title' } };

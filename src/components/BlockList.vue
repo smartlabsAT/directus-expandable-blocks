@@ -13,12 +13,13 @@
         <block-item
           :item="item"
           :is-expanded="expandedItems.includes(getItemId(item))"
-          :loading="loading[getItemId(item)] || false"
+          :loading="ownValue(loading, getItemId(item)) || false"
           :fields="getFieldsForItem(item)"
           :disabled="disabled"
           :compact-mode="compactMode"
           :can-read="hasAccess(item)"
           :can-update="canEditItem(item)"
+          :read-only-reason="readOnlyReason(item)"
           :is-deleted="isDeletedItem(item)"
           :usage-data="getBlockUsageData(item)"
           :validation-errors="getBlockErrors(item)"
@@ -112,6 +113,8 @@ import BlockActions from './BlockActions.vue';
 import NestedBlocks from './NestedBlocks.vue';
 import type { JunctionRecord } from '../types';
 import { isExistingLink } from '../utils/validation';
+import type { ReadOnlyReason } from '../utils/read-only-reason';
+import { ownValue } from '../utils/keyed-records';
 
 interface Props {
   modelValue: JunctionRecord[];
@@ -181,6 +184,8 @@ const canReadItem = (item: JunctionRecord) => props.expandableBlocks.canReadItem
 const canCreateItem = (item: JunctionRecord) => props.expandableBlocks.canCreateItem(item);
 /** New blocks follow the create permission, existing ones the update permission */
 const canEditItem = (item: JunctionRecord) => props.expandableBlocks.canEditItem(item);
+/** Why a block is read-only (older instances without it: the collection's update permission) */
+const readOnlyReason = (item: JunctionRecord): ReadOnlyReason => props.expandableBlocks.readOnlyReason?.(item) ?? 'collection';
 /** The status field must be writable and not read-only or hidden */
 const canEditStatus = (item: JunctionRecord) => props.expandableBlocks.canEditStatus(item);
 const canDeleteItem = (item: JunctionRecord) => props.expandableBlocks.canDeleteItem(item);

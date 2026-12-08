@@ -94,3 +94,29 @@ describe('UsagePopover.vue open in new tab', () => {
     expect(open).not.toHaveBeenCalled();
   });
 });
+
+describe('UsagePopover.vue with primary key 0 (G4 #3)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('offers to open a place whose primary key is 0', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    await clickOpenInNewTab(mountPopover({ id: 0 }));
+
+    expect(open).toHaveBeenCalledWith(`${window.location.origin}/admin/content/pages/0`, '_blank', 'noopener,noreferrer');
+  });
+});
+
+describe('UsagePopover.vue usage that is no list (G4 #6)', () => {
+  it('counts nothing instead of failing for usage that is not a list', () => {
+    const wrapper = mount(UsagePopover, {
+      // e.g. the inherited Object.prototype.constructor of a plain usage map
+      props: { itemRelations: Object as never },
+      global: { directives: { tooltip }, stubs: { 'v-menu': { template: '<div><slot name="activator" :toggle="() => {}" /></div>' }, 'v-chip': { template: '<span class="usage-chip"><slot /></span>' }, 'v-icon': true } },
+    });
+
+    expect(wrapper.find('.usage-chip').text()).toBe('0');
+  });
+});

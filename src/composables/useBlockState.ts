@@ -48,6 +48,8 @@ export interface BlockStateOptions {
   /** Editing a content version or draft (Directus 12 passes it; 11.x has only the route query) */
   isVersion: Ref<boolean>;
   canUpdateCollection: (collection: string) => boolean;
+  /** Whether the user may update an existing item (see ChangesContext.canUpdateItem; absent: per collection) */
+  canUpdateItem?: (collection: string, key: PrimaryKey | null) => boolean;
   getItemPrimaryKeyField: (collection: string) => string;
   /** Fields Directus fills itself when it saves an item of a collection (user / date created or updated) */
   getAutoFields?: (collection: string) => ReadonlySet<string>;
@@ -130,6 +132,7 @@ export function useBlockState(options: BlockStateOptions) {
     return {
       relation,
       canUpdateCollection: options.canUpdateCollection,
+      ...(options.canUpdateItem ? { canUpdateItem: options.canUpdateItem } : {}),
       getItemPrimaryKeyField: options.getItemPrimaryKeyField,
     };
   }
@@ -397,6 +400,16 @@ export function useBlockState(options: BlockStateOptions) {
   }
 
   /**
+   * The item data a block's edits are made on - as the change set diffs them: as shown right after a staged
+   * value was applied (the virtual baseline of the patch), as linked, or as loaded. Null without one, e.g. for
+   * a row whose item the user cannot read.
+   */
+  function itemBeforeEdits(blockId: string): ItemRecord | null {
+    const original = staged.value?.virtual.get(blockId)?.item ?? linkBaselines.value.get(blockId) ?? baseline.value.get(blockId)?.item;
+    return original !== null && typeof original === 'object' ? (original as ItemRecord) : null;
+  }
+
+  /**
    * Restore a block's item data as loaded - or, for a newly linked item, as it was when linked (its
    * position is kept). The staged entries the block shows are dropped from the staged value.
    */
@@ -557,6 +570,7 @@ export function useBlockState(options: BlockStateOptions) {
     effectiveTargetOf,
     getBaselineRow,
     getLinkBaseline,
+    itemBeforeEdits,
     setBaseline,
     rememberLinkBaseline,
     buildChanges,

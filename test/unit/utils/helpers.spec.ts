@@ -69,6 +69,10 @@ describe('helpers', () => {
       expect(extractItemTitle(item)).toBe('Test Heading');
     });
 
+    it('returns "#0" for an item whose key is 0 and that has no title field', () => {
+      expect(extractItemTitle({ id: 0, content: 'x' } as never)).toBe('#0');
+    });
+
     it('returns "#1" when no title fields exist', () => {
       const item = { id: 1, content: 'Some content' };
       expect(extractItemTitle(item)).toBe('#1');
@@ -129,6 +133,11 @@ describe('helpers', () => {
         item: { id: 42, title: 'Test' }
       };
       expect(getActualItemId(junction)).toBe(42);
+    });
+
+    it('reads the given primary key field, not a business field named id (G4 fix 2 #11)', () => {
+      expect(getActualItemId({ id: 1, collection: 'hero_blocks', item: { slug: 'hero', id: 17 } }, 'slug')).toBe('hero');
+      expect(getActualItemId({ id: 1, collection: 'hero_blocks', item: { slug: 'hero' } }, 'slug')).toBe('hero');
     });
 
     it('returns junction ID when item is not an object', () => {

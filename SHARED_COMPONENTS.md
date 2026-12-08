@@ -125,6 +125,11 @@ function updateLanguage(language: string) {
 </script>
 ```
 
+`itemSelector.itemRelations.value` (the usage of the listed items by primary key) is an object without a
+prototype (`Object.create(null)`), so keys such as `constructor` or `__proto__` are entries of their own. Pass it
+to the drawer as shown, or read entries by key or with `Object.prototype.hasOwnProperty.call(map, key)` - it has no
+`hasOwnProperty`, `toString` or other inherited methods.
+
 ## Configuration Options
 
 ### ItemSelectorConfig
@@ -228,8 +233,8 @@ The ItemSelectorDrawer emits several events:
 ```typescript
 // Required events
 @close - Drawer close request
-@confirm - Items selected for linking (receives array of items)
-@confirm-copy - Items selected for duplication (receives array of items)
+@confirm - Items selected for linking (receives array of items; every selected item, also those selected on another page or before a search)
+@confirm-copy - Items selected for duplication (receives array of items, like @confirm)
 
 // Optional events
 @search - Search query changed
@@ -237,6 +242,7 @@ The ItemSelectorDrawer emits several events:
 @update:selected-language - Language changed
 @update:sort - Sorting changed
 @update:items-per-page - Items per page changed
+@item-saved - An item was saved in the drawer's edit drawer (receives { collection, key }); e.g. check its permissions again
 ```
 
 ## Logging and Debugging

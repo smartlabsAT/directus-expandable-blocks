@@ -52,7 +52,7 @@
                 {{ getItemTitle(usedIn) }}
               </v-list-item-title>
               <v-button
-                v-if="usedIn.edit_url || usedIn.id"
+                v-if="usedIn.edit_url || usedIn.id != null"
                 x-small
                 icon
                 secondary
@@ -155,7 +155,8 @@ const { useCollectionsStore } = useStores();
 const collectionsStore = useCollectionsStore();
 
 // Computed
-const relations = computed(() => props.itemRelations || []);
+// Only a list counts: e.g. a property inherited by a usage map is none (G4 #6)
+const relations = computed(() => (Array.isArray(props.itemRelations) ? props.itemRelations : []));
 
 const totalCount = computed(() => {
   return relations.value.reduce((total, usage) => total + usage.count, 0);

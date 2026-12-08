@@ -648,6 +648,12 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
    */
   async function addAsNewItems(collection: string, selectedItems: ItemRecord[], openedIn?: ActionScope): Promise<void> {
     if (isLocked() || !stillSameParent(openedIn, 'add the copies') || !allowsBlocksOf(collection)) return;
+    // A copy is a new item: it needs the create permission (the drawer hides the button without it)
+    if (!(ctx.permissions?.canCreateCollection?.(collection) ?? true)) {
+      logWarn('No create permission for the collection - no copies added', { collection });
+      notifyWarning('Permission denied', 'You do not have permission to create items in this collection.');
+      return;
+    }
     const scope = captureScope();
 
     if (!isValidPrimaryKey(props.primaryKey)) {
@@ -666,21 +672,29 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
       itemIds: selectedItems.map(item => item[pkField])
     });
 
-    // Copy each selected item with its relations as new rows (one request per item)
+    // Copy each selected item with its relations as new rows (one request per item, by key). The read
+    // permission applies: an item that cannot be loaded is skipped, the others are copied (G4 #7).
     const copies: ItemRecord[] = [];
     const skipped = new Set<string>();
-    try {
-      for (const selected of selectedItems) {
+    let notLoaded = 0;
+    for (const selected of selectedItems) {
+      try {
         const { item: copied, skipped: notCopied } = await buildItemCopy(copyDeps(), collection, selected[pkField], {});
         copies.push(copied as ItemRecord);
         notCopied.forEach((field) => skipped.add(field));
+      } catch (error) {
+        notLoaded++;
+        logWarn('Item could not be loaded for copying - skipped', { collection, key: selected[pkField], error: String(error) });
       }
-    } catch (error) {
-      logError('Error copying items', error);
-      notifyError('Error', 'Failed to copy the selected items');
-      return;
     }
     if (!stillEditable('add the copies', scope)) return;
+    if (notLoaded > 0) {
+      notifyWarning(
+        copies.length === 0 ? 'No items were copied' : 'Some items were not copied',
+        `${notLoaded} item(s) could not be loaded - you may not have permission to read them.`
+      );
+    }
+    if (copies.length === 0) return;
     notifySkippedRelations([...skipped]);
 
     // Create junction entries for the prepared copies
@@ -692,16 +706,16 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
     addItemsToList(newJunctionEntries, 'ADD AS NEW - addAsNewItems', {
       function: 'addAsNewItems',
       collection: collection,
-      copiedCount: selectedItems.length
+      copiedCount: copies.length
     });
     
     logDebug('Added items as copies', {
       collection,
-      count: selectedItems.length,
+      count: copies.length,
       totalItems: items.value.length
     });
     
-    notifyInfo('Items Copied', `${selectedItems.length} item(s) added as copies. Save to persist changes.`);
+    notifyInfo('Items Copied', `${copies.length} item(s) added as copies. Save to persist changes.`);
   }
 
   /**
@@ -733,7 +747,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
         return createUncheckedUsageInfo('missing-reference');
       }
       
-      const relationChecker = new RelationChecker(api, props.primaryKey, props.collection);
+      const relationChecker = new RelationChecker(api, props.primaryKey, props.collection, getItemPrimaryKeyField);
       return await relationChecker.checkItemUsage(collection, itemId);
       
     } catch (error) {

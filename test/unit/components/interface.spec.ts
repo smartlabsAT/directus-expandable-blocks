@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { nextTick, ref } from 'vue';
 import InterfaceComponent from '@/interface.vue';
@@ -161,6 +161,7 @@ const mockExpandableBlocks = {
   canSort: ref(true),
   canDelete: ref(true),
   canDuplicate: ref(true),
+  canCreateCollection: vi.fn(() => true),
   allowedCollectionsWithPermissions: ref([
     { collection: 'content_text', name: 'Text Block' }
   ]),
@@ -256,6 +257,35 @@ describe('interface.vue', () => {
     });
   });
 
+  describe('Add Existing copy button (create permission, #9)', () => {
+    const defaultOptions = { ...mockExpandableBlocks.mergedOptions.value };
+    afterEach(() => {
+      mockExpandableBlocks.mergedOptions.value = { ...defaultOptions };
+      mockExpandableBlocks.canCreateCollection.mockReset().mockReturnValue(true);
+    });
+
+    const drawerFor = async (collection: string, options: Record<string, unknown> = {}) => {
+      mockExpandableBlocks.mergedOptions.value = { ...mockExpandableBlocks.mergedOptions.value, ...options };
+      const wrapper = createWrapper();
+      (wrapper.vm as any).itemSelector.selectedCollection.value = collection;
+      await wrapper.vm.$nextTick();
+      return wrapper.findComponent({ name: 'ItemSelectorDrawer' });
+    };
+
+    it('offers copies only for a collection the user may create items in', async () => {
+      mockExpandableBlocks.canCreateCollection.mockImplementation((collection: string) => collection === 'content_text');
+
+      expect((await drawerFor('content_text')).props('allowDuplicate')).toBe(true);
+      expect((await drawerFor('read_only_blocks')).props('allowDuplicate')).toBe(false);
+    });
+
+    it('keeps the option as a second gate', async () => {
+      mockExpandableBlocks.canCreateCollection.mockReturnValue(true);
+
+      expect((await drawerFor('content_text', { allowDuplicateExisting: false })).props('allowDuplicate')).toBe(false);
+    });
+  });
+
   describe('Failed load', () => {
     it('says the blocks could not be loaded and locks editing', () => {
       mockExpandableBlocks.loadFailed.value = true;
@@ -283,6 +313,12 @@ describe('interface.vue', () => {
   });
 
   describe('Delete Dialog', () => {
+    it('names the parent item whose primary key is 0 as the current page (G4 fix 2 #10)', () => {
+      const wrapper = createWrapper({ primaryKey: 0 });
+
+      expect(wrapper.findComponent({ name: 'DeleteConfirmationDialog' }).props('currentPageId')).toBe(0);
+    });
+
     it('shows delete dialog component', async () => {
       const wrapper = createWrapper();
       

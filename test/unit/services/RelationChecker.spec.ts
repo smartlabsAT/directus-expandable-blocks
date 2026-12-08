@@ -155,6 +155,27 @@ describe('RelationChecker', () => {
     });
   });
 
+  describe('a current page whose primary key is 0 (G4 fix 2 #10)', () => {
+    it('counts its own use on that page as the current page, not as another place', async () => {
+      const { checker } = checkerFor({ usageByKey: { 'content_text:1': [{ id: 0, collection: PAGE_COLLECTION, field: 'content' }] } }, 0);
+
+      const result = await checker.checkItemUsage('content_text', 1);
+
+      expect(result.currentPageUsage).toBe(true);
+      expect(result.canDelete).toBe(true);
+    });
+  });
+
+  describe('collections whose primary key is not id (G4 #8)', () => {
+    it('says why the usage cannot be checked, without asking the usage API (it finds items by id only)', async () => {
+      const fake = createFakeUsageApi({ usageByKey: { 'hero_blocks:hero': [onOtherPage] } });
+      const checker = new RelationChecker(fake.api, PAGE_ID, PAGE_COLLECTION, (collection) => (collection === 'hero_blocks' ? 'slug' : 'id'));
+
+      expect(await checker.checkItemUsage('hero_blocks', 'hero')).toEqual(createUncheckedUsageInfo('unsupported-key'));
+      expect(fake.detailPosts()).toHaveLength(0);
+    });
+  });
+
   describe('checkMultipleItemsUsage', () => {
     it('checks several items with one request per collection and the same matching rule', async () => {
       const { fake, checker } = checkerFor({

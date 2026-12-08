@@ -94,7 +94,7 @@
         :is-field-translatable="itemSelector.isFieldTranslatable"
         :api-error="itemSelector.apiError.value"
         :allow-link="mergedOptions?.allowLinkExisting !== false"
-        :allow-duplicate="mergedOptions?.allowDuplicateExisting !== false"
+        :allow-duplicate="mergedOptions?.allowDuplicateExisting !== false && canCreateSelected"
         :sort-field="itemSelector.sortField.value"
         :sort-direction="itemSelector.sortDirection.value"
         @close="closeSelector"
@@ -105,6 +105,7 @@
         @update:selected-language="(lang) => itemSelector.selectedLanguage.value = lang"
         @update:sort="(field, direction) => itemSelector.updateSort(field, direction)"
         @update:items-per-page="(value) => itemSelector.updateItemsPerPage(value)"
+        @item-saved="({ collection: savedCollection, key }) => notifyItemSaved(api, savedCollection, key)"
     />
 
     <!-- Enhanced Delete Confirmation Dialog -->
@@ -117,7 +118,7 @@
       :usage-info="deleteUsageInfo"
       :loading="deleteUsageLoading"
       :error="deleteUsageError || null"
-      :current-page-id="primaryKey || null"
+      :current-page-id="primaryKey ?? null"
       :current-page-collection="collection"
       :allow-force-delete="mergedOptions?.allowForceDelete || false"
       :is-version="isVersion"
@@ -144,6 +145,7 @@ import type {UseExpandableBlocksProps} from './composables/useExpandableBlocks';
 import type { ActionScope } from './composables/useBlockActions';
 import type { ItemUsageInfo } from './services/RelationChecker';
 import { logDebug } from './utils/logger-wrapper';
+import { notifyItemSaved } from './services/item-saves';
 
 interface Props extends UseExpandableBlocksProps {
 }
@@ -232,7 +234,8 @@ const {
   canSort,
   canAddBlocks,
   canDelete,
-  canDuplicate
+  canDuplicate,
+  canCreateCollection
 } = expandableBlocks;
 
 // Whether "Delete permanently" is available: re-evaluated on real changes only, not on every render
@@ -251,6 +254,12 @@ const itemSelector = useItemSelector(
   allowedCollections.value.map(({ collection }) => collection),
   mergedOptions.value
 );
+
+// The drawer's copy button makes new items: it needs the create permission on the selected collection
+const canCreateSelected = computed(() => {
+  const collection = itemSelector.selectedCollection.value;
+  return !!collection && canCreateCollection(collection);
+});
 
 // Parent item and version the selector drawer was opened in: its result is not applied to another one
 let selectorScope: ActionScope | undefined;

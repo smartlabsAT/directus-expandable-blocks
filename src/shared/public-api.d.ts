@@ -254,7 +254,7 @@ export interface FeatureSet {
 /** Data access used by useItemSelector; implement it to pass a custom `apiClient`. */
 export interface IDirectusApiClient {
   searchItems<T = any>(collection: string, options?: SearchOptions): Promise<SearchResult<T>>;
-  loadItemsWithRelations<T = any>(collection: string, ids: (string | number)[], fields?: string[]): Promise<T[]>;
+  loadItemsWithRelations<T = any>(collection: string, ids: (string | number)[], fields?: string[], primaryKeyField?: string): Promise<T[]>;
   loadItemWithRelations<T = any>(collection: string, id: string | number, fields?: string[]): Promise<T>;
   getCollectionMetadata(collection: string): Promise<CollectionMetadata>;
   getFieldsInfo(collection: string): Promise<FieldInfo[]>;
@@ -291,6 +291,12 @@ export interface ItemSelectorReturn {
   loading: Ref<boolean>;
   loadingDetails: Ref<boolean>;
   availableFields: Ref<FieldWithTranslation[]>;
+  /**
+   * Usage of the listed items, keyed by primary key. The object has no prototype (Object.create(null)), so a
+   * key such as "constructor" or "__proto__" is an entry of its own: read entries by key or with
+   * Object.prototype.hasOwnProperty.call(map, key), never with map.hasOwnProperty(key) or other inherited
+   * methods.
+   */
   itemRelations: Ref<Record<string, any[]>>;
   loadingRelations: Ref<boolean>;
   apiError: Ref<string | null>;

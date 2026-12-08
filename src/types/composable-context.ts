@@ -125,6 +125,8 @@ export interface PermissionFunctions {
   canDeleteItem: (item: JunctionRecord) => boolean;
   canReadCollection: (collection: string) => boolean;
   canUpdateCollection: (collection: string) => boolean;
+  /** The user may create items in the collection (e.g. copies made from Add Existing) */
+  canCreateCollection?: (collection: string) => boolean;
   /** The user reads every item of the collection (admin, or read access without an item filter) */
   hasUnrestrictedRead: (collection: string) => boolean;
   /** The row references an item that no longer exists */

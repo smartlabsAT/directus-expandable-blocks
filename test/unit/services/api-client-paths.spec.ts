@@ -104,6 +104,35 @@ describe('DirectusApiClient request paths', () => {
     expect(api.post).toHaveBeenCalledWith('/expandable-blocks-api/a%2Fb/detail', expect.anything());
   });
 
+  it('filters the native fallback by the given primary key field', async () => {
+    const api = createApi();
+
+    await createClient(api).loadItemsWithRelations('hero_blocks', ['hero'], ['*.*'], 'slug');
+
+    expect(api.get).toHaveBeenCalledWith('/items/hero_blocks', {
+      params: { filter: { slug: { _in: ['hero'] } }, fields: '*.*' },
+    });
+  });
+
+  it('filters the native fallback by id by default', async () => {
+    const api = createApi();
+
+    await createClient(api).loadItemsWithRelations('pages', [1]);
+
+    expect(api.get).toHaveBeenCalledWith('/items/pages', expect.objectContaining({
+      params: expect.objectContaining({ filter: { id: { _in: [1] } } }),
+    }));
+  });
+
+  it('skips the companion detail endpoint for a primary key other than id', async () => {
+    const api = createApi(true);
+
+    await createClient(api).loadItemsWithRelations('hero_blocks', ['hero'], ['*.*'], 'slug');
+
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.get).toHaveBeenCalledWith('/items/hero_blocks', expect.anything());
+  });
+
   it.each([
     ['..', 5],
     ['pages', '..'],

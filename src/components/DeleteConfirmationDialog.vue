@@ -271,6 +271,7 @@ import type { ItemUsageInfo, ItemUsageLocation, UsageUncheckedReason } from '../
 import type { JunctionRecord } from '../types';
 import type { PermanentDeleteBlocker } from '../composables/useBlockActions';
 import { getAdminItemUrl } from '../utils/url-safety';
+import { ownValue } from '../utils/keyed-records';
 
 /** Consequence shown with every "cannot verify usage" explanation. */
 const UNCHECKED_USAGE_CONSEQUENCE =
@@ -285,7 +286,9 @@ const UNCHECKED_USAGE_MESSAGES: Record<UsageUncheckedReason, string> = {
   'check-failed':
     'The usage check failed (for example a network or server error). Try again later to verify it.',
   'missing-reference':
-    'This block does not reference a stored item whose usage could be checked.'
+    'This block does not reference a stored item whose usage could be checked.',
+  'unsupported-key':
+    'Usage tracking finds items only by a primary key field named "id", and this collection uses another one.'
 };
 
 /** Fallback for results without a reason. */
@@ -457,7 +460,7 @@ function getStatusLabel(status: string): string {
     'draft': 'Draft',
     'archived': 'Archived'
   };
-  return statusLabels[status] || status;
+  return ownValue(statusLabels, status) || status;
 }
 
 // Removed unused function toggleSelectAll - was for multi-location selection feature
@@ -474,7 +477,7 @@ function getCollectionIcon(collection: string): string {
     // Add more mappings as needed
   };
   
-  return iconMap[collection] || 'folder';
+  return ownValue(iconMap, collection) || 'folder';
 }
 
 function handleCancel() {

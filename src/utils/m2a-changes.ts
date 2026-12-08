@@ -30,6 +30,13 @@ export interface ChangesContext {
   relation: M2ARelationConfig;
   getItemPrimaryKeyField: (collection: string) => string;
   canUpdateCollection: (collection: string) => boolean;
+  /**
+   * Whether the user may update an existing item (#8): an update permission with an item filter
+   * (access 'partial') allows some items of a collection only. `key` is null for an item whose key is
+   * not known - it cannot be looked up, so a check that depends on the item refuses it (fail closed).
+   * Absent: the collection's permission decides (see canUpdateItemOf).
+   */
+  canUpdateItem?: (collection: string, key: PrimaryKey | null) => boolean;
   /** Fields Directus fills itself on save, per collection (legacy values of them are never staged) */
   getAutoFields?: (collection: string) => ReadonlySet<string>;
   /** Relational fields of the block items, to find the items Directus 12 stamps (see withoutVersionStamps) */
@@ -404,15 +411,28 @@ function isNewItemValue(related: unknown, pkField: string): boolean {
   return isItemObject(related) && relatedKeyOf(related, pkField) === null;
 }
 
+/**
+ * Whether edits of an existing item may be written: per item where the context checks items (an item
+ * without a known key is passed as null), else per collection
+ */
+export function canUpdateItemOf(ctx: ChangesContext, collection: string, key: PrimaryKey | null | undefined): boolean {
+  return ctx.canUpdateItem ? ctx.canUpdateItem(collection, key ?? null) : ctx.canUpdateCollection(collection);
+}
+
 /** Key of the item a display row points to */
 function linkedKey(row: JunctionRecord, ctx: ChangesContext): PrimaryKey | null {
   return relatedKeyOf(row.item, ctx.getItemPrimaryKeyField(row.collection));
 }
 
 /** Whether two keys name the same row or item (see keyString) */
-function isSameKey(left: unknown, right: unknown): boolean {
+export function isSameKey(left: unknown, right: unknown): boolean {
   const leftKey = keyString(left);
   return leftKey !== null && leftKey === keyString(right);
+}
+
+/** Key of the item a junction row was loaded with */
+function loadedItemKey(base: BaselineRow, ctx: ChangesContext): PrimaryKey | null {
+  return (base.item?.[ctx.getItemPrimaryKeyField(base.collection)] as PrimaryKey | undefined) ?? base.itemKey;
 }
 
 /**
@@ -422,8 +442,7 @@ function isSameKey(left: unknown, right: unknown): boolean {
  */
 function isRetarget(base: BaselineRow, collection: string, key: PrimaryKey | null, ctx: ChangesContext): boolean {
   if (key === null) return false;
-  const loadedKey = (base.item?.[ctx.getItemPrimaryKeyField(base.collection)] as PrimaryKey | undefined) ?? base.itemKey;
-  return collection !== base.collection || !isSameKey(key, loadedKey);
+  return collection !== base.collection || !isSameKey(key, loadedItemKey(base, ctx));
 }
 
 /**
@@ -469,7 +488,7 @@ function linkValue(row: JunctionRecord, ctx: ChangesContext, linkBaselines: Read
   const pkField = ctx.getItemPrimaryKeyField(row.collection);
   const linked = linkBaselines.get(String(row.id));
   const key = relatedKeyOf(linked, pkField) ?? linkedKey(row, ctx);
-  const edits = ctx.canUpdateCollection(row.collection)
+  const edits = canUpdateItemOf(ctx, row.collection, key)
     ? diffItemFields(linked ?? null, isItemObject(row.item) ? (row.item as ItemRecord) : null)
     : {};
   delete edits[pkField];
@@ -511,7 +530,7 @@ export function persistedRowUpdate(
     // elsewhere.
     update[relation.collectionField] = row.collection;
     update[relation.junctionField] = linkValue(row, ctx, linkBaselines);
-  } else if (current && base.item && ctx.canUpdateCollection(base.collection)) {
+  } else if (current && base.item && canUpdateItemOf(ctx, base.collection, loadedItemKey(base, ctx))) {
     // Edits of the loaded item. Its key is no edit: a key typed into the block's form never points
     // the row to another item - only a staged value does (C2)
     const pkField = ctx.getItemPrimaryKeyField(base.collection);
@@ -520,7 +539,7 @@ export function persistedRowUpdate(
 
     if (Object.keys(fieldChanges).length > 0) {
       update[relation.collectionField] = base.collection;
-      update[relation.junctionField] = { [pkField]: base.item[pkField] ?? base.itemKey, ...fieldChanges };
+      update[relation.junctionField] = { [pkField]: loadedItemKey(base, ctx), ...fieldChanges };
     }
   }
 

@@ -248,4 +248,30 @@ describe('UsageService', () => {
   it('builds the cache key from collection and id', () => {
     expect(usageKey({ collection: 'content_text', id: 5 })).toBe('content_text:5');
   });
+
+  describe('collections whose primary key is not id (G4 #8)', () => {
+    const slugKeyed = (collection: string) => (collection === 'hero_blocks' ? 'slug' : 'id');
+
+    it('never asks the usage API for them - it finds items by id only - and reports their usage as not verified', async () => {
+      const fake = createFakeUsageApi();
+
+      const entries = await serviceFor(fake).fetchUsage(
+        [{ collection: 'hero_blocks', id: 'hero' }, { collection: 'content_text', id: 1 }],
+        { primaryKeyFieldOf: slugKeyed }
+      );
+
+      expect(fake.detailPosts().map((request) => request.url)).toEqual(['/expandable-blocks-api/content_text/detail']);
+      expect(entries.get(usageKey({ collection: 'hero_blocks', id: 'hero' }))).toEqual({ status: 'unverified', reason: 'unsupported-key' });
+      expect(entries.get(usageKey({ collection: 'content_text', id: 1 }))?.status).toBe('verified');
+    });
+
+    it('[control] asks the usage API as before without the primary key of the collections', async () => {
+      const fake = createFakeUsageApi();
+
+      await serviceFor(fake).fetchUsage([{ collection: 'hero_blocks', id: 'hero' }]);
+
+      expect(fake.detailPosts()).toHaveLength(1);
+    });
+  });
 });
+

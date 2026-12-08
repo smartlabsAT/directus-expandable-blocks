@@ -11,6 +11,7 @@ import { getUsageService, usageKey } from './usage-service';
 import type { ApiAvailabilityChecker, FeatureSet } from './api-availability-checker';
 // Request paths are built with encodedPath before retryRequest, so an unsafe segment fails without retries
 import { encodedPath } from '../utils/url-safety';
+import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
 import type {
   IDirectusApiClient,
   ApiClientConfig,
@@ -120,7 +121,8 @@ export class DirectusApiClient implements IDirectusApiClient {
   async loadItemsWithRelations<T = any>(
     collection: string,
     ids: (string | number)[],
-    fields?: string[]
+    fields?: string[],
+    primaryKeyField: string = DEFAULT_PRIMARY_KEY_FIELD
   ): Promise<T[]> {
     if (ids.length === 0) {
       return [];
@@ -128,7 +130,9 @@ export class DirectusApiClient implements IDirectusApiClient {
 
     try {
       // Check if external API is available for enhanced data loading
-      const hasCustomApi = await this.availabilityChecker.checkCustomApiAvailable();
+      // (its detail endpoint looks items up by `id` only, so other primary keys use the native API)
+      const hasCustomApi = primaryKeyField === DEFAULT_PRIMARY_KEY_FIELD
+        && await this.availabilityChecker.checkCustomApiAvailable();
       
       if (hasCustomApi) {
         // Use external API for enhanced data with usage information
@@ -165,7 +169,7 @@ export class DirectusApiClient implements IDirectusApiClient {
       // Fallback to native Directus API
       const params: Record<string, any> = {
         filter: {
-          id: {
+          [primaryKeyField]: {
             _in: ids
           }
         }

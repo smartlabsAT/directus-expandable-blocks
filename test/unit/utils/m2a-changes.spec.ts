@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   buildM2AChanges, SORT_OFFSET, applyM2AValue, legacyArrayToChanges, diffItemFields,
   isEmptyChanges, isPersistedRow, createEmptyChanges, collectAutoFields, withoutEntryAutoFields, withoutVersionStamps,
@@ -845,6 +845,15 @@ describe('legacyArrayToChanges', () => {
     });
   });
 
+  it('never treats the junction key 0 as a generated temporary id: an unknown row is updated, not created (G4 fix 2 #9)', () => {
+    const out = legacyArrayToChanges([{ id: 0, collection: 'text', item: 123 }], baselineOf(), ctx());
+
+    expect(out.create).toEqual([]);
+    expect(out.update).toEqual([{ id: 0, collection: 'text', item: 123 }]);
+    // Like the string '0'
+    expect(legacyArrayToChanges([{ id: '0', collection: 'text', item: 123 }], baselineOf(), ctx()).create).toEqual([]);
+  });
+
   it('deletes baseline rows the legacy array no longer lists', () => {
     expect(legacyArrayToChanges([{ id: 2, item: 12 }], baselineOf(A, B), ctx()).delete).toEqual([1]);
   });
@@ -1124,6 +1133,131 @@ describe('a staged link of an item the user may not update (#6)', () => {
     const editorB = ctx({ canUpdateCollection: () => false });
     const { emit } = staged(base, { create: [{ collection: 'text', item: 99 }], update: [], delete: [] }, editorB, hydrate);
     expect(emit().create).toEqual([{ collection: 'text', item: 99 }]);
+  });
+});
+
+describe('item edits only where the user may update the item: an update permission with an item filter (#8)', () => {
+  const OWN = row(1, { id: 11, title: 'Own' }, 1);
+  const FOREIGN = row(2, { id: 12, title: 'Foreign' }, 2);
+  /** Partial update access: only item 11 passes the item filter (keys arrive as numbers or strings) */
+  const itemRules = ctx({ canUpdateItem: (collection, key) => collection === 'headline' && String(key) === '11' });
+  const retitled = (source: BaselineRow, title: string) => ({ ...display(source), item: { ...source.item, title } });
+
+  it('emits no item update for a block whose item the user may not update, while an allowed block still emits its edits', () => {
+    const rows = [retitled(OWN, 'Own edited'), retitled(FOREIGN, 'Foreign edited')];
+    expect(buildM2AChanges(rows, baselineOf(OWN, FOREIGN), itemRules)).toEqual({
+      create: [], delete: [],
+      update: [{ id: 1, collection: 'headline', item: { id: 11, title: 'Own edited' } }],
+    });
+  });
+
+  it('still moves such a block: its sort is a junction field, no item update', () => {
+    const rows = [retitled(FOREIGN, 'Foreign edited'), display(OWN)];
+    expect(buildM2AChanges(rows, baselineOf(OWN, FOREIGN), itemRules).update).toEqual([
+      { id: 2, sort: 1 },
+      { id: 1, sort: 2 },
+    ]);
+  });
+
+  it('links an existing item the user may not update by its key only', () => {
+    const linkBaselines = new Map([['existing_1', { id: 12, title: 'Foreign' }], ['existing_2', { id: 11, title: 'Own' }]]);
+    const rows = [
+      display(OWN),
+      { id: 'existing_1', collection: 'headline', item: { id: 12, title: 'Foreign edited' } },
+      { id: 'existing_2', collection: 'headline', item: { id: 11, title: 'Own edited' } },
+    ];
+    expect(buildM2AChanges(rows, baselineOf(OWN), itemRules, linkBaselines).create).toEqual([
+      { collection: 'headline', item: 12 },
+      { collection: 'headline', item: { id: 11, title: 'Own edited' } },
+    ]);
+  });
+
+  it('keeps the collection permission as the rule without an item check (access "full" or "none" as before)', () => {
+    const rows = [retitled(OWN, 'Own edited'), retitled(FOREIGN, 'Foreign edited')];
+    expect(buildM2AChanges(rows, baselineOf(OWN, FOREIGN), ctx()).update).toEqual([
+      { id: 1, collection: 'headline', item: { id: 11, title: 'Own edited' } },
+      { id: 2, collection: 'headline', item: { id: 12, title: 'Foreign edited' } },
+    ]);
+    expect(buildM2AChanges(rows, baselineOf(OWN, FOREIGN), ctx({ canUpdateCollection: () => false })).update).toEqual([]);
+  });
+
+  it('asks the item check about an item whose key is not known, and writes nothing when it refuses (fail closed)', () => {
+    const keyless: BaselineRow = { id: 5, collection: 'headline', item: { title: 'No key' }, sort: 3, itemKey: null };
+    const canUpdateItem = vi.fn((_collection: string, key: unknown) => key !== null);
+    const rows = [{ id: 5, collection: 'headline', item: { title: 'Edited' } }];
+
+    expect(buildM2AChanges(rows, baselineOf(keyless), ctx({ canUpdateItem })).update).toEqual([]);
+    expect(canUpdateItem).toHaveBeenCalledWith('headline', null);
+  });
+
+  describe('a saved block a staged value pointed to another item (linkBaselines)', () => {
+    /** Row 2 was loaded with item 12; a staged value points it to item 14 */
+    const retargeted = { id: 2, collection: 'headline', item: { id: 14, title: 'Other edited' } };
+    const linkBaselines = new Map([['2', { id: 14, title: 'Other' }]]);
+    const allowing = (...keys: string[]) => ctx({ canUpdateItem: (_collection, key) => keys.includes(String(key)) });
+
+    it('keeps the retarget by key and drops the edits of an item the user may not update', () => {
+      const changes = buildM2AChanges([display(OWN), retargeted], baselineOf(OWN, FOREIGN), allowing('11', '12'), linkBaselines);
+      expect(changes.update).toEqual([{ id: 2, collection: 'headline', item: 14 }]);
+    });
+
+    it('writes the edits of an item the user may update', () => {
+      const changes = buildM2AChanges([display(OWN), retargeted], baselineOf(OWN, FOREIGN), allowing('14'), linkBaselines);
+      expect(changes.update).toEqual([{ id: 2, collection: 'headline', item: { id: 14, title: 'Other edited' } }]);
+    });
+
+    it('keeps the staged entry as staged when the block is patched', () => {
+      const hydrate = (applied: AppliedValue) => {
+        const linkRow = applied.rows.find((entry) => String(entry.id) === '2')!;
+        linkRow.item = { id: 14, title: 'Other' } as never;
+        applied.linkBaselines.set('2', { id: 14, title: 'Other' });
+      };
+      const value = { create: [], update: [{ id: 2, collection: 'headline', item: 14 }], delete: [] };
+      const { rows, emit } = staged(baselineOf(OWN, FOREIGN), value, allowing('11', '12'), hydrate);
+      (rows[1].item as Record<string, unknown>).title = 'Other edited';
+
+      expect(emit().update).toEqual([{ id: 2, collection: 'headline', item: 14 }]);
+    });
+  });
+
+  describe('a staged value patched with the edits made since', () => {
+    it('never merges edits into the staged entry of an item the user may not update', () => {
+      const value = {
+        create: [],
+        update: [
+          { id: 1, collection: 'headline', item: { id: 11, title: 'Staged own' } },
+          { id: 2, collection: 'headline', item: { id: 12, title: 'Staged foreign' } },
+        ],
+        delete: [],
+      };
+      const { rows, emit } = staged(baselineOf(OWN, FOREIGN), value, itemRules);
+      (rows[0].item as Record<string, unknown>).title = 'Own edited';
+      (rows[1].item as Record<string, unknown>).title = 'Foreign edited';
+
+      expect(emit().update).toEqual([
+        { id: 1, collection: 'headline', item: { id: 11, title: 'Own edited' } },
+        { id: 2, collection: 'headline', item: { id: 12, title: 'Staged foreign' } },
+      ]);
+    });
+
+    it('keeps a staged link of an item the user may not update as staged', () => {
+      const value = { create: [{ collection: 'headline', item: 12 }, { collection: 'headline', item: 11 }], update: [], delete: [] };
+      const hydrate = (applied: AppliedValue) => {
+        for (const link of applied.pendingLinks) {
+          const linkRow = applied.rows.find((entry) => entry.id === link.rowId)!;
+          const fetched = link.key === 12 ? { id: 12, title: 'Foreign' } : { id: 11, title: 'Own' };
+          linkRow.item = { ...fetched } as never;
+          applied.linkBaselines.set(String(link.rowId), { ...fetched });
+        }
+      };
+      const { rows, emit } = staged(new Map(), value, itemRules, hydrate);
+      for (const linkRow of rows) (linkRow.item as Record<string, unknown>).title = 'Edited';
+
+      expect(emit().create).toEqual([
+        { collection: 'headline', item: 12 },
+        { collection: 'headline', item: { id: 11, title: 'Edited' } },
+      ]);
+    });
   });
 });
 

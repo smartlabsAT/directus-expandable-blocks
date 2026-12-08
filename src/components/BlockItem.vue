@@ -70,14 +70,14 @@
               </div>
             </v-notice>
 
-            <!-- Read-only Notice -->
+            <!-- Read-only Notice (none while the item's permission is still being checked) -->
             <v-notice
-              v-if="canUpdate === false"
+              v-if="canUpdate === false && readOnlyNotice"
               type="info"
               icon="visibility"
               class="read-only-notice"
             >
-              Read-only: You don't have permission to update this collection
+              {{ readOnlyNotice }}
             </v-notice>
 
             <v-form
@@ -107,6 +107,7 @@
 import { computed } from 'vue';
 import { DEFAULT_PRIMARY_KEY_FIELD, NEW_ITEM_KEY } from '../utils/m2a-relation';
 import { asReadOnlyField } from '../utils/field-permissions';
+import { READ_ONLY_NOTICES, type ReadOnlyReason } from '../utils/read-only-reason';
 import type { ItemRecord, JunctionRecord } from '../types';
 import type { InlineValidationError } from '../composables/useBlockValidation';
 
@@ -125,6 +126,8 @@ interface Props {
   compactMode?: boolean;
   canRead?: boolean;
   canUpdate?: boolean;
+  /** Why the form is read-only when `canUpdate` is false (default: the collection's update permission) */
+  readOnlyReason?: ReadOnlyReason;
   isDeleted?: boolean;
   usageData?: {
     usageCount: number;
@@ -146,7 +149,10 @@ interface Props {
   isNew?: boolean;
 }
 
-const props = defineProps<Props>();
+const props = withDefaults(defineProps<Props>(), { readOnlyReason: 'collection' });
+
+/** What the read-only notice says (null: none, e.g. while the item's permission is being checked) */
+const readOnlyNotice = computed(() => READ_ONLY_NOTICES[props.readOnlyReason]);
 
 // The related item record; while `item` is only a primary key (or empty) the junction row is edited.
 const itemData = computed<ItemRecord | JunctionRecord>(() =>

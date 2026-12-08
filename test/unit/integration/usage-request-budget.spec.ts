@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { shallowMount, type VueWrapper } from '@vue/test-utils';
-import { useApi } from '@directus/extensions-sdk';
+import { useApi, useStores } from '@directus/extensions-sdk';
 import InterfaceComponent from '@/interface.vue';
 import BlockList from '@/components/BlockList.vue';
 import { getUsageService } from '@/services/usage-service';
@@ -79,6 +79,34 @@ describe('usage requests of a 99-block page', () => {
     expect(page.fake.extensionRequests().length).toBeLessThanOrEqual(MAX_EXTENSION_REQUESTS_ON_OPEN);
     expect(page.fake.tooManyRequests()).toHaveLength(0);
     expect(page.fake.nativeContentGets()).toHaveLength(0);
+  });
+
+  it('never sends blocks of a collection keyed by another field than id to the usage API (G4 #8)', async () => {
+    const SLUG_COLLECTION = BLOCK_COLLECTIONS[2];
+    const defaultStores = vi.mocked(useStores).getMockImplementation()!;
+    vi.mocked(useStores).mockImplementation(() => {
+      const stores = defaultStores() as Record<string, () => Record<string, unknown>>;
+      return {
+        ...stores,
+        useFieldsStore: () => ({
+          ...stores.useFieldsStore(),
+          getPrimaryKeyFieldForCollection: (collection: string) => ({ field: collection === SLUG_COLLECTION ? 'slug' : 'id' })
+        })
+      } as never;
+    });
+    try {
+      const rows = buildJunctionRows(BLOCK_COLLECTIONS.length * 2, BLOCK_COLLECTIONS).map((row) =>
+        row.collection === SLUG_COLLECTION ? { ...row, item: { slug: `block-${row.id}`, title: row.item!.title } as never } : row
+      );
+      const page = await mountPage({ junctionRows: rows });
+      wrapper = page.wrapper;
+
+      expect(page.fake.detailPosts().map((request) => request.url).sort()).toEqual(
+        BLOCK_COLLECTIONS.filter((collection) => collection !== SLUG_COLLECTION).map((collection) => `/expandable-blocks-api/${collection}/detail`).sort()
+      );
+    } finally {
+      vi.mocked(useStores).mockImplementation(defaultStores);
+    }
   });
 
   it('stays within a nearly exhausted limiter window', async () => {

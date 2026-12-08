@@ -21,7 +21,7 @@ vi.mock('vuedraggable', () => ({
 const mockComponents = {
   'block-item': {
     template: '<div class="block-item"><slot name="header" /><slot name="nested-blocks" /></div>',
-    props: ['item', 'isExpanded', 'loading', 'fields', 'disabled', 'compactMode', 'canRead', 'canUpdate', 'usageData', 'validationErrors', 'primaryKeyField', 'isNew'],
+    props: ['item', 'isExpanded', 'loading', 'fields', 'disabled', 'compactMode', 'canRead', 'canUpdate', 'readOnlyReason', 'usageData', 'validationErrors', 'primaryKeyField', 'isNew'],
     emits: ['toggle-expand', 'update-item']
   },
   'block-header': {
@@ -228,6 +228,35 @@ describe('BlockList.vue', () => {
     });
   });
 
+  describe('per-row loading state', () => {
+    it('shows a block as loading when its row key is set in the reactive loading map after mount', async () => {
+      const { reactive, nextTick } = await import('vue');
+      const loading = reactive<Record<string, boolean>>({});
+      const wrapper = createWrapper({
+        modelValue: [{ id: '1', collection: 'content_text', item: { id: 1, title: 'Block' } }],
+        loading
+      });
+      expect(wrapper.findComponent({ name: 'block-item' }).props('loading')).toBe(false);
+
+      // Like setLoadingState: the map is changed in place
+      loading['1'] = true;
+      await nextTick();
+
+      expect(wrapper.findComponent({ name: 'block-item' }).props('loading')).toBe(true);
+    });
+  });
+
+  describe('row keys that are names of object properties (G4 #6)', () => {
+    it('loads no block whose row key is only inherited by the loading map', () => {
+      const wrapper = createWrapper({
+        modelValue: [{ id: 'constructor', collection: 'content_text', item: { id: 1, title: 'Odd key' } }],
+        loading: {}
+      });
+
+      expect(wrapper.findComponent({ name: 'block-item' }).props('loading')).toBe(false);
+    });
+  });
+
   describe('Props Passing', () => {
     it('passes correct props to BlockItem', () => {
       const modelValue = [
@@ -279,6 +308,22 @@ describe('BlockList.vue', () => {
       const blockItems = wrapper.findAllComponents({ name: 'block-item' });
       expect(blockItems.map((blockItem) => blockItem.props('primaryKeyField'))).toEqual(['slug', 'slug', 'slug']);
       expect(blockItems.map((blockItem) => blockItem.props('isNew'))).toEqual([false, false, true]);
+    });
+
+    it('tells BlockItem why a block is read-only (#8), and names the collection for older instances', () => {
+      const modelValue = [
+        { id: '1', collection: 'content_text', item: { id: 11, title: 'Foreign' } },
+        { id: '2', collection: 'content_text', item: { id: 12, title: 'Checking' } }
+      ];
+      const reasons: Record<string, string> = { '1': 'item', '2': 'pending' };
+      const withReasons = createWrapper({
+        modelValue,
+        expandableBlocks: { ...mockExpandableBlocks, canEditItem: vi.fn(() => false), readOnlyReason: vi.fn((item) => reasons[item.id]) }
+      });
+      const older = createWrapper({ modelValue, expandableBlocks: { ...mockExpandableBlocks, canEditItem: vi.fn(() => false) } });
+
+      expect(withReasons.findAllComponents({ name: 'block-item' }).map((blockItem) => blockItem.props('readOnlyReason'))).toEqual(['item', 'pending']);
+      expect(older.findAllComponents({ name: 'block-item' }).map((blockItem) => blockItem.props('readOnlyReason'))).toEqual(['collection', 'collection']);
     });
 
     it('offers only Unassign and Discard for a block whose item after saving is unclear (R13)', () => {

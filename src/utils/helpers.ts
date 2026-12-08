@@ -5,6 +5,7 @@
 import type { JunctionRecord, ItemRecord, CollectionInfo } from '../types';
 import { deepEqual, deepClone } from './state-helpers';
 import { isTemporaryId } from './validation';
+import { DEFAULT_PRIMARY_KEY_FIELD } from './m2a-relation';
 
 /**
  * Common fields that typically contain the title/name of an item
@@ -69,7 +70,8 @@ export function extractItemTitle(item: ItemRecord | JunctionRecord): string {
     const id = (itemData as any).id;
     // For new items without ID, return empty string
     // The id is the one of the content item (not the junction key), so a linked item shows its number
-    if (!id || isTemporaryId(id)) {
+    // Key presence is != null: an item whose key is 0 shows #0
+    if (id === undefined || id === null || isTemporaryId(id)) {
       return '';
     }
     // For existing items, show ID in format #123
@@ -100,10 +102,12 @@ export function detectTitleField(item: ItemRecord): string | null {
 
 /**
  * Get actual item ID from junction record
+ * @param primaryKeyField - Primary key field of the item's collection (default `id`): a collection keyed by
+ *   another field may still have a business field named `id` (G4 fix 2 #11)
  */
-export function getActualItemId(item: JunctionRecord): string | number {
+export function getActualItemId(item: JunctionRecord, primaryKeyField: string = DEFAULT_PRIMARY_KEY_FIELD): string | number {
   if (item.item && typeof item.item === 'object' && item.item !== null) {
-    return item.item.id;
+    return (item.item as ItemRecord)[primaryKeyField] as string | number;
   }
   return item.id;
 }
