@@ -142,6 +142,36 @@ export function isChangesObject(value: unknown): value is M2AChanges {
   return isItemObject(value) && !Array.isArray(value) && ['create', 'update', 'delete'].some((key) => key in value);
 }
 
+/** Names of the junction fields of an M2A row: the field naming the item's collection and the a2o field holding the item */
+export interface M2ARowFields {
+  collectionField: string;
+  itemField: string;
+}
+
+/** Directus' default names of the junction fields of an M2A row */
+export const DEFAULT_M2A_ROW_FIELDS: M2ARowFields = { collectionField: 'collection', itemField: 'item' };
+
+/**
+ * The rows a nested M2A value shows in the read-only nested-block preview: the value itself when it
+ * is a list of M2A rows, or - for an item that will be created (`willBeCreated`) - the created rows of
+ * a change set that holds nothing else: a staged copy or a new block stages its whole lists that way
+ * (R38). The change set of an existing item holds only its changes (an added nested block, not the
+ * loaded ones), and a change set with updates or removals refers to rows that were not loaded: neither
+ * is shown. Rows are recognised by their junction field names (`fields`). Null when the value holds no
+ * M2A rows.
+ */
+export function nestedM2ARows(value: unknown, willBeCreated = false, fields: M2ARowFields = DEFAULT_M2A_ROW_FIELDS): Record<string, unknown>[] | null {
+  const onlyCreates = willBeCreated && isChangesObject(value) && !hasEntries(value.update) && !hasEntries(value.delete);
+  const rows: unknown = onlyCreates ? value.create : value;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const [first] = rows;
+  return isItemObject(first) && !!first[fields.collectionField] && !!first[fields.itemField] ? (rows as Record<string, unknown>[]) : null;
+}
+
+function hasEntries(list: unknown): boolean {
+  return Array.isArray(list) && list.length > 0;
+}
+
 /** Keys Directus 12 writes into every changed item of a saved version delta (who, when) */
 const VERSION_STAMP_KEYS: readonly string[] = ['_user', '_date'];
 

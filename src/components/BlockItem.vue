@@ -105,7 +105,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { DEFAULT_PRIMARY_KEY_FIELD } from '../utils/m2a-relation';
+import { DEFAULT_PRIMARY_KEY_FIELD, NEW_ITEM_KEY } from '../utils/m2a-relation';
 import { asReadOnlyField } from '../utils/field-permissions';
 import type { ItemRecord, JunctionRecord } from '../types';
 import type { InlineValidationError } from '../composables/useBlockValidation';
@@ -155,8 +155,15 @@ const itemData = computed<ItemRecord | JunctionRecord>(() =>
 
 const keyField = computed(() => props.primaryKeyField ?? DEFAULT_PRIMARY_KEY_FIELD);
 
-/** Primary key of the edited item, whatever its field is called */
-const primaryKey = computed(() => (itemData.value as Record<string, unknown>)[keyField.value] as string | number | undefined);
+/**
+ * Primary key the form gets: the edited item's own key, whatever its field is called; for an item that
+ * does not exist yet (a new block or a staged copy, also with a typed key) "+", exactly like Directus
+ * for new items - native list interfaces write it into the reverse field of a linked item and only
+ * recognise such a link when it is set (use-relation-multiple isItemSelected, G2 round 3 #5)
+ */
+const primaryKey = computed(() =>
+  props.isNew ? NEW_ITEM_KEY : (itemData.value as Record<string, unknown>)[keyField.value] as string | number | undefined
+);
 
 /**
  * The form's fields. The key of a stored item is read-only: Directus' form locks only generated keys

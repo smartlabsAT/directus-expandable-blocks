@@ -41,12 +41,13 @@ vi.mock('@/utils/logger-wrapper', () => ({
 }))
 
 // Mock helpers
-vi.mock('@/utils/helpers', () => ({
+// The constants stay real (G2 round 3 #6: the form's field filter is tested against the real metadata field names)
+vi.mock('@/utils/helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/helpers')>()),
   extractItemTitle: vi.fn((item) => item.item?.title || item.title || 'Untitled'),
   getActualItemId: vi.fn((item) => item.item?.id || item.id),
   getActualItem: vi.fn((item) => item.item || item),
-  getItemCollection: vi.fn((item) => item.collection),
-  METADATA_FIELDS: ['user_created', 'date_created', 'user_updated', 'date_updated']
+  getItemCollection: vi.fn((item) => item.collection)
 }));
 
 // Mock validation (the id helpers stay real)
@@ -240,6 +241,27 @@ describe('useUIHelpers', () => {
       
       expect(fieldNames).not.toContain('id');
       expect(fieldNames).not.toContain('user_created');
+    });
+
+    it('hides the primary key by the schema, not by its name (G2 round 3 #6)', () => {
+      const manualId = { field: 'id', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: { interface: 'input' } };
+      const generatedId = { field: 'id', type: 'integer', schema: { is_primary_key: true, has_auto_increment: true }, meta: { interface: 'input' } };
+      const slugKey = { field: 'slug', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: { interface: 'input' } };
+      const regularId = { field: 'id', type: 'string', schema: { is_primary_key: false }, meta: { interface: 'input' } };
+      const title = { field: 'title', meta: { interface: 'input' } };
+      const byCollection: Record<string, unknown[]> = { prints: [manualId, title], posts: [generatedId, title], codes: [slugKey, regularId, title] };
+      ctx.deps.stores.fieldsStore.getFieldsForCollection = vi.fn((collection) => byCollection[collection] ?? []);
+      ctx.deps.getItemPrimaryKeyField = vi.fn((collection) => (collection === 'codes' ? 'slug' : 'id'));
+      ctx.stateFns.isNewItem.mockImplementation((row) => /^dup_/.test(String(row.id)));
+      const helpers = useUIHelpers(ctx);
+      const names = (collection: string, id: unknown) => helpers.getFieldsForItem({ id, collection, item: {} }).map((field) => field.field);
+
+      // A manual key named id is shown: a staged copy needs a new key (BlockItem keeps it read-only for stored items)
+      expect(names('prints', 'dup_1')).toEqual(['id', 'title']);
+      expect(names('prints', 3)).toEqual(['id', 'title']);
+      // A generated key is hidden; a regular field named id is no key and is shown
+      expect(names('posts', 'dup_1')).toEqual(['title']);
+      expect(names('codes', 'dup_1')).toEqual(['slug', 'id', 'title']);
     });
 
     it('getFieldsForItem respects showFieldsFilter option', () => {
@@ -470,6 +492,59 @@ describe('useUIHelpers', () => {
       expect(Object.keys(m2aFields)).toEqual(['related_items', 'another_relation']);
       expect(m2aFields.related_items).toHaveLength(2);
       expect(m2aFields.another_relation).toHaveLength(1);
+    });
+
+    it('getM2AFields shows the created rows of a staged copy, which holds change sets (R38)', () => {
+      const helpers = useUIHelpers(ctx);
+      const created = { create: [{ collection: 'images', item: { url: '/a.jpg' } }, { block_id: '+', collection: 'videos', item: { id: 9 } }], update: [], delete: [] };
+      // A change set with updates or removals refers to rows that were not loaded: no preview, as before
+      const edited = { create: [{ collection: 'images', item: { url: '/b.jpg' } }], update: [{ id: 1, sort: 2 }], delete: [] };
+      const item = { id: 'dup_1', collection: 'content_text', item: { title: 'Copy', related_items: created, other: edited } };
+      // Review fix 1: the staged copy will be created, so its change sets hold its full nested lists
+      ctx.stateFns.isNewItem.mockImplementation((row) => /^dup_/.test(String(row.id)));
+
+      const m2aFields = helpers.getM2AFields(item);
+
+      expect(m2aFields).toEqual({ related_items: created.create });
+    });
+
+    it('getM2AFields never shows the change set of an existing block as its whole nested list (review fix 1)', () => {
+      const helpers = useUIHelpers(ctx);
+      ctx.stateFns.isNewItem.mockReturnValue(false);
+      // Nested block C added inline to an existing block: native list-m2a emits only C, the loaded A and B stay
+      const added = { create: [{ collection: 'images', item: { url: '/c.jpg' } }], update: [], delete: [] };
+      const item = { id: 3, collection: 'content_text', item: { id: 33, title: 'Existing', related_items: added } };
+
+      expect(helpers.getM2AFields(item)).toEqual({});
+      // A linked existing item is no new item either
+      ctx.stateFns.isNewItem.mockReturnValue(true);
+      expect(helpers.getM2AFields({ ...item, id: 'existing_1' })).toEqual({});
+    });
+
+    it('getM2AFields recognises nested M2A fields with custom junction field names (G2 round 3 #10)', () => {
+      // content_text.sections: junction content_text_sections with the a2o "target" named by "target_type";
+      // images.parts: junction images_parts with the a2o "piece" named by "kind"
+      const relations: Record<string, unknown[]> = {
+        'content_text.sections': [
+          { collection: 'content_text_sections', field: 'parent_id', related_collection: 'content_text', meta: { one_field: 'sections', junction_field: 'target' } },
+          { collection: 'content_text_sections', field: 'target', related_collection: null, meta: { one_collection_field: 'target_type', one_allowed_collections: ['images'], junction_field: 'parent_id' } },
+        ],
+        'images.parts': [
+          { collection: 'images_parts', field: 'image_id', related_collection: 'images', meta: { one_field: 'parts', junction_field: 'piece' } },
+          { collection: 'images_parts', field: 'piece', related_collection: null, meta: { one_collection_field: 'kind', one_allowed_collections: ['texts'], junction_field: 'image_id' } },
+        ],
+      };
+      ctx.deps.stores.relationsStore = { getRelationsForField: vi.fn((collection, field) => relations[`${collection}.${field}`] ?? []) };
+      const helpers = useUIHelpers(ctx);
+      const sections = [{ id: 1, target_type: 'images', target: { id: 5, url: '/a.jpg', parts: [{ id: 2, kind: 'texts', piece: { id: 8, body: 'B' } }] } }];
+      const item = { id: 1, collection: 'content_text', item: { id: 101, title: 'T', sections } };
+
+      const m2aFields = helpers.getM2AFields(item);
+
+      // Shown with the names the nested-block preview reads, also one level deeper
+      expect(m2aFields.sections).toHaveLength(1);
+      expect(m2aFields.sections[0]).toMatchObject({ collection: 'images', item: { id: 5, url: '/a.jpg' } });
+      expect(m2aFields.sections[0].item.parts[0]).toMatchObject({ collection: 'texts', item: { id: 8, body: 'B' } });
     });
 
     it('getM2AFields returns empty object when no M2A fields', () => {

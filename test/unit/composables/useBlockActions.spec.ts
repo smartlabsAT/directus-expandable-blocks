@@ -347,6 +347,23 @@ describe('useBlockActions', () => {
       expect(ctx.stateFns.emitCurrentState).toHaveBeenCalledWith('duplicateItem');
     });
 
+    it('stages an expanded m2o relation of a copy as a duplicate with the real copy service (#2, R37)', async () => {
+      const actual = await vi.importActual<typeof import('@/services/item-copy')>('@/services/item-copy');
+      mockBuildItemCopy.mockImplementation(actual.buildItemCopy);
+      ctx.deps.api.get = vi.fn().mockResolvedValue({ data: { data: { id: 1, title: 'Block 1', author: { id: 4, name: 'alt' } } } });
+      ctx.deps.stores.relationsStore.getRelationsForCollection = vi.fn(() => [
+        { collection: 'content_text', field: 'author', related_collection: 'authors', meta: {} }
+      ]);
+      ctx.deps.stores.collectionsStore = { getCollection: vi.fn(() => ({ meta: { item_duplication_fields: ['title', 'author.*'] } })) };
+      ctx.deps.stores.fieldsStore = { getFieldsForCollection: vi.fn(() => []) };
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(ctx.state.items.value[0], 0);
+
+      // R37: an expanded m2o (author.*) is duplicated like native, never a stale write into author 4
+      expect(ctx.state.items.value[1].item).toEqual({ title: 'Block 1 (Copy)', author: { name: 'alt' } });
+    });
+
     it('duplicates no block of a collection the relation does not allow (internal review minor 1)', async () => {
       ctx.state.items = ref([{ id: 5, collection: 'archive', item: { id: 9, title: 'Archived' } }]);
       const actions = useBlockActions(ctx);
@@ -441,6 +458,29 @@ describe('useBlockActions', () => {
 
       expect(mockBuildItemCopy).not.toHaveBeenCalled();
       expect(ctx.state.items.value[3].item).toEqual({ title: 'Staged (Copy)' });
+    });
+
+    it('keeps a new related item created in an unsaved block in its copy (R36 #9)', async () => {
+      ctx.deps.stores.relationsStore = {
+        getRelationsForCollection: vi.fn(() => [
+          { collection: 'content_text', field: 'author', related_collection: 'authors', meta: {} }
+        ])
+      };
+      // 'ada' is a manually entered key of a new author (R47 keeps such an item as staged)
+      ctx.deps.stores.fieldsStore = {
+        getFieldsForCollection: vi.fn((collection) => (collection === 'authors'
+          ? [{ field: 'id', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: {} }]
+          : []))
+      };
+      const unsaved = { id: 'new_1', collection: 'content_text', item: { title: 'Draft', author: { id: 'ada', name: 'Ada' } } };
+      ctx.state.items.value.push(unsaved);
+      const actions = useBlockActions(ctx);
+
+      await actions.duplicateItem(unsaved, 2);
+      // The source block is removed before saving: the copy alone must still create the author
+      ctx.state.items.value.splice(2, 1);
+
+      expect(ctx.state.items.value[2].item).toEqual({ title: 'Draft (Copy)', author: { id: 'ada', name: 'Ada' } });
     });
 
     it('inserts the copy right after its source even if the list changed while copying', async () => {
@@ -553,6 +593,29 @@ describe('useBlockActions', () => {
 
       expect(mockBuildItemCopy).not.toHaveBeenCalled();
       expect(ctx.state.items.value).toHaveLength(2);
+    });
+
+    it('stages a copy that duplicates a related row expanded by Duplication Fields without moving its rows (R37 #1)', async () => {
+      const actual = await vi.importActual<typeof import('@/services/item-copy')>('@/services/item-copy');
+      mockBuildItemCopy.mockImplementation(actual.buildItemCopy);
+      // REST answer to the requested fields: the author's key only when it is requested
+      ctx.deps.api.get = vi.fn(async (_url: string, config: { params: { fields: string[] } }) => ({ data: { data: {
+        id: 7, title: 'A',
+        author: { ...(config.params.fields.includes('author.id') ? { id: 3 } : {}), name: 'Alice', articles: [{ id: 70 }] }
+      } } }));
+      ctx.deps.stores.relationsStore.getRelationsForCollection = vi.fn(() => [
+        { collection: 'content_text', field: 'author', related_collection: 'authors', meta: {} },
+        { collection: 'articles', field: 'author_id', related_collection: 'authors', meta: { one_field: 'articles' } }
+      ]);
+      ctx.deps.stores.collectionsStore = { getCollection: vi.fn(() => ({ meta: { item_duplication_fields: ['title', 'author.name', 'author.articles.id'] } })) };
+      ctx.deps.stores.fieldsStore = { getFieldsForCollection: vi.fn(() => []) };
+      const actions = useBlockActions(ctx);
+
+      await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
+
+      // R37: Alice is duplicated like native; article 70 exists already and stays with the original author
+      expect(ctx.state.items.value[2].item).toEqual({ title: 'A (Copy)', author: { name: 'Alice' } });
+      expect(ctx.deps.api.get.mock.calls[0][1].params.fields).not.toContain('author.id');
     });
   });
 

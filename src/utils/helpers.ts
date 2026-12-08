@@ -18,6 +18,9 @@ export const TITLE_FIELDS = ['title', 'name', 'headline', 'label', 'heading'] as
  */
 export const METADATA_FIELDS = ['id', 'user_created', 'user_updated', 'date_created', 'date_updated'] as const;
 
+/** The metadata fields Directus fills in itself (who and when created / updated), without the primary key */
+export const AUDIT_FIELDS: readonly string[] = METADATA_FIELDS.filter((field) => field !== 'id');
+
 /**
  * Build fields string for M2A queries
  */

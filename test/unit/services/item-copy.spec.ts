@@ -1,8 +1,16 @@
 import { describe, it, expect, vi } from 'vitest';
+import { get, merge, set } from 'lodash-es';
 import { buildItemCopy, buildLocalItemCopy, applyO2MDelta } from '@/services/item-copy';
+import { logWarn } from '@/utils/logger-wrapper';
+
+vi.mock('@/utils/logger-wrapper', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/logger-wrapper')>()),
+  logWarn: vi.fn(),
+}));
 
 const fields = [
-  { field: 'id', type: 'integer', schema: { is_primary_key: true }, meta: {} },
+  // An integer primary key is auto-increment in Directus: a generated key (native clearPrimaryKey removes it)
+  { field: 'id', type: 'integer', schema: { is_primary_key: true, has_auto_increment: true }, meta: {} },
   { field: 'title', type: 'string', meta: {} },
   { field: 'user_created', type: 'uuid', meta: { special: ['user-created'] } },
   { field: 'translations', type: 'alias', meta: { special: ['translations'] } },
@@ -15,6 +23,17 @@ const relations = [
   { collection: 'headline_translations', field: 'languages_code', related_collection: 'languages', meta: { junction_field: 'headline_id' } },
   { collection: 'headline_files', field: 'directus_files_id', related_collection: 'directus_files', meta: { junction_field: 'headline_id' } },
 ];
+/**
+ * R38: the copy stages relational lists as native change sets - native list interfaces read a plain
+ * array as "no change" (use-relation-multiple 87-97) and would drop the copied rows on the next edit
+ */
+const created = (rows: unknown[]) => ({ create: rows, update: [], delete: [] });
+/*
+ * G2-2 #4/#5: junction rows reference an existing target in the shape native "Add Existing" stages
+ * (use-relation-multiple select(), translations create()): `{ pk: key }`, never a bare key, and the
+ * reverse field set to "+" (the new item's key) - except translations, which native creates without it
+ */
+
 const deps = (item: Record<string, unknown>, duplicationFields: string[] | null = null) => {
   const api = { get: vi.fn().mockResolvedValue({ data: { data: item } }) };
   return {
@@ -33,10 +52,11 @@ describe('buildItemCopy', () => {
       translations: [{ tid: 28, headline_id: 223, languages_code: 'de', title: 'Hallo' }, { tid: 29, headline_id: 223, languages_code: 'en', title: 'Hi' }],
       gallery: [{ id: 5, headline_id: 223, directus_files_id: 'f1' }] });
     const { item, skipped } = await buildItemCopy(d, 'headline', 223, {});
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
     expect(item).toEqual({
       title: 'Hello (Copy)',
-      translations: [{ languages_code: 'de', title: 'Hallo' }, { languages_code: 'en', title: 'Hi' }],
-      gallery: [{ directus_files_id: 'f1' }],
+      translations: created([{ languages_code: { id: 'de' }, title: 'Hallo' }, { languages_code: { id: 'en' }, title: 'Hi' }]),
+      gallery: created([{ headline_id: '+', directus_files_id: { id: 'f1' } }]),
     });
     expect(skipped).toEqual([]);
     expect(d.api.get).toHaveBeenCalledWith('/items/headline/223', { params: {
@@ -50,11 +70,13 @@ describe('buildItemCopy', () => {
     expect((await buildItemCopy(d, 'headline', 1, {})).item).toEqual({ title: 'x (Copy)' });
   });
 
-  it('respects item_duplication_fields and deep-copies expanded junction items', async () => {
+  it('respects item_duplication_fields and links expanded junction targets by key (R35: shared items are not duplicated)', async () => {
     const d = deps({ id: 1, title: 'x', gallery: [{ id: 5, directus_files_id: { id: 'f1', title: 'F' } }] }, ['title', 'gallery.directus_files_id.*']);
     const { item } = await buildItemCopy(d, 'headline', 1, {});
-    expect(item).toEqual({ title: 'x (Copy)', gallery: [{ directus_files_id: { title: 'F' } }] });
-    expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['title', 'gallery.directus_files_id.*']);
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect(item).toEqual({ title: 'x (Copy)', gallery: created([{ headline_id: '+', directus_files_id: { id: 'f1' } }]) });
+    // R36: native loads related rows with their key (findExistingRelatedItems, use-item 404)
+    expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['title', 'gallery.directus_files_id.*', 'gallery.id']);
   });
 
   it('applies unsaved edits, including nested change sets, before clearing keys', async () => {
@@ -62,7 +84,8 @@ describe('buildItemCopy', () => {
     const edits = { title: 'edited', translations: { create: [{ languages_code: 'fr', title: 'nouveau' }], update: [{ tid: 28, title: 'neu' }], delete: [29] } };
     expect((await buildItemCopy(d, 'headline', 1, edits)).item).toEqual({
       title: 'edited (Copy)',
-      translations: [{ languages_code: 'de', title: 'neu' }, { languages_code: 'fr', title: 'nouveau' }],
+      // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+      translations: created([{ languages_code: { id: 'de' }, title: 'neu' }, { languages_code: { id: 'fr' }, title: 'nouveau' }]),
     });
   });
 
@@ -94,7 +117,7 @@ describe('buildItemCopy with nested m2a blocks', () => {
       canRead: () => true,
     }, 'headline', 5, {});
 
-    expect(item).toEqual({ title: 'x (Copy)', blocks: [{ collection: 'content_text', item: { body: 'Nested' } }] });
+    expect(item).toEqual({ title: 'x (Copy)', blocks: created([{ collection: 'content_text', item: { body: 'Nested' } }]) });
   });
 
   it('links nested m2a items by key when they are not expanded', async () => {
@@ -111,7 +134,8 @@ describe('buildItemCopy with nested m2a blocks', () => {
       canRead: () => true,
     }, 'headline', 5, {});
 
-    expect(item).toEqual({ title: 'x (Copy)', blocks: [{ collection: 'content_text', item: 'u-1' }] });
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect(item).toEqual({ title: 'x (Copy)', blocks: created([{ headline_id: '+', collection: 'content_text', item: { id: 'u-1' } }]) });
   });
 });
 
@@ -141,7 +165,7 @@ describe('buildItemCopy with relations of the copied rows (second level)', () =>
       items: [{ id: 10, faq_id: 1, question: 'Q', translations: [71, 72] }],
     }), 'faq', 1, {});
 
-    expect(item).toEqual({ title: 'FAQ (Copy)', items: [{ question: 'Q' }] });
+    expect(item).toEqual({ title: 'FAQ (Copy)', items: created([{ question: 'Q' }]) });
   });
 
   it('copies expanded rows of a copied row as new rows', async () => {
@@ -150,7 +174,8 @@ describe('buildItemCopy with relations of the copied rows (second level)', () =>
       items: [{ id: 10, faq_id: 1, question: 'Q', translations: [{ id: 71, faq_items_id: 10, languages_code: 'de', answer: 'A' }] }],
     }, ['title', 'items.*', 'items.translations.*']), 'faq', 1, {});
 
-    expect(item).toEqual({ title: 'FAQ (Copy)', items: [{ question: 'Q', translations: [{ languages_code: 'de', answer: 'A' }] }] });
+    // G2-2 #4/#5: the language is referenced like native Add Existing (no fields store here, so no translations special: reverse field set)
+    expect(item).toEqual({ title: 'FAQ (Copy)', items: created([{ question: 'Q', translations: created([{ faq_items_id: '+', languages_code: { id: 'de' }, answer: 'A' }]) }]) });
   });
 
   it('never sends keys of rows related to an expanded junction item', async () => {
@@ -159,7 +184,7 @@ describe('buildItemCopy with relations of the copied rows (second level)', () =>
       blocks: [{ id: 9, headline_id: 5, collection: 'content_headline', item: { id: 223, headline: 'H', translations: [28, 29] } }],
     }, ['title', 'blocks.*', 'blocks.item:content_headline.*']), 'headline', 5, {});
 
-    expect(item).toEqual({ title: 'x (Copy)', blocks: [{ collection: 'content_headline', item: { headline: 'H' } }] });
+    expect(item).toEqual({ title: 'x (Copy)', blocks: created([{ collection: 'content_headline', item: { headline: 'H' } }]) });
   });
 
   it('never keeps such keys in a copy of an unsaved block either', () => {
@@ -168,7 +193,7 @@ describe('buildItemCopy with relations of the copied rows (second level)', () =>
       items: { create: [{ question: 'Q', translations: [71] }], update: [], delete: [] },
     });
 
-    expect(item).toEqual({ title: 'Staged (Copy)', items: [{ question: 'Q' }] });
+    expect(item).toEqual({ title: 'Staged (Copy)', items: created([{ question: 'Q' }]) });
   });
 });
 
@@ -184,8 +209,9 @@ describe('buildLocalItemCopy', () => {
 
     expect(item).toEqual({
       title: 'Staged (Copy)',
-      translations: [{ languages_code: 'en', title: 'Hi' }, { languages_code: 'de', title: 'Hallo' }],
-      gallery: [{ directus_files_id: 'f2' }],
+      // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+      translations: created([{ languages_code: { id: 'en' }, title: 'Hi' }, { languages_code: { id: 'de' }, title: 'Hallo' }]),
+      gallery: created([{ headline_id: '+', directus_files_id: { id: 'f2' } }]),
     });
   });
 
@@ -200,5 +226,1074 @@ describe('applyO2MDelta', () => {
   it('applies update/delete by key and appends creates', () => {
     expect(applyO2MDelta([{ k: 1, v: 'a' }, { k: 2, v: 'b' }], { create: [{ v: 'c' }], update: [{ k: 1, v: 'A' }], delete: [2] }, 'k'))
       .toEqual([{ k: 1, v: 'A' }, { v: 'c' }]);
+  });
+});
+
+describe('M2O relations of a copy are linked by key (#2)', () => {
+  const m2oRelations = [
+    ...relations,
+    { collection: 'headline', field: 'author', related_collection: 'authors', meta: {} },
+    { collection: 'headline_translations', field: 'editor', related_collection: 'authors', meta: {} },
+    { collection: 'headline', field: 'item', related_collection: null, meta: { one_collection_field: 'collection' } },
+  ];
+  const withM2o = (item: Record<string, unknown>, duplicationFields: string[] | null = null) => ({
+    ...deps(item, duplicationFields),
+    getRelationsForCollection: () => m2oRelations,
+    getPrimaryKeyField: (collection: string) => (collection === 'headline_translations' ? 'tid' : collection === 'authors' ? 'aid' : 'id'),
+  });
+
+  it('duplicates an expanded m2o object instead of staging a nested update of the shared row', async () => {
+    const d = withM2o({ id: 10, title: 'T', author: { aid: 4, name: 'alt' } }, ['title', 'author.*']);
+    const { item } = await buildItemCopy(d, 'headline', 10, {});
+    // R37: an expanded m2o of the copied item is duplicated like native (a one-to-one row is never silently shared)
+    expect(item).toEqual({ title: 'T (Copy)', author: { name: 'alt' } });
+  });
+
+  it('keeps a bare m2o key and duplicates an object without a key (a new row)', async () => {
+    expect((await buildItemCopy(withM2o({ id: 1, author: 4 }), 'headline', 1, {})).item.author).toBe(4);
+    // R37: native sends the loaded object, which the API creates (payload.ts 746-759)
+    expect((await buildItemCopy(withM2o({ id: 1, author: { name: 'new' } }), 'headline', 1, {})).item.author).toEqual({ name: 'new' });
+  });
+
+  it('reduces m2o objects inside copied o2m rows, and still copies the o2m rows as new rows', async () => {
+    const d = withM2o({ id: 1, title: 'x', translations: [{ tid: 28, headline_id: 1, languages_code: 'de', editor: { aid: 7, name: 'E' } }] });
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect((await buildItemCopy(d, 'headline', 1, {})).item.translations).toEqual(created([{ languages_code: { id: 'de' }, editor: 7 }]));
+  });
+
+  it('links a keyed m2o object of a copy of an unsaved block by key (R47)', () => {
+    // R47: the key field of authors is unknown here, so it counts as generated: an existing item, linked; its edits stay with the original
+    expect(buildLocalItemCopy(withM2o({}), 'headline', { id: 'new_1', title: 'L', author: { aid: 4, name: 'alt' } })).toEqual({ title: 'L (Copy)', author: 4 });
+  });
+
+  it('links a keyed m2o object of the unsaved edits by key (R47)', async () => {
+    const d = withM2o({ id: 1, title: 'x', author: 4 });
+    // R47: an unknown (generated) key names an existing item: linked, the copy never carries its edits
+    expect((await buildItemCopy(d, 'headline', 1, { author: { aid: 9, name: 'n' } })).item.author).toBe(9);
+  });
+});
+
+describe('o2m arrays and partial change sets in the unsaved edits (#10)', () => {
+  const saved = () => deps({ id: 10, title: 'T', translations: [{ tid: 28, headline_id: 10, languages_code: 'de', title: 'Hallo' }, { tid: 29, headline_id: 10, languages_code: 'en', title: 'Hi' }] });
+
+  it('an empty array removes every loaded row from the copy', async () => {
+    expect((await buildItemCopy(saved(), 'headline', 10, { translations: [] })).item.translations).toBeUndefined();
+  });
+
+  it('an array of keys keeps only the listed rows', async () => {
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect((await buildItemCopy(saved(), 'headline', 10, { translations: [29] })).item.translations).toEqual(created([{ languages_code: { id: 'en' }, title: 'Hi' }]));
+    expect((await buildItemCopy(saved(), 'headline', 10, { translations: [{ tid: 28 }] })).item.translations).toEqual(created([{ languages_code: { id: 'de' }, title: 'Hallo' }]));
+  });
+
+  it('objects without a key in the array are appended as new rows', async () => {
+    const edits = { translations: [28, { languages_code: 'fr', title: 'Salut' }] };
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect((await buildItemCopy(saved(), 'headline', 10, edits)).item.translations).toEqual(created([
+      { languages_code: { id: 'de' }, title: 'Hallo' },
+      { languages_code: { id: 'fr' }, title: 'Salut' },
+    ]));
+  });
+
+  it('a partial change set no longer throws', async () => {
+    const edits = { translations: { update: [{ tid: 28, title: 'T' }] } };
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect((await buildItemCopy(saved(), 'headline', 10, edits)).item.translations).toEqual(created([
+      { languages_code: { id: 'de' }, title: 'T' },
+      { languages_code: { id: 'en' }, title: 'Hi' },
+    ]));
+  });
+
+  it('applyO2MDelta treats missing lists as empty', () => {
+    expect(applyO2MDelta([{ k: 1 }], { delete: [1] }, 'k')).toEqual([]);
+    expect(applyO2MDelta([{ k: 1 }], { create: [{ v: 1 }] }, 'k')).toEqual([{ k: 1 }, { v: 1 }]);
+  });
+});
+
+describe('junction targets and nested m2o objects (R35)', () => {
+  const rels = [
+    ...relations,
+    { collection: 'authors', field: 'country', related_collection: 'countries', meta: {} },
+    { collection: 'headline', field: 'author', related_collection: 'authors', meta: {} },
+  ];
+  const pks: Record<string, string> = { headline_translations: 'tid', languages: 'code', authors: 'aid', countries: 'cid' };
+  const withRels = (item: Record<string, unknown>) => ({
+    ...deps(item),
+    getRelationsForCollection: () => rels,
+    getPrimaryKeyField: (collection: string) => pks[collection] ?? 'id',
+  });
+
+  it('links an expanded languages_code of a translation by its key', async () => {
+    const d = withRels({ id: 1, translations: [{ tid: 28, headline_id: 1, languages_code: { code: 'de', name: 'German' }, title: 'Hallo' }] });
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect((await buildItemCopy(d, 'headline', 1, {})).item.translations).toEqual(created([{ languages_code: { code: 'de' }, title: 'Hallo' }]));
+  });
+
+  it('duplicates a loaded m2o object without its key and links the m2o objects inside it', async () => {
+    const d = withRels({ id: 1, author: { name: 'new', country: { cid: 3, name: 'AT' } } });
+    // R37: the author is duplicated like native; the country inside it is a shared row, linked by key (R35)
+    expect((await buildItemCopy(d, 'headline', 1, {})).item.author).toEqual({ name: 'new', country: 3 });
+  });
+
+  it('an object with a key in an o2m array updates its loaded row; unloaded keys are ignored', async () => {
+    const d = withRels({ id: 1, translations: [{ tid: 28, headline_id: 1, languages_code: 'de', title: 'Hallo' }] });
+    const edits = { translations: [{ tid: 28, title: 'X' }, { tid: 99, title: 'ghost' }] };
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect((await buildItemCopy(d, 'headline', 1, edits)).item.translations).toEqual(created([{ languages_code: { code: 'de' }, title: 'X' }]));
+  });
+});
+
+// =============================================================================================
+// R36: copies follow Directus' native "Save as Copy" (use-item/index.ts saveAsCopy, v12.7.0
+// 227-458); acceptance tests from Codex G2 round 1 (#1-#11)
+// =============================================================================================
+describe('native Save as Copy (R36)', () => {
+  // blocks --m2o author--> authors --o2m articles--> articles
+  // blocks --m2o name--> colors (string key)
+  // blocks --o2m children--> block_children
+  // blocks --m2a content--> blocks_content --a2o item--> text
+  // blocks is itself the junction of an M2A on pages: a2o subject (+ subject_collection)
+  const nativeRelations = [
+    { collection: 'blocks', field: 'author', related_collection: 'authors', meta: { one_field: null } },
+    { collection: 'articles', field: 'author_id', related_collection: 'authors', meta: { one_field: 'articles' } },
+    { collection: 'blocks', field: 'name', related_collection: 'colors', meta: {} },
+    { collection: 'block_children', field: 'block_id', related_collection: 'blocks', meta: { one_field: 'children' } },
+    { collection: 'blocks_content', field: 'block_id', related_collection: 'blocks', meta: { one_field: 'content', junction_field: 'item' } },
+    { collection: 'blocks_content', field: 'item', related_collection: null, meta: { one_collection_field: 'collection', junction_field: 'block_id' } },
+    { collection: 'blocks', field: 'subject', related_collection: null, meta: { one_collection_field: 'subject_collection', junction_field: 'page_id' } },
+    { collection: 'blocks', field: 'page_id', related_collection: 'pages', meta: { one_field: 'sections', junction_field: 'subject' } },
+    { collection: 'blocks', field: 'image', related_collection: 'directus_files', meta: {} },
+    { collection: 'blocks', field: 'owner', related_collection: 'directus_users', meta: {} },
+    { collection: 'block_children', field: 'image', related_collection: 'directus_files', meta: {} },
+  ];
+
+  type Data = Record<string, unknown>;
+  const isObj = (value: unknown): value is Data => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const keyOf = (value: unknown): unknown => (Array.isArray(value) ? value.map(keyOf) : isObj(value) ? value.id : value);
+  const mergeProjection = (a: unknown, b: unknown): unknown => {
+    if (isObj(a) && isObj(b)) {
+      const out: Data = { ...a };
+      for (const [key, value] of Object.entries(b)) out[key] = key in out ? mergeProjection(out[key], value) : value;
+      return out;
+    }
+    if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) return a.map((entry, index) => mergeProjection(entry, b[index]));
+    return isObj(b) || Array.isArray(b) ? b : a ?? b;
+  };
+  /** What the REST API returns for `fields` (every key is "id"): relations without sub fields are keys */
+  const project = (node: unknown, paths: string[]): unknown => {
+    if (Array.isArray(node)) return node.map((entry) => project(entry, paths));
+    if (!isObj(node)) return node;
+    let out: Data = {};
+    for (const path of paths) {
+      const [head, ...rest] = path.split('.');
+      if (head === '*') {
+        for (const [key, value] of Object.entries(node)) if (!(key in out)) out[key] = keyOf(value);
+        continue;
+      }
+      const field = head.split(':')[0];
+      if (!(field in node)) continue;
+      const value = rest.length === 0 ? keyOf(node[field]) : project(node[field], [rest.join('.')]);
+      out = mergeProjection(out, { [field]: value }) as Data;
+    }
+    return out;
+  };
+  /** The REST API's `deep[<list>][_filter]` with `{ field: { _in } }` conditions on (nested) lists */
+  const applyDeep = (node: unknown, deep: unknown): unknown => {
+    if (!isObj(node) || !isObj(deep)) return node;
+    const out: Data = { ...node };
+    for (const [field, query] of Object.entries(deep)) {
+      if (field.startsWith('_') || !isObj(query) || !Array.isArray(out[field])) continue;
+      const conditions = isObj(query._filter) ? Object.entries(query._filter) : [];
+      out[field] = (out[field] as unknown[])
+        .filter((row) => conditions.every(([key, condition]) => isObj(row) && ((condition as { _in: unknown[] })._in).includes(row[key])))
+        .map((row) => applyDeep(row, query));
+    }
+    return out;
+  };
+  const restApi = (stored: Data) => ({
+    get: vi.fn(async (_url: string, config: { params: Record<string, unknown> }) => ({
+      data: { data: project(applyDeep(stored, config.params.deep), config.params.fields as string[]) as Data },
+    })),
+  });
+  const nativeDeps = (stored: Data, duplicationFields: string[] | null) => ({
+    api: restApi(stored),
+    getFields: () => [],
+    getRelationsForCollection: (collection: string) => nativeRelations.filter((r) => r.collection === collection || r.related_collection === collection),
+    getPrimaryKeyField: () => 'id',
+    getDuplicationFields: () => duplicationFields,
+    canRead: () => true,
+  });
+
+  const author = () => ({ id: 3, name: 'Alice', articles: [{ id: 7, author_id: 3, title: 'Art' }] });
+
+  it('#1 duplicates an expanded m2o like native, without moving the rows it references (R37)', async () => {
+    const d = nativeDeps({ id: 5, title: 'B', author: author() }, ['title', 'author.name', 'author.articles.id']);
+
+    const { item } = await buildItemCopy(d, 'blocks', 5, {});
+
+    // Alice is duplicated; article 7 exists already and stays with the original author
+    expect(item).toEqual({ title: 'B (Copy)', author: { name: 'Alice' } });
+    expect(d.api.get.mock.calls[0][1].params.fields).not.toContain('author.id');
+  });
+
+  it('#1 duplicates an m2o expanded with its key (seo.*) and links a bare key reference (R37)', async () => {
+    const expanded = await buildItemCopy(nativeDeps({ id: 5, author: author() }, ['author.*']), 'blocks', 5, {});
+    expect(expanded.item).toEqual({ author: { name: 'Alice' } });
+
+    const reference = await buildItemCopy(nativeDeps({ id: 5, author: author() }, ['author.id']), 'blocks', 5, {});
+    expect(reference.item).toEqual({ author: 3 });
+  });
+
+  it('#1 keeps rows created with a duplicated m2o (loaded without keys) (R37)', async () => {
+    const { item } = await buildItemCopy(nativeDeps({ id: 5, author: author() }, ['author.name', 'author.articles.title']), 'blocks', 5, {});
+
+    expect(item).toEqual({ author: { name: 'Alice', articles: created([{ title: 'Art' }]) } });
+  });
+
+  it('#2 links the a2o subject of a junction block by key (no stale write into the shared item)', async () => {
+    const stored = { id: 1, page_id: 4, subject_collection: 'articles', subject: { id: 7, title: 'Alt', body: 'x' } };
+    const d = nativeDeps(stored, ['subject_collection', 'subject:articles.id', 'subject:articles.title']);
+
+    const { item } = await buildItemCopy(d, 'blocks', 1, {});
+
+    expect(item).toEqual({ subject_collection: 'articles', subject: 7 });
+  });
+
+  it('#2 duplicates the a2o subject like native when its key is no Duplication Field (R37)', async () => {
+    const stored = { id: 1, page_id: 4, subject_collection: 'articles', subject: { id: 7, title: 'Alt', body: 'x' } };
+    const d = nativeDeps(stored, ['subject_collection', 'subject:articles.title']);
+
+    const { item } = await buildItemCopy(d, 'blocks', 1, {});
+
+    expect(item).toEqual({ subject_collection: 'articles', subject: { title: 'Alt' } });
+    expect(d.api.get.mock.calls[0][1].params.fields).not.toContain('subject:articles.id');
+  });
+
+  it('#3 keeps the plain key reference of a nested m2a item picked with Add Existing', async () => {
+    const stored = { id: 5, title: 'B', content: [{ id: 90, block_id: 5, collection: 'text', item: { id: 11, body: 'Own' } }] };
+    const edits = { content: { create: [{ block_id: 5, collection: 'text', item: { id: 14 } }], update: [], delete: [] } };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, null), 'blocks', 5, edits);
+
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect(item.content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 11 } }, { block_id: '+', collection: 'text', item: { id: 14 } }]));
+    expect(buildLocalItemCopy(nativeDeps({}, null), 'blocks', { title: 'L', ...edits }).content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 14 } }]));
+  });
+
+  it('#3 keeps a loaded m2a item that holds only its key as a key reference (native 449-454)', async () => {
+    const stored = { id: 5, content: [{ id: 90, block_id: 5, collection: 'text', item: { id: 14, body: 'Own' } }] };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, ['content.collection', 'content.item:text.id']), 'blocks', 5, {});
+
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect(item.content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 14 } }]));
+  });
+
+  it('#4 merges an edited m2a item into the loaded item instead of replacing it', async () => {
+    const stored = { id: 5, title: 'B', content: [{ id: 90, block_id: 5, collection: 'text', item: { id: 14, title: 'Alt', body: 'Text' } }] };
+    const edits = { content: { create: [], update: [{ id: 90, item: { id: 14, title: 'Neu' } }], delete: [] } };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, ['title', 'content.*', 'content.item:text.*']), 'blocks', 5, edits);
+
+    expect(item.content).toEqual(created([{ collection: 'text', item: { title: 'Neu', body: 'Text' } }]));
+  });
+
+  it('#5 takes over rows created in the form even if the relation is no Duplication Field', async () => {
+    const stored = { id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'A' }] };
+    const edits = { children: { create: [{ title: 'X' }], update: [], delete: [] } };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, ['title']), 'blocks', 5, edits);
+
+    expect(item).toEqual({ title: 'B (Copy)', children: created([{ title: 'X' }]) });
+  });
+
+  it('#6 copies the rows of an o2m Duplication Field without sub fields', async () => {
+    const stored = { id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'A' }, { id: 8, block_id: 5, title: 'B' }] };
+    const d = nativeDeps(stored, ['title', 'children']);
+
+    const { item } = await buildItemCopy(d, 'blocks', 5, {});
+
+    expect(item.children).toEqual(created([{ title: 'A' }, { title: 'B' }]));
+    expect(d.api.get.mock.calls[0][1].params.fields).toContain('children.*');
+  });
+
+  it('#6 matches edits and removals with rows loaded through sub fields only (their key is loaded too)', async () => {
+    const stored = { id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'A' }, { id: 8, block_id: 5, title: 'B' }, { id: 9, block_id: 5, title: 'C' }] };
+    const edits = { children: { create: [], update: [{ id: 7, title: 'Neu' }], delete: [8] } };
+    const d = nativeDeps(stored, ['title', 'children.title']);
+
+    const { item } = await buildItemCopy(d, 'blocks', 5, edits);
+
+    expect(item.children).toEqual(created([{ title: 'Neu' }, { title: 'C' }]));
+    expect(d.api.get.mock.calls[0][1].params.fields).toContain('children.id');
+  });
+
+  it('#7 takes over an o2m row picked with Add Existing (update entry of a row not loaded) as a new row', async () => {
+    const stored = { id: 22, title: 'B', children: [{ id: 7, block_id: 22, title: 'A' }] };
+    const edits = { children: { create: [], update: [{ id: 9, block_id: 22, title: 'Neu' }], delete: [] } };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, null), 'blocks', 22, edits);
+
+    expect(item.children).toEqual(created([{ title: 'A' }, { title: 'Neu' }]));
+  });
+
+  it('#8 never appends the copy suffix to a relational field or a key', async () => {
+    const { item } = await buildItemCopy(nativeDeps({ id: 5, name: { id: 'blue', label: 'Blue' } }, ['name.id']), 'blocks', 5, {});
+    expect(item).toEqual({ name: 'blue' });
+
+    const local = buildLocalItemCopy(nativeDeps({}, null), 'blocks', { name: 'blue', headline: 'H' });
+    expect(local).toEqual({ name: 'blue', headline: 'H (Copy)' });
+  });
+
+  /** Authors with a manually entered string key: 'ada' is typed in for a new author (R36 #9 scenario, R47) */
+  const manualAuthors = (stored: Data) => ({
+    ...nativeDeps(stored, null),
+    getFields: (collection: string) => (collection === 'authors' ? [{ field: 'id', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: {} }] : []),
+  });
+
+  it('#9 keeps a nested object of the edits (a new related item with a manual key) as staged', () => {
+    const local = buildLocalItemCopy(manualAuthors({}), 'blocks', { id: 'new_1', title: 'L', author: { id: 'ada', name: 'Ada' } });
+
+    expect(local).toEqual({ title: 'L (Copy)', author: { id: 'ada', name: 'Ada' } });
+  });
+
+  it('#9 keeps a nested object of the unsaved edits of a stored block as staged', async () => {
+    const { item } = await buildItemCopy(manualAuthors({ id: 5, title: 'B', author: 3 }), 'blocks', 5, { author: { id: 'ada', name: 'Ada' } });
+
+    expect(item.author).toEqual({ id: 'ada', name: 'Ada' });
+  });
+
+  it('#10 handles partial change sets on every path', async () => {
+    expect(buildLocalItemCopy(nativeDeps({}, null), 'blocks', { title: 'L', children: { delete: [] } })).toEqual({ title: 'L (Copy)' });
+    expect(buildLocalItemCopy(nativeDeps({}, null), 'blocks', { title: 'L', children: { update: [{ id: 7, title: 'x' }] } })).toEqual({ title: 'L (Copy)', children: created([{ title: 'x' }]) });
+
+    const stored = { id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'A' }] };
+    expect((await buildItemCopy(nativeDeps(stored, ['title']), 'blocks', 5, { children: { delete: [7] } })).item).toEqual({ title: 'B (Copy)' });
+  });
+
+  it('#11 applies every update entry of a row in staged order', async () => {
+    const stored = { id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'Alt', sort: 1 }] };
+    const edits = { children: { update: [{ id: 7, title: 'Neu' }, { id: 7, sort: 2 }] } };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, null), 'blocks', 5, edits);
+
+    expect(item.children).toEqual(created([{ title: 'Neu', sort: 2 }]));
+  });
+
+  it('never brings back a removed row that still has staged update entries (R20 shape)', async () => {
+    const stored = { id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'A' }, { id: 8, block_id: 5, title: 'B' }] };
+    const edits = { children: { update: [{ id: 7, title: 'Neu' }], delete: [7] } };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, null), 'blocks', 5, edits);
+
+    expect(item.children).toEqual(created([{ title: 'B' }]));
+  });
+
+  it('leaves out update entries of junction rows that were not loaded and name no item (orphan link rows)', async () => {
+    const stored = { id: 5, title: 'B' };
+    const edits = { content: { update: [{ id: 90, sort: 3 }, { id: 91, item: { id: 14, title: 'Neu' } }, { id: 92, collection: 'text', item: { id: 15 } }] } };
+
+    const { item } = await buildItemCopy(nativeDeps(stored, ['title']), 'blocks', 5, edits);
+
+    // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
+    expect(item.content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 15 } }]));
+  });
+
+  it('requests the collection field of a scoped a2o so the copied item can be saved', async () => {
+    const d = nativeDeps({ id: 5, content: [] }, ['content.item:text.title']);
+
+    await buildItemCopy(d, 'blocks', 5, {});
+
+    // R37: no key behind the a2o - the item carries content and is copied like native (use-item 449-456)
+    expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['content.item:text.title', 'content.id', 'content.collection']);
+  });
+
+  describe('records of Directus system collections are linked by key, never duplicated (R39)', () => {
+    const file = () => ({ id: 'f1', title: 'F', filename_disk: 'f1.jpg', storage: 'local' });
+
+    it('links an image expanded with every field (image.*)', async () => {
+      const { item } = await buildItemCopy(nativeDeps({ id: 5, image: file() }, ['image.*']), 'blocks', 5, {});
+      expect(item).toEqual({ image: 'f1' });
+    });
+
+    it('links an image expanded with some fields only (image.title): its key is loaded', async () => {
+      const d = nativeDeps({ id: 5, image: file() }, ['image.title']);
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+      expect(item).toEqual({ image: 'f1' });
+      expect(d.api.get.mock.calls[0][1].params.fields).toContain('image.id');
+    });
+
+    it('links a user of an m2o to directus_users (like user_created)', async () => {
+      const d = nativeDeps({ id: 5, owner: { id: 'u1', first_name: 'Ada', email: 'ada@example.com' } }, ['owner.first_name']);
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+      expect(item).toEqual({ owner: 'u1' });
+      expect(d.api.get.mock.calls[0][1].params.fields).toContain('owner.id');
+    });
+
+    it('links system records inside copied rows and duplicated objects as well', async () => {
+      const stored = { id: 5, children: [{ id: 7, block_id: 5, title: 'A', image: file() }] };
+      const d = nativeDeps(stored, ['children.title', 'children.image.title']);
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+      expect(item).toEqual({ children: created([{ title: 'A', image: 'f1' }]) });
+      expect(d.api.get.mock.calls[0][1].params.fields).toContain('children.image.id');
+    });
+
+    it('leaves out a system record whose key could not be loaded instead of creating a second record', async () => {
+      const d = { ...nativeDeps({}, ['image.title']), api: { get: vi.fn().mockResolvedValue({ data: { data: { id: 5, image: { title: 'F' } } } }) } };
+      expect((await buildItemCopy(d, 'blocks', 5, {})).item).toEqual({});
+    });
+  });
+
+  // ===========================================================================================
+  // G2 round 2 (Codex conv fe35e10bda9f + internal review of cb5cab4)
+  // ===========================================================================================
+  // blocks --m2m tags--> blocks_tags --m2o tag--> tags
+  // blocks --translations--> blocks_translations --m2o languages_code--> languages (key "code")
+  // authors --m2m tags--> authors_tags; block_children --o2m parts--> child_parts, --m2o category--> categories
+  // blocks --m2o seo--> seo --translations--> seo_translations
+  const g2Relations = [
+    ...nativeRelations,
+    { collection: 'blocks_tags', field: 'block_id', related_collection: 'blocks', meta: { one_field: 'tags', junction_field: 'tag' } },
+    { collection: 'blocks_tags', field: 'tag', related_collection: 'tags', meta: { junction_field: 'block_id' } },
+    { collection: 'blocks_translations', field: 'block_id', related_collection: 'blocks', meta: { one_field: 'translations', junction_field: 'languages_code' } },
+    { collection: 'blocks_translations', field: 'languages_code', related_collection: 'languages', meta: { junction_field: 'block_id' } },
+    { collection: 'authors_tags', field: 'author_id', related_collection: 'authors', meta: { one_field: 'tags', junction_field: 'tag' } },
+    { collection: 'authors_tags', field: 'tag', related_collection: 'tags', meta: { junction_field: 'author_id' } },
+    { collection: 'child_parts', field: 'child_id', related_collection: 'block_children', meta: { one_field: 'parts' } },
+    { collection: 'block_children', field: 'category', related_collection: 'categories', meta: {} },
+    { collection: 'blocks', field: 'seo', related_collection: 'seo', meta: {} },
+    { collection: 'seo_translations', field: 'seo_id', related_collection: 'seo', meta: { one_field: 'translations', junction_field: 'languages_code' } },
+    { collection: 'seo_translations', field: 'languages_code', related_collection: 'languages', meta: { junction_field: 'seo_id' } },
+    // m2o fields into directus_files inside related items (R39 inside kept objects)
+    { collection: 'authors', field: 'avatar', related_collection: 'directus_files', meta: {} },
+    { collection: 'categories', field: 'icon', related_collection: 'directus_files', meta: {} },
+    { collection: 'text', field: 'image', related_collection: 'directus_files', meta: {} },
+  ];
+  const translationsField = { field: 'translations', type: 'alias', meta: { special: ['translations'] } };
+  const g2Fields: Record<string, unknown[]> = {
+    blocks: [translationsField, { field: 'tags', type: 'alias', meta: { special: ['m2m'] } }, { field: 'content', type: 'alias', meta: { special: ['m2a'] } }],
+    seo: [translationsField],
+  };
+  const g2Deps = (stored: Data, duplicationFields: string[] | null) => ({
+    ...nativeDeps(stored, duplicationFields),
+    getRelationsForCollection: (collection: string) => g2Relations.filter((r) => r.collection === collection || r.related_collection === collection),
+    getPrimaryKeyField: (collection: string) => (collection === 'languages' ? 'code' : 'id'),
+    getFields: (collection: string) => g2Fields[collection] ?? [],
+  });
+
+  describe('junction rows reference existing targets like native Add Existing (G2-2 #4, #5)', () => {
+    /** Native list-m2m / list-m2a: a created row links an existing item when its reverse field is set (use-relation-multiple isItemSelected) */
+    const isItemSelected = (row: Data) => row.block_id !== undefined;
+
+    it('#4 stages a copied translation so the native translations editor finds its language', async () => {
+      const stored = { id: 5, translations: [{ id: 28, block_id: 5, languages_code: 'de', title: 'Hallo' }] };
+
+      const { item } = await buildItemCopy(g2Deps(stored, null), 'blocks', 5, {});
+
+      // Native translations create(): the language as { code }, no reverse field (translations.vue updateValue)
+      expect(item.translations).toEqual(created([{ languages_code: { code: 'de' }, title: 'Hallo' }]));
+      // createdItems keeps rows without a reverse field; getItemWithLang matches languages_code.code, so the
+      // first edit updates this row instead of creating a second 'de' row (unique constraint)
+      const displayItems = (item.translations as { create: Data[] }).create.filter((row) => row.block_id === undefined);
+      expect(displayItems.find((row) => get(row, ['languages_code', 'code']) === 'de')).toBeDefined();
+    });
+
+    it('#5 stages a copied m2m row as a linked existing target (list-m2m drawer and bulk edit keep the tag)', async () => {
+      const stored = { id: 5, tags: [{ id: 90, block_id: 5, tag: 27 }] };
+
+      const { item } = await buildItemCopy(g2Deps(stored, null), 'blocks', 5, {});
+
+      expect(item.tags).toEqual(created([{ block_id: '+', tag: { id: 27 } }]));
+      const row = (item.tags as { create: Data[] }).create[0];
+      // list-m2m editItem: a selected row opens the existing tag, not an empty "+" drawer
+      expect(isItemSelected(row)).toBe(true);
+      expect(get(row, ['tag', 'id'], null)).toBe(27);
+      // list-m2m stageBatchEdits: the edits are merged into the target and its key is set again
+      const changes = merge({ ...row }, { tag: { title: 'Neu' } });
+      set(changes, ['tag', 'id'], get(row, ['tag', 'id'], null));
+      expect(changes.tag).toEqual({ id: 27, title: 'Neu' });
+    });
+
+    it('#5 stages a copied m2a row whose item is a bare key as a linked existing item', async () => {
+      const stored = { id: 5, content: [{ id: 90, block_id: 5, collection: 'text', item: 14 }] };
+
+      const { item } = await buildItemCopy(g2Deps(stored, null), 'blocks', 5, {});
+
+      expect(item.content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 14 } }]));
+      const row = (item.content as { create: Data[] }).create[0];
+      // list-m2a editItem: the drawer opens item 14 instead of an empty new item
+      expect(isItemSelected(row)).toBe(true);
+      expect(get(row, ['item', 'id'], null)).toBe(14);
+    });
+
+    it('#5 references the existing targets of rows created in the form the same way; new targets stay creates', () => {
+      const local = buildLocalItemCopy(g2Deps({}, null), 'blocks', {
+        title: 'L',
+        tags: { create: [{ block_id: 5, tag: { id: 27 } }, { tag: 28 }, { tag: { name: 'neu' } }], update: [], delete: [] },
+        translations: { create: [{ languages_code: 'fr', title: 'Salut' }], update: [], delete: [] },
+      });
+
+      expect(local.tags).toEqual(created([{ block_id: '+', tag: { id: 27 } }, { block_id: '+', tag: { id: 28 } }, { tag: { name: 'neu' } }]));
+      expect(local.translations).toEqual(created([{ languages_code: { code: 'fr' }, title: 'Salut' }]));
+    });
+  });
+
+  describe('a copy never re-assigns existing rows, also from unsaved edits (G2-2 #2, R37)', () => {
+    const newAuthor = () => ({ name: 'Alice', articles: { create: [{ title: 'Neu' }], update: [{ id: 7, author_id: '+' }], delete: [] } });
+
+    it('#2 drops the rows a new related item of the unsaved edits picked with Add Existing', async () => {
+      const { item } = await buildItemCopy(g2Deps({ id: 5, title: 'B', author: 3 }, null), 'blocks', 5, { author: newAuthor() });
+
+      // Article 7 stays with whoever the original assigns it to; the article created with Alice is copied
+      expect(item.author).toEqual({ name: 'Alice', articles: created([{ title: 'Neu' }]) });
+      expect(buildLocalItemCopy(g2Deps({}, null), 'blocks', { title: 'L', author: newAuthor() }).author).toEqual({ name: 'Alice', articles: created([{ title: 'Neu' }]) });
+    });
+
+    it('#2 drops bare keys and keyed objects from the lists of a new related item', () => {
+      const local = buildLocalItemCopy(g2Deps({}, null), 'blocks', { author: { name: 'Alice', articles: [7, { id: 8, title: 'Moved' }, { title: 'Neu' }] } });
+
+      expect(local.author).toEqual({ name: 'Alice', articles: created([{ title: 'Neu' }]) });
+    });
+
+    it('#2 drops rows picked by key inside rows created with the copy', () => {
+      const local = buildLocalItemCopy(g2Deps({}, null), 'blocks', {
+        title: 'L',
+        children: { create: [{ title: 'C', parts: { create: [{ name: 'P' }], update: [{ id: 10, child_id: '+' }], delete: [] } }], update: [], delete: [] },
+      });
+
+      expect(local.children).toEqual(created([{ title: 'C', parts: created([{ name: 'P' }]) }]));
+    });
+
+    it('drops a plain o2m Add Existing pick without edits instead of creating an empty row (safety deviation)', async () => {
+      const stored = { id: 22, title: 'B', children: [{ id: 7, block_id: 22, title: 'A' }] };
+      const edits = { children: { create: [], update: [{ id: 9, block_id: 22 }], delete: [] } };
+
+      const { item } = await buildItemCopy(nativeDeps(stored, null), 'blocks', 22, edits);
+
+      // The pick holds only the key and the parent foreign key: copied it would be an empty row (required fields block the save)
+      expect(item.children).toEqual(created([{ title: 'A' }]));
+    });
+  });
+
+  describe('a copy never carries edits of shared records (G2-2 #3)', () => {
+    it('#3 links a system record again after laying the unsaved edits over the copy (R39)', async () => {
+      const stored = { id: 5, owner: { id: 'u1', first_name: 'Ada' }, image: { id: 'f1', title: 'F' } };
+      const edits = { owner: { id: 'u1', first_name: 'A' }, image: { id: 'f1', title: 'Neu' } };
+
+      const { item } = await buildItemCopy(g2Deps(stored, ['owner.first_name', 'image.title']), 'blocks', 5, edits);
+
+      expect(item).toEqual({ owner: 'u1', image: 'f1' });
+      expect(buildLocalItemCopy(g2Deps({}, null), 'blocks', { title: 'L', owner: { id: 'u1', first_name: 'A' } })).toEqual({ title: 'L (Copy)', owner: 'u1' });
+    });
+
+    it('#3 references junction targets edited in the m2m drawer by key (R35)', async () => {
+      const stored = { id: 5, tags: [{ id: 90, block_id: 5, tag: 27 }] };
+      const edits = { tags: { create: [{ block_id: 5, tag: { id: 28, name: 'gruen' } }], update: [{ id: 90, tag: { id: 27, name: 'rot2' } }], delete: [] } };
+
+      const { item } = await buildItemCopy(g2Deps(stored, null), 'blocks', 5, edits);
+
+      expect(item.tags).toEqual(created([{ block_id: '+', tag: { id: 27 } }, { block_id: '+', tag: { id: 28 } }]));
+    });
+
+    it('#3 links keyed m2o objects of edited and created rows by key', async () => {
+      const stored = { id: 5, children: [{ id: 7, block_id: 5, title: 'A', category: 3 }] };
+      const edits = { children: { create: [{ title: 'N', category: { id: 4, name: 'edited' } }], update: [{ id: 7, category: { id: 3, name: 'edited' } }], delete: [] } };
+
+      const { item } = await buildItemCopy(g2Deps(stored, null), 'blocks', 5, edits);
+
+      expect(item.children).toEqual(created([{ title: 'A', category: 3 }, { title: 'N', category: 4 }]));
+    });
+
+    it('#3 references an m2a item picked with Add Existing and edited in the form by key', () => {
+      const local = buildLocalItemCopy(g2Deps({}, null), 'blocks', {
+        title: 'L',
+        content: { create: [{ block_id: 5, collection: 'text', item: { id: 14, title: 'edited' } }], update: [], delete: [] },
+      });
+
+      expect(local.content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 14 } }]));
+    });
+  });
+
+  describe('inside duplicated objects the rules of the copied item apply (G2-2 #8)', () => {
+    it('#8 loads and references the junction targets of a duplicated m2o by key (R35 inside R37 duplicates)', async () => {
+      const stored = { id: 5, author: { id: 3, name: 'Alice', tags: [{ id: 50, author_id: 3, tag: { id: 27, name: 'rot' } }] } };
+      const d = g2Deps(stored, ['author.name', 'author.tags.tag.name']);
+
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+
+      // Never { tag: { name: 'rot' } }: that would create a second tag 'rot' (or fail on a unique name)
+      expect(item.author).toEqual({ name: 'Alice', tags: created([{ author_id: '+', tag: { id: 27 } }]) });
+      expect(d.api.get.mock.calls[0][1].params.fields).toContain('author.tags.tag.id');
+    });
+
+    it('#8 copies rows with content of a duplicated m2o as new rows and drops key-only entries', async () => {
+      const stored = { id: 5, seo: { id: 2, title: 'S', translations: [{ id: 61, seo_id: 2, languages_code: 'de', title: 'SEO' }, { id: 62, seo_id: 2 }] } };
+
+      const { item } = await buildItemCopy(g2Deps(stored, ['seo.title', 'seo.translations.*']), 'blocks', 5, {});
+
+      expect(item.seo).toEqual({ title: 'S', translations: created([{ languages_code: { code: 'de' }, title: 'SEO' }]) });
+    });
+  });
+
+  describe('m2a rows of collections the Duplication Fields do not name are not copied (G2-2 #9)', () => {
+    const stored = () => ({ id: 5, content: [
+      { id: 90, block_id: 5, collection: 'text', item: { id: 14, title: 'T' } },
+      { id: 91, block_id: 5, collection: 'image', item: { id: 24, title: 'I' } },
+    ] });
+
+    it('#9 loads only the junction rows of the named collections, like native (get-graphql-query-fields 190-205)', async () => {
+      const d = nativeDeps(stored(), ['content.item:text.title']);
+
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+
+      expect(item.content).toEqual(created([{ collection: 'text', item: { title: 'T' } }]));
+      expect(d.api.get.mock.calls[0][1].params.deep.content).toEqual({ _limit: -1, _filter: { collection: { _in: ['text'] } } });
+    });
+
+    it('#9 names every collection of the scoped paths and leaves unscoped paths unfiltered', async () => {
+      const both = nativeDeps(stored(), ['content.item:text.title', 'content.item:image.title']);
+      await buildItemCopy(both, 'blocks', 5, {});
+      expect(both.api.get.mock.calls[0][1].params.deep.content).toEqual({ _limit: -1, _filter: { collection: { _in: ['text', 'image'] } } });
+
+      const unscoped = nativeDeps(stored(), ['content.*']);
+      await buildItemCopy(unscoped, 'blocks', 5, {});
+      expect(unscoped.api.get.mock.calls[0][1].params.deep.content).toEqual({ _limit: -1 });
+    });
+  });
+
+  describe('a nested change set of an update entry is not merged into loaded rows (G2-2 #6, native; known issue)', () => {
+    const stored = () => ({ id: 5, children: [{ id: 7, block_id: 5, title: 'A', parts: [{ id: 10, child_id: 7, name: 'Alt' }] }] });
+    // Part 10 removed and part "Neu" created in the drawer of child 7
+    const edits = { children: { create: [], update: [{ id: 7, parts: { create: [{ name: 'Neu' }], update: [], delete: [10] } }], delete: [] } };
+
+    it('#6 keeps the loaded rows: native merges update entries with mergeWith and keeps loaded arrays (use-item 325-328)', async () => {
+      const { item } = await buildItemCopy(g2Deps(stored(), ['children.title', 'children.parts.name']), 'blocks', 5, edits);
+
+      expect(item.children).toEqual(created([{ title: 'A', parts: created([{ name: 'Alt' }]) }]));
+    });
+
+    it('#6 never moves a loaded row that holds only its key (native would move part 10 to the copy)', async () => {
+      const { item } = await buildItemCopy(g2Deps(stored(), ['children.title', 'children.parts.id']), 'blocks', 5, edits);
+
+      expect(item.children).toEqual(created([{ title: 'A' }]));
+    });
+  });
+
+  describe('keyed related objects: existing items linked by key, new manual-key items kept (R47)', () => {
+    const generatedKey = { field: 'id', type: 'integer', schema: { is_primary_key: true, has_auto_increment: true }, meta: {} };
+    const manualKey = { field: 'id', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: {} };
+    /** g2Deps whose authors, categories and text items have a generated or a manually entered key */
+    const keyedDeps = (stored: Data, key: typeof generatedKey | typeof manualKey, duplicationFields: string[] | null = null) => ({
+      ...g2Deps(stored, duplicationFields),
+      getFields: (collection: string) => (['authors', 'categories', 'text', 'tags'].includes(collection) ? [key] : g2Fields[collection] ?? []),
+    });
+
+    it('a direct m2o edited in the drawer with a generated key is linked; the original carries the edit', async () => {
+      const d = keyedDeps({ id: 5, title: 'B', author: 3 }, generatedKey);
+
+      expect((await buildItemCopy(d, 'blocks', 5, { author: { id: 3, name: 'Changed' } })).item.author).toBe(3);
+      // A picked (and edited) existing author is linked as well, also in a copy of an unsaved block
+      expect((await buildItemCopy(d, 'blocks', 5, { author: { id: 4, name: 'Picked' } })).item.author).toBe(4);
+      expect(buildLocalItemCopy(d, 'blocks', { title: 'L', author: { id: 4, name: 'Picked' } }).author).toBe(4);
+    });
+
+    it('a direct m2o with a manual key is linked when it is the loaded item, kept as a new item otherwise', async () => {
+      const d = keyedDeps({ id: 5, title: 'B', author: 'ada' }, manualKey);
+
+      expect((await buildItemCopy(d, 'blocks', 5, { author: { id: 'ada', name: 'Changed' } })).item.author).toBe('ada');
+      // Native keeps a new manual-key item as staged: Directus creates it (or upserts it if the original created it first)
+      expect((await buildItemCopy(d, 'blocks', 5, { author: { id: 'bob', name: 'Bob' } })).item.author).toEqual({ id: 'bob', name: 'Bob' });
+      expect(buildLocalItemCopy(d, 'blocks', { title: 'L', author: { id: 'bob', name: 'Bob' } }).author).toEqual({ id: 'bob', name: 'Bob' });
+    });
+
+    it('keyed objects inside copied and new rows: generated keys are linked', async () => {
+      const stored = { id: 5, children: [{ id: 7, block_id: 5, title: 'A', category: 3 }] };
+      const edits = { children: { create: [{ title: 'N', category: { id: 4, name: 'edited' } }], update: [{ id: 7, category: { id: 3, name: 'edited' } }], delete: [] } };
+
+      const { item } = await buildItemCopy(keyedDeps(stored, generatedKey), 'blocks', 5, edits);
+
+      expect(item.children).toEqual(created([{ title: 'A', category: 3 }, { title: 'N', category: 4 }]));
+    });
+
+    it('keyed objects inside copied and new rows: a manual key is linked only when it is the loaded item', async () => {
+      const stored = { id: 5, children: [{ id: 7, block_id: 5, title: 'A', category: 'red' }, { id: 8, block_id: 5, title: 'B', category: 'red' }] };
+      const edits = { children: {
+        create: [{ title: 'N', category: { id: 'new-cat', name: 'New' } }],
+        update: [{ id: 7, category: { id: 'red', name: 'edited' } }, { id: 8, category: { id: 'blue', name: 'Blue' } }],
+        delete: [],
+      } };
+
+      const { item } = await buildItemCopy(keyedDeps(stored, manualKey), 'blocks', 5, edits);
+
+      expect(item.children).toEqual(created([
+        { title: 'A', category: 'red' },
+        { title: 'B', category: { id: 'blue', name: 'Blue' } },
+        { title: 'N', category: { id: 'new-cat', name: 'New' } },
+      ]));
+    });
+
+    it('an m2a item of a row created in the form: generated key referenced, new manual-key item kept', () => {
+      const content = { create: [{ block_id: 5, collection: 'text', item: { id: 'intro', title: 'New' } }], update: [], delete: [] };
+
+      expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { title: 'L', content }).content).toEqual(created([{ collection: 'text', item: { id: 'intro', title: 'New' } }]));
+      const generated = { create: [{ block_id: 5, collection: 'text', item: { id: 14, title: 'edited' } }], update: [], delete: [] };
+      expect(buildLocalItemCopy(keyedDeps({}, generatedKey), 'blocks', { title: 'L', content: generated }).content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 14 } }]));
+    });
+  });
+
+  describe('review fix round 1: kept keyed objects are cleaned, R47 in junctions, R37 merges edits of its duplicate', () => {
+    const generatedKey = { field: 'id', type: 'integer', schema: { is_primary_key: true, has_auto_increment: true }, meta: {} };
+    const manualKey = { field: 'id', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: {} };
+    const keyedDeps = (stored: Data, key: typeof generatedKey | typeof manualKey, duplicationFields: string[] | null = null) => ({
+      ...g2Deps(stored, duplicationFields),
+      getFields: (collection: string) => (['authors', 'categories', 'text', 'tags'].includes(collection) ? [key] : g2Fields[collection] ?? []),
+    });
+
+    it('(a) a kept new manual-key m2o of the edits is cleaned like a created object, its key stays', async () => {
+      const bob = { id: 'bob', name: 'Bob', avatar: { id: 'f1', title: 'x' }, articles: { create: [{ title: 'N' }], update: [{ id: 7, author_id: '+' }], delete: [] } };
+
+      const { item } = await buildItemCopy(keyedDeps({ id: 5, author: 'ada' }, manualKey), 'blocks', 5, { author: bob });
+
+      // R39: the file record is linked, never written; ruling #2: article 7 is not re-assigned
+      expect(item.author).toEqual({ id: 'bob', name: 'Bob', avatar: 'f1', articles: created([{ title: 'N' }]) });
+      expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { author: bob }).author).toEqual({ id: 'bob', name: 'Bob', avatar: 'f1', articles: created([{ title: 'N' }]) });
+    });
+
+    it('(b) a kept new manual-key m2o inside a row is cleaned as well', () => {
+      const children = { create: [{ title: 'N', category: { id: 'new-cat', name: 'New', icon: { id: 'f2', title: 'edited' } } }], update: [], delete: [] };
+
+      expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { children }).children).toEqual(created([{ title: 'N', category: { id: 'new-cat', name: 'New', icon: 'f2' } }]));
+    });
+
+    it('(c) a junction target with a manual key is linked when loaded, kept as a new item otherwise (no stub record)', async () => {
+      const stored = { id: 5, tags: [{ id: 90, block_id: 5, tag: 'rot' }] };
+      const edits = { tags: { create: [{ tag: { id: 'neu', name: 'Neu' } }], update: [{ id: 90, tag: { id: 'rot', name: 'rot2' } }], delete: [] } };
+
+      const { item } = await buildItemCopy(keyedDeps(stored, manualKey), 'blocks', 5, edits);
+
+      expect(item.tags).toEqual(created([{ block_id: '+', tag: { id: 'rot' } }, { tag: { id: 'neu', name: 'Neu' } }]));
+    });
+
+    it('(c) a kept new manual-key m2a item of the edits is cleaned', () => {
+      const content = { create: [{ collection: 'text', item: { id: 'intro', title: 'New', image: { id: 'f1', title: 'x' } } }], update: [], delete: [] };
+
+      expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { content }).content).toEqual(created([{ collection: 'text', item: { id: 'intro', title: 'New', image: 'f1' } }]));
+    });
+
+    it('(d) edits of the item R37 duplicates are merged into the duplicate, never shared because of the edit', async () => {
+      const stored = { id: 5, author: { id: 3, name: 'Alice', bio: 'B' } };
+      const d = keyedDeps(stored, generatedKey, ['author.name', 'author.bio']);
+
+      const edited = await buildItemCopy(d, 'blocks', 5, { author: { id: 3, name: 'Changed' } });
+
+      expect(edited.item.author).toEqual({ name: 'Changed', bio: 'B' });
+      expect(d.api.get.mock.calls[0][1].params.fields).toContain('author.id');
+      // Without edits the request stays as native's (R37), and another (picked) author is linked (R47)
+      const plain = keyedDeps(stored, generatedKey, ['author.name', 'author.bio']);
+      expect((await buildItemCopy(plain, 'blocks', 5, {})).item.author).toEqual({ name: 'Alice', bio: 'B' });
+      expect(plain.api.get.mock.calls[0][1].params.fields).not.toContain('author.id');
+      expect((await buildItemCopy(keyedDeps(stored, generatedKey, ['author.*']), 'blocks', 5, { author: { id: 4, name: 'X' } })).item.author).toBe(4);
+      expect((await buildItemCopy(keyedDeps(stored, generatedKey, ['author.*']), 'blocks', 5, { author: 3 })).item.author).toEqual({ name: 'Alice', bio: 'B' });
+    });
+
+    it('looks up the key and the fields of a collection once per copy, not per row (review minor)', async () => {
+      const stored = { id: 5, children: [1, 2, 3, 4].map((id) => ({ id, block_id: 5, title: `C${id}`, category: id })) };
+      const d = { ...keyedDeps(stored, generatedKey), getFields: vi.fn(() => []) };
+
+      await buildItemCopy(d, 'blocks', 5, {});
+
+      expect(d.getFields.mock.calls.filter(([collection]) => collection === 'block_children').length).toBeLessThanOrEqual(2);
+    });
+  });
+
+  describe('G2 round 3: an m2o edit replaces the loaded value unless it names the same item (R48a, R47 d at every level)', () => {
+    const generatedKey = { field: 'id', type: 'integer', schema: { is_primary_key: true, has_auto_increment: true }, meta: {} };
+    const manualKey = { field: 'id', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: {} };
+    const keyedDeps = (stored: Data, key: typeof generatedKey | typeof manualKey, duplicationFields: string[] | null = null) => ({
+      ...g2Deps(stored, duplicationFields),
+      getFields: (collection: string) => (['authors', 'categories', 'text', 'tags'].includes(collection) ? [key] : g2Fields[collection] ?? []),
+    });
+    const child = (category: unknown) => ({ id: 5, children: [{ id: 7, block_id: 5, title: 'A', category }] });
+    const update = (entry: Data) => ({ children: { create: [], update: [{ id: 7, ...entry }], delete: [] } });
+
+    it('#1 another existing item picked and edited in a row never takes fields of the loaded item', async () => {
+      const d = keyedDeps(child({ id: 'red', notes: 'Nur rot' }), manualKey, ['children.title', 'children.category.*']);
+
+      const { item } = await buildItemCopy(d, 'blocks', 5, update({ category: { id: 'blue', name: 'Blau korrigiert' } }));
+
+      // Never { id: 'blue', name, notes: 'Nur rot' }: the API would write red's notes into blue (R47 keeps blue as the edited object)
+      expect(item.children).toEqual(created([{ title: 'A', category: { id: 'blue', name: 'Blau korrigiert' } }]));
+    });
+
+    it('#3 a new item created in the row drawer replaces the loaded item instead of being merged into it', async () => {
+      const d = keyedDeps(child({ id: 23, name: 'Alt' }), generatedKey, ['children.title', 'children.category.*']);
+
+      const { item } = await buildItemCopy(d, 'blocks', 5, update({ category: { name: 'Neu' } }));
+
+      expect(item.children).toEqual(created([{ title: 'A', category: { name: 'Neu' } }]));
+    });
+
+    it('#4 edits of an item R37 duplicates inside a row are merged into the duplicate; its key is loaded only for that', async () => {
+      const stored = () => child({ id: 3, name: 'Rot', notes: 'N' });
+      const fields = ['children.title', 'children.category.name', 'children.category.notes'];
+
+      const plain = keyedDeps(stored(), generatedKey, fields);
+      expect((await buildItemCopy(plain, 'blocks', 5, {})).item.children).toEqual(created([{ title: 'A', category: { name: 'Rot', notes: 'N' } }]));
+      expect(plain.api.get.mock.calls[0][1].params.fields).not.toContain('children.category.id');
+
+      const edited = keyedDeps(stored(), generatedKey, fields);
+      expect((await buildItemCopy(edited, 'blocks', 5, update({ category: { id: 3, name: 'Rot2' } }))).item.children)
+        .toEqual(created([{ title: 'A', category: { name: 'Rot2', notes: 'N' } }]));
+      expect(edited.api.get.mock.calls[0][1].params.fields).toContain('children.category.id');
+
+      // Another (existing) category picked in the row is linked (R47); the same one as a bare key keeps the duplicate
+      expect((await buildItemCopy(keyedDeps(stored(), generatedKey, fields), 'blocks', 5, update({ category: { id: 4, name: 'X' } }))).item.children)
+        .toEqual(created([{ title: 'A', category: 4 }]));
+      expect((await buildItemCopy(keyedDeps(stored(), generatedKey, fields), 'blocks', 5, update({ category: 3 }))).item.children)
+        .toEqual(created([{ title: 'A', category: { name: 'Rot', notes: 'N' } }]));
+    });
+
+    it('fix round 1 (probe A): edits of an m2a item loaded without its key are merged into its copy', async () => {
+      const stored = { id: 5, content: [{ id: 90, block_id: 5, collection: 'text', item: { id: 14, title: 'Alt', body: 'Text' } }] };
+      // Native list-m2a / overlay-item stage the drawer edit of item 14 like this
+      const edits = { content: { create: [], update: [{ id: 90, item: { title: 'Neu', id: 14 } }], delete: [] } };
+      const d = nativeDeps(stored, ['content.item:text.title', 'content.item:text.body']);
+
+      const { item } = await buildItemCopy(d, 'blocks', 5, edits);
+
+      expect(item.content).toEqual(created([{ collection: 'text', item: { title: 'Neu', body: 'Text' } }]));
+      // The item's key is requested for the comparison only (scoped to text rows) and not copied
+      expect(d.api.get.mock.calls[0][1].params.fields).toContain('content.item:text.id');
+    });
+
+    it('fix round 1 (probe B): edits of a nested item of a duplicated m2o are merged into its duplicate', async () => {
+      const stored = { id: 5, title: 'B', author: { id: 3, name: 'Alice', country: { id: 8, name: 'AT' } } };
+      const countryDeps = (duplicationFields: string[]) => {
+        const relationsWithCountry = [...g2Relations, { collection: 'authors', field: 'country', related_collection: 'countries', meta: {} }];
+        return {
+          ...g2Deps(stored, duplicationFields),
+          getRelationsForCollection: (collection: string) => relationsWithCountry.filter((r) => r.collection === collection || r.related_collection === collection),
+        };
+      };
+      const fields = ['title', 'author.name', 'author.country.name'];
+
+      expect((await buildItemCopy(countryDeps(fields), 'blocks', 5, {})).item.author).toEqual({ name: 'Alice', country: { name: 'AT' } });
+      // Never country: 8 (the shared country, with the edit lost)
+      expect((await buildItemCopy(countryDeps(fields), 'blocks', 5, { author: { id: 3, country: { id: 8, name: 'AT2' } } })).item.author)
+        .toEqual({ name: 'Alice', country: { name: 'AT2' } });
+    });
+
+    it('R48a: another m2a item picked for a loaded row replaces the loaded item instead of taking its content', async () => {
+      const stored = { id: 5, content: [{ id: 90, block_id: 5, collection: 'text', item: { id: 14, title: 'Alt', body: 'Text' } }] };
+      const edits = { content: { create: [], update: [{ id: 90, item: { id: 15 } }], delete: [] } };
+
+      const { item } = await buildItemCopy(nativeDeps(stored, ['content.*', 'content.item:text.*']), 'blocks', 5, edits);
+
+      expect(item.content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 15 } }]));
+    });
+  });
+
+  describe('relational fields whose relation the role cannot resolve are never copied (R41, G2-2 #1)', () => {
+    /** The role cannot read the many side's foreign key: Directus leaves the relation out of the store (relations.ts filterForbidden) */
+    const withoutRelation = (stored: Data, duplicationFields: string[] | null, hidden: (relation: { collection: string; field: string }) => boolean) => ({
+      ...nativeDeps(stored, duplicationFields),
+      getRelationsForCollection: (collection: string) =>
+        nativeRelations.filter((r) => !hidden(r) && (r.collection === collection || r.related_collection === collection)),
+      getFields: (collection: string) => (collection === 'blocks'
+        ? [
+          { field: 'title', type: 'string', meta: {} },
+          { field: 'children', type: 'alias', meta: { special: ['o2m'] } },
+          { field: 'author', type: 'integer', meta: { special: ['m2o'] } },
+        ]
+        : []),
+    });
+    const children = () => ({ id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'A' }, { id: 8, block_id: 5, title: 'B' }] });
+
+    it('drops an o2m field the REST API returns as a key list (the keys would move both rows)', async () => {
+      const d = withoutRelation(children(), ['title', 'children'], (r) => r.collection === 'block_children' && r.field === 'block_id');
+
+      const { item, skipped } = await buildItemCopy(d, 'blocks', 5, {});
+
+      expect(item).toEqual({ title: 'B (Copy)' });
+      expect(skipped).toEqual(['children']);
+      expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['title']);
+      expect(logWarn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ collection: 'blocks', fields: ['children'] }));
+    });
+
+    it('drops such a field from the unsaved edits and from a copy of an unsaved block', async () => {
+      const d = withoutRelation(children(), null, (r) => r.collection === 'block_children' && r.field === 'block_id');
+
+      expect((await buildItemCopy(d, 'blocks', 5, { children: { create: [], update: [{ id: 8, title: 'X' }], delete: [] } })).item).toEqual({ title: 'B (Copy)' });
+      expect(buildLocalItemCopy(d, 'blocks', { title: 'L', children: [7, 8] })).toEqual({ title: 'L (Copy)' });
+    });
+
+    it('drops an m2o field whose back reference is hidden (no stale write into the shared row)', async () => {
+      const stored = { id: 5, title: 'B', author: { id: 3, name: 'Alt' } };
+      const d = withoutRelation(stored, ['title', 'author.*'], (r) => r.collection === 'blocks' && r.field === 'author');
+
+      const { item, skipped } = await buildItemCopy(d, 'blocks', 5, { author: { id: 3, name: 'Alt' } });
+
+      expect(item).toEqual({ title: 'B (Copy)' });
+      expect(skipped).toEqual(['author']);
+    });
+
+    it('keeps the bare key of an m2o whose relation is hidden: a key links, it never moves rows (R41 refined)', async () => {
+      const d = withoutRelation({ id: 5, title: 'B', author: 3 }, null, (r) => r.collection === 'blocks' && r.field === 'author');
+
+      const { item, skipped } = await buildItemCopy(d, 'blocks', 5, {});
+
+      expect(item).toEqual({ title: 'B (Copy)', author: 3 });
+      expect(skipped).toEqual([]);
+      expect(buildLocalItemCopy(d, 'blocks', { title: 'L', author: 3 })).toEqual({ title: 'L (Copy)', author: 3 });
+      // A bare Duplication Field is still loaded; a path through the field is not
+      const configured = withoutRelation({ id: 5, title: 'B', author: 3 }, ['title', 'author', 'author.name'], (r) => r.collection === 'blocks' && r.field === 'author');
+      await buildItemCopy(configured, 'blocks', 5, {});
+      expect(configured.api.get.mock.calls[0][1].params.fields).toEqual(['title', 'author']);
+    });
+
+    it('drops an m2m field whose junction lost its item relation (blocks_tags.tag hidden)', async () => {
+      const d = {
+        ...g2Deps({ id: 5, title: 'B', tags: [{ id: 90, block_id: 5, tag: 27 }] }, null),
+        getRelationsForCollection: (collection: string) =>
+          g2Relations.filter((r) => !(r.collection === 'blocks_tags' && r.field === 'tag') && (r.collection === collection || r.related_collection === collection)),
+      };
+
+      const { item, skipped } = await buildItemCopy(d, 'blocks', 5, {});
+
+      expect(item).toEqual({ title: 'B (Copy)' });
+      expect(skipped).toEqual(['tags']);
+    });
+
+    it('leaves scoped paths through such a field out of the request (subject:articles.title)', async () => {
+      // An a2o field the fields store marks relational, whose relation the role cannot resolve
+      const d = {
+        ...withoutRelation({ id: 1, subject_collection: 'articles', subject: { id: 7, title: 'Alt' } }, ['subject_collection', 'subject:articles.title'], (r) => r.collection === 'blocks' && r.field === 'subject'),
+        getFields: () => [{ field: 'subject', type: 'string', meta: { special: ['m2o'] } }],
+      };
+
+      const { item } = await buildItemCopy(d, 'blocks', 1, {});
+
+      expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['subject_collection']);
+      expect(item).toEqual({ subject_collection: 'articles' });
+    });
+
+    it('loads nothing when no Duplication Field is left to request (G2 round 3 #7)', async () => {
+      // Only children.title is configured and children cannot be resolved: fields [] would make the API return every field
+      const d = withoutRelation(children(), ['children.title'], (r) => r.collection === 'block_children' && r.field === 'block_id');
+
+      const { item, skipped } = await buildItemCopy(d, 'blocks', 5, { title: 'Edited' });
+
+      expect(d.api.get).not.toHaveBeenCalled();
+      expect(item).toEqual({ title: 'Edited (Copy)' });
+      expect(skipped).toEqual(['children']);
+    });
+
+    it('never requests a path through a deeper relation the role cannot resolve (G2 round 3 #8)', async () => {
+      const d = {
+        ...withoutRelation({ id: 5, children: [{ id: 7, block_id: 5, title: 'A', category: 3 }] }, ['children.title', 'children.category.name'], (r) => r.collection === 'block_children' && r.field === 'category'),
+        getFields: (collection: string) => (collection === 'block_children' ? [{ field: 'category', type: 'integer', meta: { special: ['m2o'] } }] : []),
+      };
+
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+
+      // A 403 on children.category.name would end the whole copy
+      expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['children.title', 'children.id']);
+      expect(item.children).toEqual(created([{ title: 'A' }]));
+    });
+
+    it('never requests a path through an unresolved list in the middle of the path (fix round 1)', async () => {
+      // block_children.parts (o2m to child_parts) cannot be resolved: the role cannot read child_parts.child_id
+      const d = {
+        ...g2Deps({ id: 5, children: [{ id: 7, block_id: 5, title: 'A', parts: [10] }] }, ['children.title', 'children.parts.title']),
+        getRelationsForCollection: (collection: string) =>
+          g2Relations.filter((r) => !(r.collection === 'child_parts' && r.field === 'child_id') && (r.collection === collection || r.related_collection === collection)),
+        getFields: (collection: string) => (collection === 'block_children' ? [{ field: 'parts', type: 'alias', meta: { special: ['o2m'] } }] : g2Fields[collection] ?? []),
+      };
+
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+
+      expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['children.title', 'children.id']);
+      expect(item.children).toEqual(created([{ title: 'A' }]));
+    });
+
+    it('never appends the copy suffix to such a field, even when its bare key is kept (G2 round 3 #9)', async () => {
+      // name is an m2o to colors with a string key; the role cannot resolve the relation, R41 keeps the key 'red'
+      const d = {
+        ...withoutRelation({ id: 5, name: 'red' }, null, (r) => r.collection === 'blocks' && r.field === 'name'),
+        getFields: (collection: string) => (collection === 'blocks' ? [{ field: 'name', type: 'string', meta: { special: ['m2o'] } }] : []),
+      };
+
+      expect((await buildItemCopy(d, 'blocks', 5, {})).item).toEqual({ name: 'red' });
+      expect(buildLocalItemCopy(d, 'blocks', { name: 'red' })).toEqual({ name: 'red' });
+    });
+
+    it('drops such fields inside copied rows as well', () => {
+      const d = {
+        ...withoutRelation({}, null, (r) => r.collection === 'block_children' && r.field === 'image'),
+        getFields: (collection: string) => (collection === 'block_children' ? [{ field: 'image', type: 'uuid', meta: { special: ['file'] } }] : []),
+      };
+
+      const local = buildLocalItemCopy(d, 'blocks', { title: 'L', children: { create: [{ title: 'C', image: { id: 'f1', title: 'F' } }], update: [], delete: [] } });
+
+      expect(local.children).toEqual(created([{ title: 'C' }]));
+    });
+  });
+
+  describe('only the primary key itself is removed, and only when it is generated (G2-2 #7, #10)', () => {
+    const autoKey = { field: 'id', type: 'integer', schema: { is_primary_key: true, has_auto_increment: true }, meta: {} };
+    const manualKey = { field: 'slug', type: 'string', schema: { is_primary_key: true, has_auto_increment: false }, meta: {} };
+
+    it('#7 keeps a manually entered key of a copied row like native clearPrimaryKey (use-item 423-427)', async () => {
+      const d = {
+        ...nativeDeps({ id: 5, title: 'B', children: [{ slug: 'alt', block_id: 5, title: 'A' }] }, null),
+        getPrimaryKeyField: (collection: string) => (collection === 'block_children' ? 'slug' : 'id'),
+        getFields: (collection: string) => (collection === 'block_children' ? [manualKey] : [autoKey]),
+      };
+
+      const local = buildLocalItemCopy(d, 'blocks', { title: 'L', children: { create: [{ slug: 'mo', title: 'Neu' }], update: [], delete: [] } });
+      expect(local.children).toEqual(created([{ slug: 'mo', title: 'Neu' }]));
+
+      // A copied existing row keeps its manual key too: the create conflicts on save, as natively (known issue)
+      const { item } = await buildItemCopy(d, 'blocks', 5, {});
+      expect(item.children).toEqual(created([{ slug: 'alt', title: 'A' }]));
+    });
+
+    it('#7 removes generated keys (auto-increment, uuid) of copied rows', () => {
+      const uuidKey = { field: 'id', type: 'uuid', schema: { is_primary_key: true }, meta: { special: ['uuid'] } };
+      const d = { ...nativeDeps({}, null), getFields: (collection: string) => (collection === 'block_children' ? [uuidKey] : [autoKey]) };
+
+      const local = buildLocalItemCopy(d, 'blocks', { title: 'L', children: [{ id: 'u-1', title: 'A' }], content: { create: [{ id: 90, collection: 'text', item: { title: 'T' } }], update: [], delete: [] } });
+
+      expect(local.children).toEqual(created([{ title: 'A' }]));
+      expect((local.content as { create: Data[] }).create[0]).not.toHaveProperty('id');
+    });
+
+    it('#10 keeps a regular field named id when the primary key is another field', async () => {
+      const fieldsOfPrints = [
+        manualKey,
+        { field: 'id', type: 'string', meta: {} },
+        { field: 'title', type: 'string', meta: {} },
+        { field: 'date_created', type: 'timestamp', meta: { special: ['date-created'] } },
+      ];
+      const d = { ...nativeDeps({ slug: 'print-1', id: 'print-R1', title: 'P', date_created: '2026-12-01' }, null), getPrimaryKeyField: () => 'slug', getFields: () => fieldsOfPrints };
+
+      expect((await buildItemCopy(d, 'prints', 'print-1', {})).item).toEqual({ id: 'print-R1', title: 'P (Copy)' });
+      expect(buildLocalItemCopy(d, 'prints', { slug: 'new-1', id: 'print-R2', title: 'Q' })).toEqual({ id: 'print-R2', title: 'Q (Copy)' });
+    });
+  });
+
+  it('stages copied rows so a native list interface keeps them on the next edit (R38)', async () => {
+    const stored = { id: 5, title: 'B', children: [{ id: 7, block_id: 5, title: 'A' }] };
+    const { item } = await buildItemCopy(nativeDeps(stored, null), 'blocks', 5, {});
+    // Native list interfaces read their value through toChanges and push new rows into create (use-relation-multiple 87-97, 332-338)
+    const nativeAddRow = (value: unknown, row: Record<string, unknown>) => {
+      const changes = !value || Array.isArray(value) ? { create: [], update: [], delete: [] } : (value as { create: unknown[]; update: unknown[]; delete: unknown[] });
+      return { ...changes, create: [...changes.create, row] };
+    };
+
+    expect(item.children).toEqual({ create: [{ title: 'A' }], update: [], delete: [] });
+    expect(nativeAddRow(item.children, { title: 'Z' }).create).toEqual([{ title: 'A' }, { title: 'Z' }]);
+    // A plain array would count as "no change" there: the copied row would be gone
+    expect(nativeAddRow([{ title: 'A' }], { title: 'Z' }).create).toEqual([{ title: 'Z' }]);
   });
 });

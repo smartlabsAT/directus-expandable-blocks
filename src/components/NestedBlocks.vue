@@ -29,7 +29,8 @@
           <template v-for="(value, key) in block.item" :key="key">
             <nested-blocks 
               v-if="isM2AField(value)"
-              :blocks="value"
+              :blocks="nestedM2ARows(value, newItems)"
+              :new-items="newItems"
               :title="formatFieldName(String(key))"
               :depth="depth + 1"
             />
@@ -51,15 +52,19 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { extractItemTitle } from '../utils/helpers';
+import { nestedM2ARows } from '../utils/m2a-changes';
 
 interface Props {
   blocks: any[] | null;
   title: string;
   depth?: number;
+  /** The blocks belong to an item that will be created: their nested change sets hold whole lists (R38) */
+  newItems?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  depth: 0
+  depth: 0,
+  newItems: false
 });
 
 const expandedNested = ref<string[]>([]);
@@ -112,11 +117,9 @@ function getFieldValue(block: any, field: string): any {
   return value;
 }
 
-function isM2AField(value: any): boolean {
-  return Array.isArray(value) && 
-         value.length > 0 && 
-         value[0]?.collection && 
-         value[0]?.item;
+/** A list of M2A rows, also the change set of an item that will be created (R38) */
+function isM2AField(value: unknown): boolean {
+  return nestedM2ARows(value, props.newItems) !== null;
 }
 
 function formatFieldName(name: string): string {

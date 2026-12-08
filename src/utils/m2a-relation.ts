@@ -59,6 +59,32 @@ export interface CollectionsStoreLike {
 /** Primary key field name Directus uses when a collection does not report one */
 export const DEFAULT_PRIMARY_KEY_FIELD = 'id';
 
+/**
+ * Key Directus uses for an item that does not exist yet: the native item page of a new item passes it
+ * to its form, and native list interfaces stage it as the parent of a linked item (select(),
+ * use-relation-multiple 393-426); the API replaces it with the new item's key (payload.ts 952-997)
+ */
+export const NEW_ITEM_KEY = '+';
+
+/** Special of a primary key the API generates as a uuid */
+const UUID_SPECIAL = 'uuid';
+
+/** The parts of a field that tell whether its key is generated */
+export interface KeyFieldLike {
+  schema?: { has_auto_increment?: boolean | null } | null;
+  meta?: { special?: string[] | null } | null;
+}
+
+/**
+ * Whether a primary key field is generated (auto-increment, or the uuid special) - the test of native
+ * clearPrimaryKey (use-item 423-427) and of the native form, which locks such keys. A field without
+ * schema information counts as generated.
+ */
+export function isGeneratedKeyField(field: KeyFieldLike | undefined): boolean {
+  if (!field?.schema) return true;
+  return !!field.schema.has_auto_increment || !!field.meta?.special?.includes(UUID_SPECIAL);
+}
+
 export function resolveM2ARelation(
   relationsStore: RelationsStoreLike,
   fieldsStore: PrimaryKeyFieldsStoreLike,

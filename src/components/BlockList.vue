@@ -86,6 +86,7 @@
                   v-if="fieldValue && fieldValue.length > 0"
                   :blocks="fieldValue"
                   :title="formatFieldName(String(fieldName))"
+                  :new-items="willBeCreated(item)"
                 />
               </div>
             </template>

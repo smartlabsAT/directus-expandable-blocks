@@ -65,7 +65,7 @@ export function useBlockActions(ctx: ExpandableBlocksContext) {
   function copyDeps(): ItemCopyDeps {
     return {
       api,
-      getFields: (collection) => fieldsStore.getFieldsForCollection(collection),
+      getFields: (collection) => fieldsStore?.getFieldsForCollection?.(collection) ?? [],
       getRelationsForCollection: (collection) => relationsStore.getRelationsForCollection?.(collection) ?? [],
       getPrimaryKeyField: getItemPrimaryKeyField,
       getDuplicationFields: (collection) => collectionsStore.getCollection(collection)?.meta?.item_duplication_fields ?? null,
