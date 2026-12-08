@@ -360,7 +360,7 @@ describe('useBlockActions', () => {
 
       await actions.duplicateItem(ctx.state.items.value[0], 0);
 
-      // Like native Save as Copy - linked by key: no new author and no stale write into author 4 (was R37: duplicated)
+      // Like native Save as Copy - linked by key (author.* loads the key), without native's stale write into author 4 (was R37: duplicated)
       expect(ctx.state.items.value[1].item).toEqual({ title: 'Block 1 (Copy)', author: 4 });
     });
 
@@ -483,8 +483,8 @@ describe('useBlockActions', () => {
       ctx.state.items.value.splice(2, 1);
 
       expect(ctx.state.items.value[2].item).toEqual({ title: 'Draft (Copy)', author: { name: 'Ada' } });
-      // Like native Save as Copy - linked by key: a keyed author counts as existing, also a new manual-key one
-      // (known issue: saving fails when its source block is removed before saving; was R47: kept as staged)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue):
+      // saving fails when its source block is removed before saving (was R47: kept as staged)
       expect(ctx.state.items.value[4].item).toEqual({ title: 'Keyed (Copy)', author: 'ada' });
     });
 
@@ -687,7 +687,8 @@ describe('useBlockActions', () => {
 
       await actions.addAsNewItems('content_text', [{ id: 7, title: 'A' }]);
 
-      // Like native Save as Copy - linked by key: Alice is shared and keeps article 70 (was R37: duplicated)
+      // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision):
+      // Alice is shared and keeps article 70 (was R37: duplicated)
       expect(ctx.state.items.value[2].item).toEqual({ title: 'A (Copy)', author: 3 });
       expect(ctx.deps.api.get.mock.calls[0][1].params.fields).toContain('author.id');
     });

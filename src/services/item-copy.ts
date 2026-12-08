@@ -7,11 +7,12 @@
  *  3. turn the o2m-type relations (o2m, translations, m2m, m2a) into rows that will be created:
  *     loaded rows lose their generated keys, every update entry is merged into its row, update entries
  *     of rows that were not loaded and the created rows are taken over (native 278-349).
- * Existing related items are linked by key, like native "Save as Copy" links a loaded item (user
- * decision 2026-12-08): every m2o/a2o object the copy loads - its key is loaded for every m2o/a2o the
- * Duplication Fields expand - and every keyed object of the unsaved edits, also m2m/translations
- * targets (R35) and system records (R39). Their loaded fields and unsaved edits are never written into
- * the shared item; only a keyless object of the edits, a new related item, is created with the copy.
+ * Existing related items are linked by key, like native "Save as Copy" links a loaded item with its key
+ * (user decision 2026-12-08): every m2o/a2o object the copy loads - its key is loaded for every m2o/a2o
+ * the Duplication Fields expand, also where native loads none and creates a new item ("author.name") -
+ * and every keyed object of the unsaved edits, also m2m/translations targets (R35) and system records
+ * (R39). Their loaded fields and unsaved edits are never written into the shared item; only a keyless
+ * object of the edits, a new related item, is created with the copy.
  * Further extension-only parts: existing rows are never moved or re-assigned to the copy, also not
  * from unsaved edits (B1), linked junction targets take the shape native "Add Existing" stages,
  * relational lists are staged as change sets (R38), relational fields whose relation the role cannot
@@ -53,7 +54,7 @@ export const COPY_SUFFIX = ' (Copy)';
 
 export interface ItemCopyResult {
   item: Record<string, unknown>;
-  /** Relational fields left out because the user cannot read the related rows */
+  /** Relational fields left out because the user cannot read the related rows (or the key of a related item) */
   skipped: string[];
 }
 
@@ -166,7 +167,8 @@ function placeObjects(deps: CopyDeps, collection: string, data: Row, place: Plac
  * decision 2026-12-08; loadQuery loads the key of every m2o/a2o the Duplication Fields expand). Its
  * loaded fields are never written - native sends the loaded object and the API writes the snapshot into
  * the shared item (payload.ts 613-660, 716-763). An object whose key could not be loaded is left out
- * (fail closed, as for system records, R39): it can neither be linked nor be created from loaded fields.
+ * (fail closed, as for system records, R39): it can neither be linked nor be created from loaded fields;
+ * buildItemCopy reports such a field in `skipped`.
  */
 const placeLoaded: PlaceObject = (deps, relation, data) => {
   const target = targetOf(relation, data);
@@ -561,12 +563,16 @@ export async function buildItemCopy(
   // segment is encoded, dot segments are refused.
   const response = fields.length > 0 ? await deps.api.get(encodedPath`/items/${collection}/${sourceKey}`, { params: { fields, deep } }) : null;
   const primaryKeyField = deps.getPrimaryKeyField(collection);
+  const edited = new Set(Object.keys(unsavedEdits).filter((key) => key !== primaryKeyField));
   const loaded = deepClone(response?.data.data ?? {});
+  const loadedFields = Object.keys(loaded);
   placeObjects(deps, collection, loaded, placeLoaded);
+  // Related items left out because their key could not be loaded (placeLoaded) are reported, unless an edit replaces them
+  const unlinked = loadedFields.filter((field) => !(field in loaded) && !edited.has(field));
+  if (unlinked.length > 0) logWarn('Copy leaves out related items whose key could not be loaded', { collection, fields: unlinked });
 
   // Native 267-272: the unsaved edits replace loaded values field by field, the primary key is cleared
   const item = withoutKeys(deps, collection, loaded);
-  const edited = new Set(Object.keys(unsavedEdits).filter((key) => key !== primaryKeyField));
   for (const key of edited) item[key] = deepClone(unsavedEdits[key]);
   // Linking is applied again to the edited relations: a copy never carries edits of shared records (G2-2 #3)
   placeObjects(deps, collection, item, placeEdited, (field) => edited.has(field));
@@ -576,5 +582,5 @@ export async function buildItemCopy(
   copyRelations(deps, collection, item, loaded, skipped);
   addCopySuffix(deps, collection, item);
 
-  return { item, skipped: [...skipped, ...dropped.filter((field) => !skipped.includes(field))] };
+  return { item, skipped: [...new Set([...skipped, ...dropped, ...unlinked])] };
 }

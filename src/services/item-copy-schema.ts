@@ -244,7 +244,7 @@ function pathStep(deps: ItemCopyDeps, collection: string, segment: string): Path
  * Like native (get-graphql-query-fields 190-205, `__args` filter), a list whose rows' a2o a path scopes
  * to a collection is filtered to the collections the paths name.
  * Every m2o/a2o a path expands gets its key on every level (user decision 2026-12-08; as 1e94dea did):
- * the copy links such a related item by key - also "author.name" or "seo.*", which native would
+ * the copy links such a related item by key - also "author.name" or "seo.title", which native would
  * create again without a key - and nothing behind it reaches the copy. This covers the m2m/translations
  * items of junction rows (R35) and records of system collections (R39). Only the item of an m2a junction
  * row is copied with its row (native clearJunctionRelatedKey): its key is loaded so edits of the same

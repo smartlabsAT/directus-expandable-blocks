@@ -255,6 +255,18 @@ describe('M2O relations of a copy are linked by key (#2)', () => {
     expect((await buildItemCopy(withM2o({ id: 1, author: { name: 'new' } }), 'headline', 1, {})).item).not.toHaveProperty('author');
   });
 
+  it('reports a loaded m2o left out because its key was not loaded (skipped and log), unless the edits set it', async () => {
+    const { item, skipped } = await buildItemCopy(withM2o({ id: 1, title: 'x', author: { name: 'Alice' } }, ['title', 'author.name']), 'headline', 1, {});
+
+    // The user is told why the copy has no author ("Copied without some relations"); the log names field and collection
+    expect(item).toEqual({ title: 'x (Copy)' });
+    expect(skipped).toEqual(['author']);
+    expect(logWarn).toHaveBeenCalledWith(expect.any(String), { collection: 'headline', fields: ['author'] });
+    // An author set by the unsaved edits replaces the loaded one: nothing is left out
+    const edited = await buildItemCopy(withM2o({ id: 1, title: 'x', author: { name: 'Alice' } }, ['title', 'author.name']), 'headline', 1, { author: 9 });
+    expect(edited).toEqual({ item: { title: 'x (Copy)', author: 9 }, skipped: [] });
+  });
+
   it('reduces m2o objects inside copied o2m rows, and still copies the o2m rows as new rows', async () => {
     const d = withM2o({ id: 1, title: 'x', translations: [{ tid: 28, headline_id: 1, languages_code: 'de', editor: { aid: 7, name: 'E' } }] });
     // G2-2 #4/#5: an existing junction target is referenced like native Add Existing ({ pk: key }, reverse field '+' except translations)
@@ -433,7 +445,8 @@ describe('native Save as Copy (R36)', () => {
 
     const { item } = await buildItemCopy(d, 'blocks', 5, {});
 
-    // Like native Save as Copy - linked by key: Alice is shared, article 7 stays with her (was R37: Alice duplicated)
+    // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision):
+    // Alice is shared, article 7 stays with her (was R37: Alice duplicated)
     expect(item).toEqual({ title: 'B (Copy)', author: 3 });
     expect(d.api.get.mock.calls[0][1].params.fields).toContain('author.id');
   });
@@ -450,7 +463,8 @@ describe('native Save as Copy (R36)', () => {
   it('#1 copies no rows behind a linked m2o (author.articles.title)', async () => {
     const { item } = await buildItemCopy(nativeDeps({ id: 5, author: author() }, ['author.name', 'author.articles.title']), 'blocks', 5, {});
 
-    // Like native Save as Copy - linked by key: the shared author keeps its articles (was R37: duplicated with new article rows)
+    // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision):
+    // the shared author keeps its articles (was R37: duplicated with new article rows)
     expect(item).toEqual({ author: 3 });
   });
 
@@ -469,7 +483,7 @@ describe('native Save as Copy (R36)', () => {
 
     const { item } = await buildItemCopy(d, 'blocks', 1, {});
 
-    // Like native Save as Copy - linked by key (was R37: duplicated without its key)
+    // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision) (was R37: duplicated without its key)
     expect(item).toEqual({ subject_collection: 'articles', subject: 7 });
     expect(d.api.get.mock.calls[0][1].params.fields).toContain('subject:articles.id');
   });
@@ -566,8 +580,8 @@ describe('native Save as Copy (R36)', () => {
     const local = buildLocalItemCopy(manualAuthors({}), 'blocks', { id: 'new_1', title: 'L', author: { id: 'ada', name: 'Ada' } });
     const { item } = await buildItemCopy(manualAuthors({ id: 5, title: 'B', author: 3 }), 'blocks', 5, { author: { id: 'ada', name: 'Ada' } });
 
-    // Like native Save as Copy - linked by key: a keyed object counts as existing, also a new manual-key item
-    // (known issue: saving fails when the original that creates 'ada' is removed before saving; was R47: kept as staged)
+    // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue):
+    // saving fails when the original that creates 'ada' is removed before saving (was R47: kept as staged)
     expect(local.author).toBe('ada');
     expect(item.author).toBe('ada');
   });
@@ -831,7 +845,8 @@ describe('native Save as Copy (R36)', () => {
 
       const { item } = await buildItemCopy(d, 'blocks', 5, {});
 
-      // Like native Save as Copy - linked by key: author 3 keeps its tags (was R37: duplicated with its tag rows)
+      // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision):
+      // author 3 keeps its tags (was R37: duplicated with its tag rows)
       expect(item.author).toBe(3);
       expect(d.api.get.mock.calls[0][1].params.fields).toContain('author.id');
       // Never { tag: { name: 'rot' } } in a new author: that would create a second tag 'rot' (or fail on a unique name)
@@ -845,7 +860,7 @@ describe('native Save as Copy (R36)', () => {
 
       const { item } = await buildItemCopy(g2Deps(stored, ['seo.title', 'seo.translations.*']), 'blocks', 5, {});
 
-      // Like native Save as Copy - linked by key (was R37: duplicated with its translations as new rows)
+      // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision) (was R37: duplicated with its translations as new rows)
       expect(item.seo).toBe(2);
     });
   });
@@ -867,6 +882,7 @@ describe('native Save as Copy (R36)', () => {
 
       const { item } = await buildItemCopy(d, 'blocks', 5, {});
 
+      // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision)
       expect(item).toEqual({ title: 'B (Copy)', author: 3 });
       expect(d.api.get.mock.calls[0][1].params.fields).toEqual(['title', 'author.name', 'author.articles.title', 'author.id']);
     });
@@ -1015,7 +1031,7 @@ describe('native Save as Copy (R36)', () => {
       const d = keyedDeps({ id: 5, title: 'B', author: 'ada' }, manualKey);
 
       expect((await buildItemCopy(d, 'blocks', 5, { author: { id: 'ada', name: 'Changed' } })).item.author).toBe('ada');
-      // Like native Save as Copy - linked by key: a keyed object counts as existing (was R47: a new manual key kept as staged)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue) (was R47: a new manual key kept as staged)
       expect((await buildItemCopy(d, 'blocks', 5, { author: { id: 'bob', name: 'Bob' } })).item.author).toBe('bob');
       expect(buildLocalItemCopy(d, 'blocks', { title: 'L', author: { id: 'bob', name: 'Bob' } }).author).toBe('bob');
     });
@@ -1039,7 +1055,7 @@ describe('native Save as Copy (R36)', () => {
 
       const { item } = await buildItemCopy(keyedDeps(stored, manualKey), 'blocks', 5, edits);
 
-      // Like native Save as Copy - linked by key (was R47: 'blue' and 'new-cat' kept as objects)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue) (was R47: 'blue' and 'new-cat' kept as objects)
       expect(item.children).toEqual(created([
         { title: 'A', category: 'red' },
         { title: 'B', category: 'blue' },
@@ -1050,7 +1066,7 @@ describe('native Save as Copy (R36)', () => {
     it('an m2a item of a row created in the form is referenced by key, with a generated or a manual key', () => {
       const content = { create: [{ block_id: 5, collection: 'text', item: { id: 'intro', title: 'New' } }], update: [], delete: [] };
 
-      // Like native Save as Copy - linked by key (was R47: the manual-key item kept as a create)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue) (was R47: the manual-key item kept as a create)
       expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { title: 'L', content }).content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 'intro' } }]));
       const generated = { create: [{ block_id: 5, collection: 'text', item: { id: 14, title: 'edited' } }], update: [], delete: [] };
       expect(buildLocalItemCopy(keyedDeps({}, generatedKey), 'blocks', { title: 'L', content: generated }).content).toEqual(created([{ block_id: '+', collection: 'text', item: { id: 14 } }]));
@@ -1073,7 +1089,7 @@ describe('native Save as Copy (R36)', () => {
       // R39: the file record is linked, never written; ruling #2: article 7 is not re-assigned
       expect(item.author).toEqual({ name: 'Bob', avatar: 'f1', articles: created([{ title: 'N' }]) });
       expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { author: bob }).author).toEqual({ name: 'Bob', avatar: 'f1', articles: created([{ title: 'N' }]) });
-      // Like native Save as Copy - linked by key (was R47: a new manual-key item kept and cleaned)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue) (was R47: a new manual-key item kept and cleaned)
       expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { author: { id: 'bob', ...bob } }).author).toBe('bob');
     });
 
@@ -1082,7 +1098,7 @@ describe('native Save as Copy (R36)', () => {
       const children = (value: Data) => ({ create: [{ title: 'N', category: value }], update: [], delete: [] });
 
       expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { children: children(category) }).children).toEqual(created([{ title: 'N', category: { name: 'New', icon: 'f2' } }]));
-      // Like native Save as Copy - linked by key (was R47: kept and cleaned)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue) (was R47: kept and cleaned)
       expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { children: children({ id: 'new-cat', ...category }) }).children).toEqual(created([{ title: 'N', category: 'new-cat' }]));
     });
 
@@ -1092,7 +1108,7 @@ describe('native Save as Copy (R36)', () => {
 
       const { item } = await buildItemCopy(keyedDeps(stored, manualKey), 'blocks', 5, edits);
 
-      // Like native Save as Copy - linked by key (was R47: 'neu' kept as a new tag)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue) (was R47: 'neu' kept as a new tag)
       expect(item.tags).toEqual(created([{ block_id: '+', tag: { id: 'rot' } }, { block_id: '+', tag: { id: 'neu' } }]));
     });
 
@@ -1101,7 +1117,7 @@ describe('native Save as Copy (R36)', () => {
       const content = (item: Data) => ({ create: [{ collection: 'text', item }], update: [], delete: [] });
 
       expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { content: content(text) }).content).toEqual(created([{ collection: 'text', item: { title: 'New', image: 'f1' } }]));
-      // Like native Save as Copy - linked by key (was R47: kept and cleaned)
+      // Rule 5: a keyed object of the edits is linked by key, also a new manual-key item (deviation from native, which creates it; user decision, known issue) (was R47: kept and cleaned)
       expect(buildLocalItemCopy(keyedDeps({}, manualKey), 'blocks', { content: content({ id: 'intro', ...text }) }).content)
         .toEqual(created([{ block_id: '+', collection: 'text', item: { id: 'intro' } }]));
     });
@@ -1110,7 +1126,8 @@ describe('native Save as Copy (R36)', () => {
       const stored = { id: 5, author: { id: 3, name: 'Alice', bio: 'B' } };
       const d = keyedDeps(stored, generatedKey, ['author.name', 'author.bio']);
 
-      // Like native Save as Copy - linked by key: the edit stays with the original (was R47 d: merged into a duplicate)
+      // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision):
+      // the edit stays with the original (was R47 d: merged into a duplicate)
       expect((await buildItemCopy(d, 'blocks', 5, { author: { id: 3, name: 'Changed' } })).item.author).toBe(3);
       expect(d.api.get.mock.calls[0][1].params.fields).toContain('author.id');
       const plain = keyedDeps(stored, generatedKey, ['author.name', 'author.bio']);
@@ -1145,7 +1162,8 @@ describe('native Save as Copy (R36)', () => {
 
       const { item } = await buildItemCopy(d, 'blocks', 5, update({ category: { id: 'blue', name: 'Blau korrigiert' } }));
 
-      // Like native Save as Copy - linked by key: neither red's notes nor the edit are written into blue (was R47: the edited object kept)
+      // Rule 2: linked by key like native, but neither red's notes nor the edit are written into blue - native would
+      // write both (user decision; was R47: the edited object kept)
       expect(item.children).toEqual(created([{ title: 'A', category: 'blue' }]));
     });
 
@@ -1161,7 +1179,8 @@ describe('native Save as Copy (R36)', () => {
       const stored = () => child({ id: 3, name: 'Rot', notes: 'N' });
       const fields = ['children.title', 'children.category.name', 'children.category.notes'];
 
-      // Like native Save as Copy - linked by key (was R37 / R47 d: duplicated, edits of the same item merged into the duplicate)
+      // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision)
+      // (was R37 / R47 d: duplicated, edits of the same item merged into the duplicate)
       const plain = keyedDeps(stored(), generatedKey, fields);
       expect((await buildItemCopy(plain, 'blocks', 5, {})).item.children).toEqual(created([{ title: 'A', category: 3 }]));
       expect(plain.api.get.mock.calls[0][1].params.fields).toContain('children.category.id');
@@ -1198,7 +1217,8 @@ describe('native Save as Copy (R36)', () => {
       };
       const fields = ['title', 'author.name', 'author.country.name'];
 
-      // Like native Save as Copy - linked by key: author 3 keeps its country, the edit stays with the original (was R37 / R47 d: duplicated)
+      // Rule 1: loaded related items are linked by key (deviation from native, which loads no key here and creates a new item; user decision):
+      // author 3 keeps its country, the edit stays with the original (was R37 / R47 d: duplicated)
       expect((await buildItemCopy(countryDeps(fields), 'blocks', 5, {})).item.author).toBe(3);
       expect((await buildItemCopy(countryDeps(fields), 'blocks', 5, { author: { id: 3, country: { id: 8, name: 'AT2' } } })).item.author).toBe(3);
     });
