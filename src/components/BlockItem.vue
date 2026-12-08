@@ -197,12 +197,29 @@ defineEmits<{
 /*
  * Block card styles (moved from the former global interface.scss). Kept before the
  * component-specific rules below so that equal-specificity ties resolve as before.
+ *
+ * A collapsed block looks like a native list item (v-list-item "block"): input background,
+ * the theme's border width and input border color, 8px apart, hover darkens the border only.
  */
 .block-item {
-  background: var(--theme--background-normal);
-  border: $border-width solid var(--theme--border-color);
+  background: var(--theme--form--field--input--background);
+  border: $border-width solid var(--theme--form--field--input--border-color);
   border-radius: var(--theme--border-radius);
   transition: all $transition-normal;
+}
+
+/* Directus 11 themes use 2px, Directus 12 themes 1px; the expanded block keeps its stronger border */
+.block-item:not(.expanded) {
+  border-width: var(--theme--border-width);
+}
+
+.block-item + .block-item {
+  margin-top: 8px;
+}
+
+/* No hover feedback where a click does nothing (disabled list, no read permission) */
+.block-item:not(.expanded):not(.disabled):not(.no-permission):hover {
+  border-color: var(--theme--form--field--input--border-color-hover);
 }
 
 /* Expanded state */
@@ -213,12 +230,11 @@ defineEmits<{
 
 .block-item.expanded .block-header {
   background: var(--theme--background-accent) !important;
-  border-bottom-color: var(--theme--border-color);
+  border-bottom: 1px solid var(--theme--border-color);
 }
 
 .block-item.expanded .block-content {
   border-left: $expanded-border-width solid var(--theme--background-accent);
-  margin-top: -5px;
   padding: 15px;
   position: relative;
   overflow: visible;
@@ -249,18 +265,18 @@ defineEmits<{
 }
 
 .block-item.read-only .block-content {
-  background: var(--background-normal-alt);
+  background: var(--theme--background-normal);
 }
 
 /* No permission state (no read permission) */
 .block-item.no-permission .block-header {
-  background: var(--background-normal-alt);
+  background: var(--theme--background-normal);
   opacity: 0.7;
   cursor: not-allowed;
 }
 
 .block-item.no-permission .block-header:hover {
-  background: var(--background-normal-alt);
+  background: var(--theme--background-normal);
 }
 
 /* Compact mode */
@@ -276,14 +292,7 @@ defineEmits<{
   cursor: pointer;
   user-select: none;
   gap: $spacing-sm;
-  background: var(--theme--background-subdued);
   transition: all $transition-fast;
-  border-bottom: 1px solid var(--theme--border-color-subdued);
-  margin-bottom: 5px;
-}
-
-.block-header:hover {
-  background: var(--theme--background-normal);
 }
 
 /* Block content (inline form) */
@@ -305,10 +314,6 @@ defineEmits<{
 
 .block-item.compact .block-content {
   padding: 12px;
-}
-
-.block-header:hover:not(.disabled) {
-  background: var(--background-normal-alt);
 }
 
 /* Expand/collapse animation of .block-content (<transition name="expand">) */
@@ -375,7 +380,7 @@ defineEmits<{
   opacity: 0.6;
   
   .block-header {
-    background: var(--background-normal-alt) !important;
+    background: var(--theme--background-normal) !important;
   }
 }
 </style>
