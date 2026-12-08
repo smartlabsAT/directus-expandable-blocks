@@ -407,8 +407,13 @@ export class UsageService {
     await Promise.all(Array.from(pending, async ([key, promise]) => {
       result.set(key, await promise);
     }));
-    const withGroups = options.o2mReferences ? await this.withO2MReferences(refs, result) : result;
-    return options.versions ? this.withVersions(refs, withGroups) : withGroups;
+    // Both lookups of the delete dialog are independent of each other: sent at the same time
+    const [grouped, versionFailure] = await Promise.all([
+      options.o2mReferences ? this.withO2MReferences(refs, result) : result,
+      options.versions ? this.versionFailure(refs) : null
+    ]);
+    if (!versionFailure) return grouped;
+    return new Map(Array.from(grouped, ([key, entry]) => [key, unverifiedEntry(entry, versionFailure)]));
   }
 
   /**
@@ -435,17 +440,18 @@ export class UsageService {
   }
 
   /**
-   * The entries, not verified where a saved content version of a collection that can use the items exists
-   * (#4) or that cannot be asked. Every collection that reaches the items through relations counts, not only
-   * their direct parents (final review #1: a campaign's version stores the change of its section's blocks);
-   * directus_* collections have no versions. One request for all of them; the cache is left as it is.
+   * Why the usage of the items is not verified because of saved content versions (#4): a saved version of a
+   * collection that can use the items exists ('versions'), or it cannot be asked; null when none exists.
+   * Every collection that reaches the items through relations counts, not only their direct parents (final
+   * review #1: a campaign's version stores the change of its section's blocks); directus_* collections have
+   * no versions. One request for all of them; the cache is left as it is.
    */
-  private async withVersions(refs: ItemRef[], entries: Map<string, ItemUsageEntry>): Promise<Map<string, ItemUsageEntry>> {
+  private async versionFailure(refs: ItemRef[]): Promise<UsageFailureReason | null> {
     const relations = this.schema?.relations() ?? null;
-    if (!this.schema || !relations) return entries;
+    if (!this.schema || !relations) return null;
     const versioned = collectionsReaching(relations, refs.map((ref) => ref.collection))
       .filter((collection) => !isSystemCollection(collection));
-    if (versioned.length === 0) return entries;
+    if (versioned.length === 0) return null;
 
     let reason: UsageFailureReason | null;
     try {
@@ -456,9 +462,7 @@ export class UsageService {
       reason = failureOf(error);
       logWarn('Saved content versions could not be checked - usage is reported as unverified', { status: statusOf(error), reason });
     }
-    if (!reason) return entries;
-    const notVerified = reason;
-    return new Map(Array.from(entries, ([key, entry]) => [key, unverifiedEntry(entry, notVerified)]));
+    return reason;
   }
 
   /**
