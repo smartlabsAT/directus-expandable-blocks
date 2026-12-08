@@ -259,6 +259,10 @@ Tested on Directus 11.17.4 and 12.7.0.
   Every style block now declares `lang="scss"`.
 - **Directus 12**: the marker of the expanded block was invisible and the sticky search bar
   and table header of the "Add Existing" drawer sat at wrong offsets.
+- **Collapsed blocks**: with the variables fixed, a grey strip showed under every collapsed
+  block header and the blocks touched each other. Collapsed blocks now look like Directus'
+  own list items - input background, the theme's border width and colour, 8px apart, and
+  hover only darkens the border. The expanded block keeps its look.
 
 ### Fixed – item selector and primary keys
 - **Column-width reset in the item selector**: "Reset all column widths" threw a
