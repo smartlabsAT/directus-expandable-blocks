@@ -5,7 +5,7 @@
 [![GitHub release](https://img.shields.io/github/release/smartlabsAT/directus-expandable-blocks?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks/releases)
 [![license](https://img.shields.io/npm/l/directus-extension-expandable-blocks?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks/blob/master/LICENSE)
 [![Tested on Directus 11.17.4 and 12.7.0](https://img.shields.io/badge/Directus-11.17.4%20%7C%2012.7.0%20tested-64f?style=flat-square&logo=directus)](https://directus.io)
-[![Tests](https://img.shields.io/badge/tests-1908%20passing-success?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks)
+[![Tests](https://img.shields.io/badge/tests-1939%20passing-success?style=flat-square)](https://github.com/smartlabsAT/directus-expandable-blocks)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
 
 A powerful, production-ready M2A (Many-to-Any) interface extension for Directus with inline expandable editing, advanced item selection, comprehensive permissions, and seamless integration with Directus' native save system. **Also provides reusable ItemSelector components for other extensions.**
@@ -102,11 +102,11 @@ Unlike other block editors, this extension **works directly with Directus' nativ
 - 🔗 **Deep Links** - Navigate directly to parent items with one click
 - ⚠️ **Usage Warnings** - Get alerts before deleting items that are referenced elsewhere
 - 📊 **Usage Titles** - Places are listed by the title of the item that uses them
-- 🎯 **Smart Prevention** - Every other usage must be acknowledged before a permanent delete, and the usage is checked again right before deleting
+- 🎯 **Smart Prevention** - Every other usage must be acknowledged before a permanent delete, and the usage is checked again right before deleting. Items that reference the block through a Many-to-One with a reverse field on the block collection (e.g. the 20 items of a gallery block) are listed grouped per relation and acknowledged once per group
 
-> **Note:** Only administrators can see every place: a client cannot see relations and rows its role may not read. Other roles see the places they can read ("at least N") and always confirm a permanent delete at their own risk. The same applies while a collection that can use the item has a saved content version or draft.
+> **Note:** Only administrators can see every place: a client cannot see relations and rows its role may not read. Other roles see the places they can read ("at least N") and always confirm a permanent delete at their own risk. The same applies while a collection that can reach the item through its relations (also over several levels) has a saved content version or draft.
 >
-> Opening a page sends one usage request per relation that can reference its blocks (for up to 100 blocks each) - for example 12 requests (24 with UUID keys) for a 99-block page in a data model with 12 Many-to-Any fields. The delete dialog repeats them for its block, plus one content-version lookup and one title request per collection of the places found, and once more right before a permanent delete.
+> Opening a page sends one usage request per relation that can reference its blocks (for up to 100 blocks each) - for example 12 requests (24 with UUID keys) for a 99-block page in a data model with 12 Many-to-Any fields. The delete dialog sends them for its block, plus one request per Many-to-One with a reverse field on the block collection, one content-version lookup and one title request per collection of the places found. Right before a permanent delete it checks the relations and versions again; when the answer is unchanged, it loads no titles again.
 
 #### **Inline Editing**
 - ✏️ **Edit Drawer** - Edit items without leaving the interface
@@ -226,9 +226,12 @@ collection's default values and the database applies them, so only required fiel
 default must be filled in.
 
 The API extension is no longer needed for usage checks. Copies ("Duplicate", "Add Existing →
-Copy") now link existing related items by key like Directus' "Save as Copy", so a single
+Copy") now link existing Many-to-One-style related items by key like Directus' "Save as Copy" -
+also junction targets with a fixed related collection (languages, files, tags) -, so a single
 relation expanded by the Duplication Fields (e.g. `author.*`, `seo.*`) is shared by the copy and
-the original - see the changelog.
+the original; a one-to-one link whose field is unique in the database is left out of the copy.
+Nested blocks (Many-to-Any items in the Duplication Fields, e.g. `content.item:text.title`) are
+copied as new items, like with "Save as Copy" - see the changelog.
 
 ## ⚙️ Configuration
 
@@ -250,7 +253,7 @@ the original - see the changelog.
 | `isAllowedDuplicate` | boolean | `true` | Allow duplication |
 | `allowLinkExisting` | boolean | `true` | Allow linking existing |
 | `allowDuplicateExisting` | boolean | `true` | Allow duplicating linked (needs the create permission on the collection) |
-| `maxBlocks` | number | `null` | Maximum blocks allowed |
+| `maxBlocks` | number | `null` | Maximum blocks allowed (an "Add Existing" selection that exceeds it is refused) |
 
 ### Collections
 

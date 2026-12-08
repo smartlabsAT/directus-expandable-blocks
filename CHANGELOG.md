@@ -41,15 +41,20 @@ Tested on Directus 11.17.4 and 12.7.0.
 - **Usage is verified only for administrators**: a client cannot see relations and rows its
   role may not read. Every other role sees the places it can read ("at least N", badge "N+")
   and always confirms "Delete permanently" at its own risk ("Delete at Own Risk"). The same
-  applies to every role while a collection that can use the block has a saved content version
-  or Directus 12 draft: their changes are not searched.
+  applies to every role while a collection that can reach the block through its relations - also
+  over several levels, e.g. a campaign whose section holds the block - has a saved content
+  version or Directus 12 draft: their changes are not searched.
 - **Copies link existing related items**: "Duplicate" and "Add Existing → Copy" link existing
-  related items by their key, like Directus' "Save as Copy". A single relation that the
-  collection's Duplication Fields expand (`author.*`, `author.name`, `seo.*`) is shared by the
-  copy and the original - a one-to-one record such as an SEO row included. A copy never
-  writes the loaded fields back into a linked item, so it needs no update permission on it.
-  Rows of related lists (translations, child rows) are still created anew for the copy, and a
-  related item that the unsaved edits create is created with it.
+  related items by their key, like Directus' "Save as Copy". This applies to Many-to-One-style
+  related items - a single relation that the collection's Duplication Fields expand
+  (`author.*`, `author.name`, `seo.*`) is shared by the copy and the original, a one-to-one
+  record such as an SEO row included - and to the targets of junctions with a fixed related
+  collection (languages, files, tags). A copy never writes the loaded fields back into a linked
+  item, so it needs no update permission on it. Nested blocks - the items of Many-to-Any rows
+  in the Duplication Fields, e.g. `content.item:text.title` - are copied as new items, like with
+  "Save as Copy"; so are the rows of related lists (translations, child rows) and a related item
+  that the unsaved edits create. A one-to-one link whose field is unique in the database (a
+  real 1:1 `seo_id`) cannot be shared: it is left out of the copy and reported.
 - **Blocks stay read-only while item permissions are checked**: where a role's update
   permission has an item filter (e.g. "own items only"), each block's item is checked the way
   Directus checks items. Until the answer arrives, and when it cannot be read, the block is
@@ -79,6 +84,12 @@ Tested on Directus 11.17.4 and 12.7.0.
   generated.
 - **Pasted values were saved immediately**: a pasted raw value created junction rows through
   the API before the item was saved. It is now staged like any other change.
+- **Lists longer than the server's query limit**: Directus answers `limit=-1` with at most
+  `QUERY_LIMIT_MAX` rows, so the blocks loaded for a longer list were taken for the whole list -
+  a removal a 1.3.x content version stored for a block past the limit was lost. The rows are
+  now compared with the number of matching rows, and a cut list is locked with a notice ("This
+  field holds more blocks than the server returns at once (QUERY_LIMIT_MAX) - it cannot be
+  edited safely here.").
 - **Editing during a reload, or after a failed load**: an action confirmed while the blocks
   reloaded was lost, and after a failed load the next edit saved the stale list over the field
   value (e.g. over a version's staged changes). Editing is locked while the list reloads and,
@@ -106,11 +117,11 @@ Tested on Directus 11.17.4 and 12.7.0.
 - **Duplicate moved content of the original**: "Duplicate" and "Add Existing → Copy" sent the
   keys of the original's related rows (translations, files) with the copy, so the API moved
   them to the copy and the original - often used on many pages - lost them. Copies are now
-  built like Directus' "Save as Copy": rows of related lists are created anew and existing
-  related items are linked by key (see Upgrade notes), also for blocks that were just linked
-  from the selector or come from a content version. A copy never moves rows of the original -
-  also not rows its unsaved edits reference by key - and links languages, files, tags and
-  records of `directus_*` collections instead of duplicating them.
+  built like Directus' "Save as Copy": rows of related lists and nested blocks are created anew
+  and existing Many-to-One-style related items are linked by key (see Upgrade notes), also for
+  blocks that were just linked from the selector or come from a content version. A copy never
+  moves rows of the original - also not rows its unsaved edits reference by key - and links
+  languages, files, tags and records of `directus_*` collections instead of duplicating them.
 - **Unsaved edits in copies**: a copy takes the block's unsaved edits like "Save as Copy":
   edits of its own fields and of its related lists are merged, edits of existing related items
   stay with the original, and a related item the edits create is created with the copy.
@@ -121,8 +132,9 @@ Tested on Directus 11.17.4 and 12.7.0.
 - **What a copy contains**: the collection's Duplication Fields decide what is copied;
   Many-to-Any rows are limited to the collections they name, generated primary keys are
   cleared and manually entered ones kept, and the copy suffix is never added to relational or
-  key fields. Fields whose relation the role cannot read, and related items whose key could not
-  be loaded, are left out and reported ("Copied without some relations").
+  key fields. Fields whose relation the role cannot read, related items whose key could not be
+  loaded, and links of a unique Many-to-One (a one-to-one record the copy cannot share; the save
+  would fail on the unique column) are left out and reported ("Copied without some relations").
 - **Nested interfaces in unsaved blocks**: a block that is not saved yet hands `+` as its key
   to nested native interfaces, like Directus does for new items, so they recognise items
   already selected there; its primary key field is hidden only when the key is generated, so a
@@ -145,7 +157,8 @@ Tested on Directus 11.17.4 and 12.7.0.
   deleted and the dialog shows the new answer.
 - **Every other usage needs its acknowledgement**: further blocks of the same item on this
   page or in another field were not asked for. Every usage except the block being deleted
-  ("This Block") now needs its own checkbox before a permanent delete.
+  ("This Block") now needs its own checkbox before a permanent delete; references grouped per
+  relation (see below) need one checkbox per group.
 - **Writes were repeated automatically**: a delete, a create or a save of the edit drawer that
   failed with a server error was sent again - a delete without a new usage check. Each is now
   sent once.
@@ -154,9 +167,13 @@ Tested on Directus 11.17.4 and 12.7.0.
   translations junctions, and Many-to-One fields. A failed, forbidden or cut-off request, or a
   place the role cannot see, makes the usage "unverified" - never "not used" - and an
   unverified result still lists every place found. Places are named by their item's title
-  where its collection has a simple display template or a title field, collections whose
-  primary key is not `id` are checked like any other, and a block's own child rows (e.g. the
-  images of a gallery block) do not count as usages.
+  where its collection has a simple display template or a title field, and collections whose
+  primary key is not `id` are checked like any other. A block's own child rows (e.g. the images
+  of a gallery block) and other Many-to-One fields that have a reverse field on the block
+  collection (e.g. `articles.hero`) do not count in the usage badges; deleting the block clears
+  or deletes them, so the delete dialog lists them grouped per relation ("20 items of
+  gallery_items reference this block in gallery") with their titles and one acknowledgement
+  per group.
 - **Delete dialog when usage cannot be verified**: the dialog stayed blocked without
   explanation when the usage check failed or the block had no stored item, and told users to
   install expandable-blocks-api even when it was installed. It now names the actual reason
@@ -252,6 +269,9 @@ Tested on Directus 11.17.4 and 12.7.0.
   and "Copy" looked items up by `id`, added nothing and closed the drawer without a word. The
   selector now selects, links, copies and loads items by the collection's own primary key;
   row keys, ID badges and sorting by ID use it too.
+- **`maxBlocks` with "Add Existing"**: the limit was checked only when the selector opened, so
+  linking or copying several selected items could exceed it. A selection larger than the blocks
+  the field still takes is refused ("You can add N more block(s).") and nothing is added.
 - **Selection across pages**: only the items selected on the current page were linked or
   copied, while the counter counted every page. The selection is now kept by key across
   pages, like in Directus' own selection drawer.
@@ -300,10 +320,11 @@ Tested on Directus 11.17.4 and 12.7.0.
   a data model with 12 Many-to-Any fields sends 12 usage requests (24 with UUID keys) and no
   availability check; every Many-to-Many or Many-to-One relation to a block collection adds
   one, and each Expandable Blocks field on the page sends its own. The delete dialog sends the
-  same requests for its block, plus one content-version lookup and one title request per
-  collection of the places found, and repeats them right before "Delete permanently" - so the
-  check typically takes well under a second (0.1 - 0.25 s measured on a page with a few
-  Many-to-Any junctions).
+  same requests for its block, plus one per Many-to-One with a reverse field on the block
+  collection, one content-version lookup and one title request per collection of the places
+  found. Right before "Delete permanently" it checks the relations and versions again; an
+  unchanged answer loads no titles again. The check typically takes well under a second (0.1 -
+  0.25 s measured on a page with a few Many-to-Any junctions).
 - **Item permissions** with an item filter are read with one request per block item, at most
   four at a time per field, and kept until the blocks are loaded again.
 - **Large lists**: the unsaved-changes markers recomputed the block order for every block on
@@ -459,7 +480,14 @@ configurations, rare combinations, and finally pasted raw values and API use.
   deleted item again. The dialog asks to save or discard other changes first.
 - **Shared one-to-one records in copies**: a one-to-one record expanded by the Duplication
   Fields (for example an SEO row) is shared by the copy and the original, as with Directus'
-  "Save as Copy" - editing it in the copy changes it for the original too.
+  "Save as Copy" - editing it in the copy changes it for the original too. Only when its field
+  is unique in the database is it left out of the copy instead (reported).
+- **Field-level create permissions in copies**: a copy includes the fields the role may read
+  but not create (field-level create permissions); Directus then refuses the whole save. Keep
+  such fields out of the collection's Duplication Fields for those roles.
+- **More blocks than the server's query limit**: a field holding more blocks than the server's
+  `QUERY_LIMIT_MAX` (no limit by default) is locked with a notice and cannot be edited in the
+  interface.
 - **New related items with a manual key in copies**: a related item with a manually entered
   key that was created in the same unsaved session is linked by the copy, not created. If the
   original no longer creates it when the item is saved, the save fails or Directus creates the
@@ -477,10 +505,11 @@ configurations, rare combinations, and finally pasted raw values and API use.
 - **Items saved in the edit drawer**: after an item is saved in the "Add Existing" edit
   drawer, a block on the page that shows the same item keeps showing its previous data until
   the page is reloaded.
-- **Reverse field of a Many-to-One**: a Many-to-One from another collection to a block
-  collection that has a reverse (One-to-Many) field on the block collection is taken for the
-  block's own child rows and not checked as usage; its rows show in that field of the block's
-  form.
+- **Reverse field of a Many-to-One in the usage badges**: a Many-to-One from another
+  collection to a block collection that has a reverse (One-to-Many) field on the block
+  collection is taken for the block's own child rows: the usage badges and the "Add Existing"
+  selector do not count it. The delete dialog does check it and lists its items grouped per
+  relation, with one acknowledgement each.
 
 #### Rare combinations
 - **Links made during a permanent delete**: a link to the item created after the last usage
@@ -537,8 +566,8 @@ configurations, rare combinations, and finally pasted raw values and API use.
   (the two extensions are separate bundles).
 - **Usage that cannot be read in one request**: when a batch matches more usage rows than the
   server's `QUERY_LIMIT_MAX`, or a system collection endpoint returns no row count, the usage
-  is shown as unverified; in the first case the delete dialog's single-item check usually
-  gives the full answer.
+  is shown as unverified with the places found; in the first case the delete dialog's
+  single-item check usually gives the full answer.
 - **Cached usage answers**: with Directus' HTTP cache on, without automatic purging, behind a
   proxy that strips the app's referer, a usage answer can be stale.
 
