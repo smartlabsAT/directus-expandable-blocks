@@ -62,7 +62,8 @@ export interface DirectusRelationsStore {
 }
 
 export interface DirectusCollectionsStore {
-  getCollection: (collection: string) => DirectusCollection | null;
+  /** The app store adds the translated display name (`name`) to each collection */
+  getCollection: (collection: string) => (DirectusCollection & { name?: string }) | null;
 }
 
 export interface DirectusNotificationsStore {

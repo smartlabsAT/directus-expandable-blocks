@@ -129,3 +129,16 @@ export function findUnprotectedRequiredFields(
 export function findTranslationCollections(blockCollections: string[], deps: UnprotectedFieldsDeps): string[] {
   return [...new Set(translationLinks(blockCollections, deps).map((link) => link.translationCollection))];
 }
+
+/**
+ * Whether every translations field of the block collections has its junction relation. While the
+ * relations store has not loaded one yet, the translation columns cannot be checked: a dismissal
+ * of the notice must not be forgotten then.
+ */
+export function areTranslationsResolved(blockCollections: string[], deps: UnprotectedFieldsDeps): boolean {
+  return blockCollections.every((collection) =>
+    (deps.getFields(collection) as unknown as FieldLike[])
+      .filter(isTranslationsField)
+      .every((field) => findTranslationCollection(collection, field.field, deps) !== null)
+  );
+}

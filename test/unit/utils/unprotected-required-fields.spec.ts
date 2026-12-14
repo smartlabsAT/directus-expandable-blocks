@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  areTranslationsResolved,
   findTranslationCollections,
   findUnprotectedRequiredFields,
   type UnprotectedFieldsDeps
@@ -251,5 +252,28 @@ describe('findTranslationCollections', () => {
     );
 
     expect(findTranslationCollections(['content_headline'], deps)).toEqual([TRANSLATIONS]);
+  });
+});
+
+describe('areTranslationsResolved', () => {
+  it('is true when every translations field has its junction relation', () => {
+    const deps = makeDeps(
+      { content_headline: [alias('translations', 'Translations', ['translations'])] },
+      { 'content_headline.translations': translationRelations('content_headline', 'translations') }
+    );
+
+    expect(areTranslationsResolved(['content_headline'], deps)).toBe(true);
+  });
+
+  it('is false while a translations field has no junction relation yet', () => {
+    const deps = makeDeps({ content_headline: [alias('translations', 'Translations', ['translations'])] });
+
+    expect(areTranslationsResolved(['content_headline'], deps)).toBe(false);
+  });
+
+  it('is true for block collections without translations fields', () => {
+    const deps = makeDeps({ content_headline: [column('headline', 'Headline')] });
+
+    expect(areTranslationsResolved(['content_headline'], deps)).toBe(true);
   });
 });
