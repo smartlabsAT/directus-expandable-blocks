@@ -375,7 +375,7 @@ pnpm run lint
 ```
 
 ### Quality Gates
-- ✅ **Unit tests** - All passing in CI (Node 20 and 22)
+- ✅ **Unit tests** - All passing in CI (Node 22 and 24)
 - ✅ **0 type errors** - `vue-tsc` in strict mode
 - ✅ **0 ESLint errors** - Clean code
 
