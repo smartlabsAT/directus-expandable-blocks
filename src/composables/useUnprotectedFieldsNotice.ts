@@ -103,7 +103,21 @@ export function useUnprotectedFieldsNotice(deps: UnprotectedFieldsNoticeDeps) {
   // Only the instance that shows the notice looks the fields up: editors never pay for it
   const isResponsible = computed(() => deps.isAdmin() && deps.scope.isTopLevel && deps.scope.reports.value);
 
-  const fields = computed(() => (isResponsible.value ? deps.findFields(deps.blockCollections.value) : []));
+  /**
+   * A notice must never break the field: an unexpected schema shape hides it instead. A failed
+   * lookup is null, so it is not mistaken for "every field is protected" and cannot forget a dismissal.
+   */
+  function lookUpFields(): UnprotectedRequiredField[] | null {
+    try {
+      return deps.findFields(deps.blockCollections.value);
+    } catch (error) {
+      logWarn('Could not check required block fields for the unprotected fields notice', { storageKey, error });
+      return null;
+    }
+  }
+
+  const lookup = computed(() => (isResponsible.value ? lookUpFields() : []));
+  const fields = computed(() => lookup.value ?? []);
   const currentKeys = computed(() => fields.value.map(keyOf));
 
   const visible = computed(
@@ -116,14 +130,21 @@ export function useUnprotectedFieldsNotice(deps: UnprotectedFieldsNoticeDeps) {
    */
   function isSchemaSettled(): boolean {
     const blockCollections = deps.blockCollections.value;
-    if (blockCollections.length === 0 || !deps.areTranslationsResolved(blockCollections)) return false;
-    return [...blockCollections, ...deps.findTranslationCollections(blockCollections)].every((collection) =>
-      deps.isCollectionLoaded(collection)
-    );
+    if (blockCollections.length === 0) return false;
+    try {
+      if (!deps.areTranslationsResolved(blockCollections)) return false;
+      return [...blockCollections, ...deps.findTranslationCollections(blockCollections)].every((collection) =>
+        deps.isCollectionLoaded(collection)
+      );
+    } catch (error) {
+      // Unknown schema state: keep the dismissal
+      logWarn('Could not check whether the schema is loaded for the unprotected fields notice', { storageKey, error });
+      return false;
+    }
   }
 
   watch(
-    () => [currentKeys.value, isResponsible.value && isSchemaSettled()] as const,
+    () => [currentKeys.value, lookup.value !== null && isResponsible.value && isSchemaSettled()] as const,
     ([keys, settled]) => {
       if (!settled || acknowledged.value.size === 0) return;
       // Forget acknowledged fields that are protected now; new fields stay unacknowledged

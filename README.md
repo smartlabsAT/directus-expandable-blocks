@@ -236,7 +236,10 @@ holds with older releases of this extension.
 For each unconditionally required column of your block collections, and of their translation
 collections, whose NULL setting you can change:
 
-1. Fill in the field in every existing item - the change fails while a row holds NULL.
+1. Fill in the field in every existing item - the change fails while a row holds NULL. A hidden
+   or read-only required column also needs a default value (or a hook or flow that fills it
+   before the item is created), otherwise new blocks can no longer be saved: editors cannot fill
+   it in.
 2. For a many-to-one field: if its "On Delete" is set to SET NULL, clearing Nullable changes it to
    NO ACTION, so a related item (e.g. a category) can no longer be deleted while blocks refer to
    it. Decide this before the change.

@@ -92,6 +92,63 @@ describe('useUnprotectedFieldsNotice', () => {
     expect(setup({ scope: { reports: computed(() => false), isTopLevel: true } }).notice.visible.value).toBe(false);
   });
 
+  it('hides the notice instead of breaking the field when the lookup fails', async () => {
+    const { logWarn } = vi.mocked(await import('@/utils/logger-wrapper'));
+    const findFields = vi.fn((): UnprotectedRequiredField[] => {
+      throw new Error('unexpected schema shape');
+    });
+
+    const { notice } = setup({ findFields });
+
+    expect(notice.visible.value).toBe(false);
+    expect(notice.fields.value).toEqual([]);
+    expect(logWarn).toHaveBeenCalled();
+  });
+
+  it('keeps the dismissal when only the field lookup fails, and still hides it afterwards', async () => {
+    const storage = memoryStorage();
+    const field = `main_content_${++fieldCounter}`;
+    setup({ field }, storage).notice.dismiss();
+
+    const failing = ref(true);
+    const remount = setup(
+      {
+        field,
+        findFields: () => {
+          if (failing.value) throw new Error('unexpected schema shape');
+          return [A];
+        }
+      },
+      storage
+    );
+    await nextTick();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+
+    failing.value = false;
+    await nextTick();
+    expect(remount.notice.visible.value).toBe(false);
+  });
+
+  it('keeps the dismissal when the schema check fails', async () => {
+    const storage = memoryStorage();
+    const field = `main_content_${++fieldCounter}`;
+    setup({ field }, storage).notice.dismiss();
+
+    const failing = setup(
+      {
+        field,
+        findTranslationCollections: () => {
+          throw new Error('unexpected schema shape');
+        }
+      },
+      storage
+    );
+    failing.unprotected.value = [];
+    await nextTick();
+
+    expect(storage.removeItem).not.toHaveBeenCalled();
+  });
+
   it('hides the notice when every required field is protected', () => {
     const { notice, unprotected } = setup();
     unprotected.value = [];

@@ -50,7 +50,9 @@ interface FieldLike {
  */
 function isUnprotected(field: FieldLike): boolean {
   if (field.meta?.required !== true) return false;
-  if (field.meta.conditions?.some((condition) => condition.required === false)) return false;
+  // Like Directus' apply-conditions, conditions that are not a list are ignored
+  const conditions = Array.isArray(field.meta.conditions) ? field.meta.conditions : [];
+  if (conditions.some((condition) => condition?.required === false)) return false;
   if (field.meta.special?.includes(NO_DATA_SPECIAL)) return false;
   if (field.type === 'alias' || field.type === UNKNOWN_TYPE || !field.schema) return false;
   if (field.schema.is_primary_key === true || field.schema.is_generated === true) return false;

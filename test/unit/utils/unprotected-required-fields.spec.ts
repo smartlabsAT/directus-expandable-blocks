@@ -142,6 +142,16 @@ describe('findUnprotectedRequiredFields', () => {
     expect(findUnprotectedRequiredFields(['content_headline'], deps)).toEqual([]);
   });
 
+  it('treats conditions that are not a list as no conditions', () => {
+    // Directus itself ignores them (apply-conditions checks Array.isArray); written e.g. through the API
+    const deps = makeDeps({
+      content_headline: [column('headline', 'Headline', { meta: { conditions: { required: false } } })]
+    });
+
+    expect(() => findUnprotectedRequiredFields(['content_headline'], deps)).not.toThrow();
+    expect(findUnprotectedRequiredFields(['content_headline'], deps)).toHaveLength(1);
+  });
+
   it('lists a required many-to-one foreign key column', () => {
     const deps = makeDeps({
       content_headline: [column('image', 'Image', { type: 'uuid', meta: { special: ['m2o'] } })]
