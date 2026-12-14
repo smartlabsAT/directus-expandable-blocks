@@ -4,6 +4,34 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 
 ## [Unreleased]
 
+To enforce required block columns on Save and Publish on stock Directus, set them to NOT NULL
+in the data model: Directus then checks them on the server, whatever the form shows - no server
+extension needed, and it also holds with older releases. The interface keeps reporting while
+another editor holds the field and tells administrators which required block columns still
+allow NULL.
+
+### Fixed
+
+- **Required fields while another editor holds the field**: on hosts with Directus' collaborative
+  editing field lock, block errors kept blocking Save only while nobody else edited the field;
+  they now keep blocking while another editor holds it. Comparison and revision views still do
+  not report errors.
+
+### Added
+
+- **Notice about unprotected required block fields** (administrators only, in the top-level
+  blocks field): lists unconditionally required columns of the field's block collections and of
+  their translation collections that still allow NULL and whose NULL setting can be changed, with
+  a link to the new README section "Protecting required block fields". "Don't show again" hides
+  it per field until a field it has not acknowledged is listed.
+
+### Changed
+
+- **Documentation**: the README explains how to protect required block fields with NOT NULL and
+  where that stops (conditional requirements, list relations, empty strings, missing
+  translations, the "On Delete" change of many-to-one fields); the known issue "Required fields
+  in content versions and drafts" of 1.4.0 points there.
+
 ## [1.4.0] - 2026-12-08
 
 Data-safety, styling and Directus 12 release. The block list now saves only what was
@@ -452,6 +480,8 @@ configurations, rare combinations, and finally pasted raw values and API use.
   draft (Directus 12) the errors are shown at the block and its fields, but Directus does not
   check them when it saves or publishes the version or draft - it checks nested validation
   only when the item itself is saved. Directus' own translations interface behaves the same.
+  Since 1.5.0 the README section "Protecting required block fields" shows how a NOT NULL
+  constraint makes Directus check them on the server.
 - **One permanent delete per save**: "Delete permanently" needs a field without unsaved
   changes, so after unassigning, editing or permanently deleting a block, save or discard
   before deleting the next item permanently.
