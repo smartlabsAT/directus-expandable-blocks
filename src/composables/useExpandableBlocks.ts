@@ -26,6 +26,7 @@ import { useM2AData } from './useM2AData';
 import { useBlockWatchers } from './useBlockWatchers';
 import { useUIHelpers } from './useUIHelpers';
 import { useBlockValidation } from './useBlockValidation';
+import { useValidationScope } from './useValidationScope';
 import { usePermissionChecks } from './usePermissionChecks';
 import type { 
   ExpandableBlocksOptions, 
@@ -540,6 +541,9 @@ export function useExpandableBlocks(
   /** References to items that no longer exist (rows the user merely cannot see are not counted) */
   const deletedItemsCount = computed(() => items.value.filter((item) => isDeletedItem(item)).length);
 
+  // Whether this instance reports block errors (comparison views no, collaboration lock yes)
+  const validationScope = useValidationScope(props);
+
   // Required fields (#89): reported to Directus' nested validation, which blocks the parent's save
   const validation = useBlockValidation({
     field: props.field,
@@ -551,7 +555,7 @@ export function useExpandableBlocks(
     getOriginalItem: (rowId) => linkBaselines.value.get(rowId) ?? getBaselineRow(rowId)?.item ?? null,
     getFieldsForItem: (row) => uiHelpers.getFieldsForItem(row),
     getItemTitle: (row) => uiHelpers.getItemTitle(row),
-    isEnabled: () => !props.disabled,
+    isEnabled: () => validationScope.reports.value,
     canEditRow: canEditItem,
     getDefaultValues: (row) => m2aHelper.getDefaultDataForCollection(row.collection)
   });
@@ -880,6 +884,8 @@ export function useExpandableBlocks(
   return {
       // State
       items,
+      // Reporting decision, shared with nested instances
+      validationScope,
       expandedItems,
       loading,
       relationInfo,

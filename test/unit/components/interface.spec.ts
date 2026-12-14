@@ -233,6 +233,16 @@ describe('interface.vue', () => {
       expect(wrapper.find('.add-block-button').exists()).toBe(true);
     });
 
+    it('passes comparisonMode through and keeps it undefined when the host omits it', async () => {
+      const { useExpandableBlocks } = vi.mocked(await import('@/composables/useExpandableBlocks'));
+
+      createWrapper();
+      expect(useExpandableBlocks.mock.calls.at(-1)![0].comparisonMode).toBeUndefined();
+
+      createWrapper({ comparisonMode: false });
+      expect(useExpandableBlocks.mock.calls.at(-1)![0].comparisonMode).toBe(false);
+    });
+
     it('passes correct props to block list', () => {
       mockExpandableBlocks.items.value = [{ id: '1', collection: 'test' }];
       mockExpandableBlocks.expandedItems.value = ['1'];

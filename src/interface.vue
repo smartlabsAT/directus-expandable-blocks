@@ -161,7 +161,9 @@ import { notifyItemSaved } from './services/item-saves';
 interface Props extends UseExpandableBlocksProps {
 }
 
-const props = defineProps<Props>();
+// The explicit undefined default stops Vue's Boolean casting: an absent comparisonMode (Directus 11.11)
+// stays distinguishable from false
+const props = withDefaults(defineProps<Props>(), { comparisonMode: undefined });
 const emit = defineEmits(['input']);
 
 
