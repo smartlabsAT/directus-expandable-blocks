@@ -94,7 +94,7 @@
   },
   "devDependencies": {
     "@directus/extensions-sdk": "^18.1.2",
-    "@directus/types": "^16.2.0",
+    "@directus/types": "^19.0.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.66.0",
     "@testing-library/dom": "^10.4.2",

@@ -22,8 +22,8 @@ importers:
         specifier: ^18.1.2
         version: 18.1.2(@types/node@26.6.12)(@unhead/vue@3.4.1(@oxc-project/types@0.160.0)(esbuild@0.28.1)(lightningcss@1.33.0)(rolldown@1.3.4)(rollup@4.59.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.1)(sass@1.109.0)(terser@5.51.4))(vue@3.5.47(typescript@6.0.3)))(debug@4.4.3(supports-color@7.2.0))(knex@3.1.0(supports-color@7.2.0))(pinia@2.3.1(typescript@6.0.3)(vue@3.5.47(typescript@6.0.3)))(sass@1.109.0)(supports-color@7.2.0)(terser@5.51.4)(typescript@6.0.3)(vue-router@4.6.5(vue@3.5.47(typescript@6.0.3)))
       '@directus/types':
-        specifier: ^16.2.0
-        version: 16.2.0(knex@3.1.0(supports-color@7.2.0))(supports-color@7.2.0)(vue-router@4.6.5(vue@3.5.47(typescript@6.0.3)))(vue@3.5.47(typescript@6.0.3))
+        specifier: ^19.0.0
+        version: 19.0.0(knex@3.1.0(supports-color@7.2.0))(supports-color@7.2.0)(vue-router@4.6.5(vue@3.5.47(typescript@6.0.3)))(vue@3.5.47(typescript@6.0.3))
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.17.0(supports-color@7.2.0))
@@ -146,9 +146,6 @@ packages:
   '@colordx/core@5.8.0':
     resolution: {integrity: sha512-cG0QJAO6VkaRUlIb0zOzX9gfJgs1pjoOL9gZ/PK1kfvBs0GCkADu5oQh6gPxXgQnZ3gV575h+lQRC0NlMDTclA==}
 
-  '@directus/ai@1.3.2':
-    resolution: {integrity: sha512-HUCU24/MGcUP25T1O72IQM21vUqsA4/SjG83CmdpVfz9MJJGfq61qdi0ImLFMNsYSKE10lHhGwlRGsE+NejKUA==}
-
   '@directus/ai@1.5.0':
     resolution: {integrity: sha512-vro+6Ul1Vk1S2/clJVGD0jB8f4iYevVDZd7DYz3l55htShQRqPsPT9YkQ63Y8gtZLdgkRSvG8PBBtTkbN6pVqw==}
 
@@ -156,9 +153,6 @@ packages:
     resolution: {integrity: sha512-nAhvjr7kHwjTFAB0jNQDQXfaQKDKZbqucK2yxEeSSAFhdQp1B1D5HZlRkLP+/ljwGugRDwVXl/9t8TyS6xO8rg==}
     peerDependencies:
       vue: 3.5.43
-
-  '@directus/constants@14.4.1':
-    resolution: {integrity: sha512-6M/Pmy78IbtL3Ev2dmn5UJArhyGetl1i0GxnpAfla7/0oRn9xrUmxvGHNQJdiVoG54T9Lio6KP5zFF8b/8Iz2Q==}
 
   '@directus/constants@14.6.0':
     resolution: {integrity: sha512-plPVeLa/ZBPncS61vwzxJ64v6jN5vEaQqC+pFcQCbu9rLKbsGzJ5WxrVVmDI9ieoGXN+7Bc1QIzi8oXKH6R6Qw==}
@@ -200,44 +194,6 @@ packages:
       '@unhead/vue': 3.4.1
       pinia: 2.3.1
       vue: 3.5.43
-
-  '@directus/types@16.2.0':
-    resolution: {integrity: sha512-BWkO6QqGvrLy4vKfOfCSEIACNJH4BWjb5OZykjNvWRjumAcyEsX//dYNRw4buv/oBiiD7AXQ/9KxXM1BK4FU5A==}
-    peerDependencies:
-      deep-diff: 1.0.2
-      express: 4.22.2
-      graphql: 16.12.0
-      knex: 3.1.0
-      nodemailer: 9.0.3
-      openapi3-ts: 4.5.0
-      pino: 9.7.0
-      sharp: 0.35.3
-      vue: 3.5.24
-      vue-router: 4.6.3
-      ws: 8.21.0
-    peerDependenciesMeta:
-      deep-diff:
-        optional: true
-      express:
-        optional: true
-      graphql:
-        optional: true
-      knex:
-        optional: true
-      nodemailer:
-        optional: true
-      openapi3-ts:
-        optional: true
-      pino:
-        optional: true
-      sharp:
-        optional: true
-      vue:
-        optional: true
-      vue-router:
-        optional: true
-      ws:
-        optional: true
 
   '@directus/types@19.0.0':
     resolution: {integrity: sha512-0xBx67q0L3MdxbaolMzr/2/uFuTkkSEbmJgKlNeOMojZ6Y+r5NkJHnHYksEk2jJ8SJcXf6aD9w45GF4wzDRMoA==}
@@ -3705,9 +3661,6 @@ packages:
     resolution: {integrity: sha512-xYqdZFUK/VYazNl/oCDYN+3WloWQwMfZxBoiNt6qNyk+xfOdi598muWE42rNZFp1kNOiqW936q5RhUdnpqElSg==}
     engines: {node: '>=18'}
 
-  zod@4.1.12:
-    resolution: {integrity: sha512-JInaHOamG8pt5+Ey8kGmdcAcg3OL9reK8ltczgHTAwNhMys/6ThXHityHxVV2p3fkw/c+MAvBHFVYHFZDmjMCQ==}
-
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
@@ -3752,8 +3705,6 @@ snapshots:
 
   '@colordx/core@5.8.0': {}
 
-  '@directus/ai@1.3.2': {}
-
   '@directus/ai@1.5.0': {}
 
   '@directus/composables@11.7.2(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(vue@3.5.43(typescript@6.0.3))':
@@ -3768,8 +3719,6 @@ snapshots:
     transitivePeerDependencies:
       - debug
       - supports-color
-
-  '@directus/constants@14.4.1': {}
 
   '@directus/constants@14.6.0': {}
 
@@ -3892,31 +3841,6 @@ snapshots:
       vue: 3.5.43(typescript@6.0.3)
       zod: 4.6.7
 
-  '@directus/types@16.2.0(knex@3.1.0(supports-color@7.2.0))(supports-color@7.2.0)(vue-router@4.6.5(vue@3.5.47(typescript@6.0.3)))(vue@3.5.47(typescript@6.0.3))':
-    dependencies:
-      '@directus/ai': 1.3.2
-      '@directus/constants': 14.4.1
-      '@directus/schema': 14.0.2(supports-color@7.2.0)
-      '@types/archiver': 8.0.0
-      '@types/express': 4.17.21
-      '@types/geojson': 7946.0.16
-      '@types/nodemailer': 8.0.1
-      '@types/ws': 8.18.1
-      zod: 4.1.12
-    optionalDependencies:
-      knex: 3.1.0(supports-color@7.2.0)
-      vue: 3.5.47(typescript@6.0.3)
-      vue-router: 4.6.5(vue@3.5.47(typescript@6.0.3))
-    transitivePeerDependencies:
-      - better-sqlite3
-      - mysql
-      - mysql2
-      - pg
-      - pg-native
-      - sqlite3
-      - supports-color
-      - tedious
-
   '@directus/types@19.0.0(knex@3.1.0(supports-color@7.2.0))(supports-color@7.2.0)(vue-router@4.6.5(vue@3.5.47(typescript@6.0.3)))(vue@3.5.43(typescript@6.0.3))':
     dependencies:
       '@directus/ai': 1.5.0
@@ -3931,6 +3855,31 @@ snapshots:
     optionalDependencies:
       knex: 3.1.0(supports-color@7.2.0)
       vue: 3.5.43(typescript@6.0.3)
+      vue-router: 4.6.5(vue@3.5.47(typescript@6.0.3))
+    transitivePeerDependencies:
+      - better-sqlite3
+      - mysql
+      - mysql2
+      - pg
+      - pg-native
+      - sqlite3
+      - supports-color
+      - tedious
+
+  '@directus/types@19.0.0(knex@3.1.0(supports-color@7.2.0))(supports-color@7.2.0)(vue-router@4.6.5(vue@3.5.47(typescript@6.0.3)))(vue@3.5.47(typescript@6.0.3))':
+    dependencies:
+      '@directus/ai': 1.5.0
+      '@directus/constants': 14.6.0
+      '@directus/schema': 14.0.2(supports-color@7.2.0)
+      '@types/archiver': 8.0.0
+      '@types/express': 4.17.21
+      '@types/geojson': 7946.0.16
+      '@types/nodemailer': 8.0.1
+      '@types/ws': 8.18.1
+      zod: 4.6.7
+    optionalDependencies:
+      knex: 3.1.0(supports-color@7.2.0)
+      vue: 3.5.47(typescript@6.0.3)
       vue-router: 4.6.5(vue@3.5.47(typescript@6.0.3))
     transitivePeerDependencies:
       - better-sqlite3
@@ -7011,7 +6960,5 @@ snapshots:
   yoctocolors-cjs@2.1.3: {}
 
   yoctocolors@2.2.0: {}
-
-  zod@4.1.12: {}
 
   zod@4.6.7: {}
