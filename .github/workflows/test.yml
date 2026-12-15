@@ -12,7 +12,8 @@ jobs:
     
     strategy:
       matrix:
-        node-version: [20.x, 22.x]
+        # vitest 5 and jsdom 31 need Node 22.22.2+ or 24.15.0+; Node 20 is end-of-life
+        node-version: [22.x, 24.x]
     
     steps:
     - uses: actions/checkout@v4
