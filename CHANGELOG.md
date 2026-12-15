@@ -4,6 +4,8 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-15
+
 To enforce required block columns on Save and Publish on stock Directus, set them to NOT NULL
 in the data model: Directus then checks them on the server, whatever the form shows - no server
 extension needed, and it also holds with older releases. The interface keeps reporting while
@@ -31,6 +33,35 @@ allow NULL.
   where that stops (conditional requirements, list relations, empty strings, missing
   translations, the "On Delete" change of many-to-one fields); the known issue "Required fields
   in content versions and drafts" of 1.4.0 points there.
+- **Development dependencies** (build and test toolchain only; none of them is shipped in the
+  published bundle):
+  - vitest, @vitest/ui, @vitest/coverage-v8 4.1.12 → 5.1.2, happy-dom 20.14.6 → 21.0.4,
+    jsdom 29.1.1 → 31.3.0, @testing-library/jest-dom 7.0.1 → 8.0.0 and its new peer
+    **@testing-library/dom** 10.4
+  - @directus/types 16.2.0 → 19.0.0, dotenv 17.4.2 → 18.0.10
+  - vite 8.4.1 → 8.4.2, vue-tsc 3.4.0 → 3.4.1, eslint 10.16.0 → 10.17.0,
+    @typescript-eslint/eslint-plugin and parser 8.74.0 → 8.75.0, sass 1.108.2 → 1.109.0,
+    postcss 8.5.34 → 8.5.35, @playwright/test 1.65.2 → 1.66.0, @types/node 26.6.11 → 26.6.12
+  - Development and CI now need Node 22.22.2+ or 24.15.0+ (vitest 5, jsdom 31); the CI tests
+    on Node 22 and 24 instead of the end-of-life Node 20. Installing the published package is
+    unaffected.
+  - Held back deliberately:
+    - **vue-router** stays on 4.x: at runtime the extension uses the Vue Router 4 instance
+      provided by Directus; the development dependency mirrors that API.
+    - **TypeScript 7.0.2** still breaks the toolchain - vue-tsc cannot load it
+      (`typescript/lib/tsc` is no longer exported), typescript-eslint reports "does not
+      support TS 7.0" and `@vue/compiler-sfc` fails with "Failed to resolve extends base
+      type". Stays on 6.0.3.
+
+### Security
+
+- `pnpm audit --prod` reports no advisories. The high advisories in the development toolchain
+  (happy-dom, zod through `@directus/types`) are fixed by the updates above. Seven moderate
+  advisories remain in development dependencies only - css-what through the Directus
+  extensions SDK (svgo), glob and minimatch through `@vue/test-utils` (js-beautify): even
+  their latest versions do not allow the patched releases yet, and forcing them with
+  overrides was rejected as the greater risk. None of them is contained in the published
+  `dist/` bundle.
 
 ## [1.4.0] - 2026-12-08
 
