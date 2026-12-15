@@ -7,7 +7,8 @@ import { deepEqual, getLinkedItemRef, remainingBlockCapacity } from '../utils/he
 import { isExistingLink, isItemObject } from '../utils/validation';
 import { logDebug, logError, logWarn } from '../utils/logger-wrapper';
 import { DEFAULT_PRIMARY_KEY_FIELD, relatedCollectionResolver } from '../utils/m2a-relation';
-import { createRowAccess, hasItemUpdateRules } from '../utils/collection-access';
+import { createRowAccess, hasItemUpdateRules, isAdminUser } from '../utils/collection-access';
+import { areTranslationsResolved, findTranslationCollections, findUnprotectedRequiredFields, type UnprotectedFieldsDeps } from '../utils/unprotected-required-fields';
 import { resolveFieldPermissions } from '../utils/field-permissions';
 import { createNotificationHelpers } from '../utils/notifications';
 import { collectAutoFields, diffItemFields, isSameKey, keyString } from '../utils/m2a-changes';
@@ -26,6 +27,8 @@ import { useM2AData } from './useM2AData';
 import { useBlockWatchers } from './useBlockWatchers';
 import { useUIHelpers } from './useUIHelpers';
 import { useBlockValidation } from './useBlockValidation';
+import { useValidationScope } from './useValidationScope';
+import { useUnprotectedFieldsNotice } from './useUnprotectedFieldsNotice';
 import { usePermissionChecks } from './usePermissionChecks';
 import type { 
   ExpandableBlocksOptions, 
@@ -540,6 +543,9 @@ export function useExpandableBlocks(
   /** References to items that no longer exist (rows the user merely cannot see are not counted) */
   const deletedItemsCount = computed(() => items.value.filter((item) => isDeletedItem(item)).length);
 
+  // Whether this instance reports block errors (comparison views no, collaboration lock yes)
+  const validationScope = useValidationScope(props);
+
   // Required fields (#89): reported to Directus' nested validation, which blocks the parent's save
   const validation = useBlockValidation({
     field: props.field,
@@ -551,9 +557,28 @@ export function useExpandableBlocks(
     getOriginalItem: (rowId) => linkBaselines.value.get(rowId) ?? getBaselineRow(rowId)?.item ?? null,
     getFieldsForItem: (row) => uiHelpers.getFieldsForItem(row),
     getItemTitle: (row) => uiHelpers.getItemTitle(row),
-    isEnabled: () => !props.disabled,
+    isEnabled: () => validationScope.reports.value,
     canEditRow: canEditItem,
     getDefaultValues: (row) => m2aHelper.getDefaultDataForCollection(row.collection)
+  });
+
+  // Administrator notice: required block columns that NOT NULL does not protect on the server
+  const unprotectedFieldsDeps: UnprotectedFieldsDeps = {
+    getFields: (collection) => fieldsStore?.getFieldsForCollection?.(collection) ?? [],
+    getRelationsForField: (collection, field) => relationsStore?.getRelationsForField?.(collection, field) ?? [],
+    getCollectionName: (collection) => collectionsStore?.getCollection?.(collection)?.name ?? collection
+  };
+  const unprotectedFieldsNotice = useUnprotectedFieldsNotice({
+    collection: props.collection,
+    field: props.field,
+    // Every collection the Many-to-Any relation allows, not only the "Create New" offer
+    blockCollections: computed(() => relation.value?.allowedCollections ?? []),
+    findFields: (collections) => findUnprotectedRequiredFields(collections, unprotectedFieldsDeps),
+    findTranslationCollections: (collections) => findTranslationCollections(collections, unprotectedFieldsDeps),
+    areTranslationsResolved: (collections) => areTranslationsResolved(collections, unprotectedFieldsDeps),
+    isCollectionLoaded: (collection) => unprotectedFieldsDeps.getFields(collection).length > 0,
+    isAdmin: () => isAdminUser(userStore),
+    scope: validationScope
   });
   const permissions = usePermissionChecks(computed(() => mergedOptions.value));
   
@@ -880,6 +905,9 @@ export function useExpandableBlocks(
   return {
       // State
       items,
+      // Reporting decision, shared with nested instances
+      validationScope,
+      unprotectedFieldsNotice,
       expandedItems,
       loading,
       relationInfo,

@@ -29,6 +29,13 @@ export interface UseExpandableBlocksProps {
   /** Current content version; null on main. Only provided by Directus 11.15+ (top-level forms) */
   version?: ContentVersionLike | null;
   disabled?: boolean;
+  /**
+   * Whether the field renders in the version comparison dialog. Passed by Directus 11.14+ and 12.0+
+   * (`comparison-mode`); absent on 11.11. The interface keeps it undefined when absent.
+   */
+  comparisonMode?: boolean;
+  /** Passed as `non-editable`; true in comparison and revision views */
+  nonEditable?: boolean;
   field: any;
   collection: string;
   primaryKey: string | number;

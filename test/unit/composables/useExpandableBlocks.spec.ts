@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ref, computed } from 'vue';
+import { ref, computed, reactive } from 'vue';
 import { useExpandableBlocks } from '@/composables/useExpandableBlocks';
 import { notifyItemSaved } from '@/services/item-saves';
 
@@ -1388,8 +1388,23 @@ describe('useExpandableBlocks', () => {
       expect(deps.getOriginalItem('7')).toEqual({ id: 11, title: null });
     });
 
-    it('reports validation errors only while the field is editable', async () => {
+    it('keeps reporting while another editor locks the field, not in the comparison dialog', async () => {
       const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
+      // Vue props are reactive; the reporting decision is a computed over them
+      props = reactive({ ...props, comparisonMode: false });
+
+      useExpandableBlocks(props, emit);
+      const deps = useBlockValidation.mock.calls.at(-1)![0];
+
+      props.disabled = true; // collaboration lock
+      expect(deps.isEnabled()).toBe(true);
+      props.comparisonMode = true; // comparison dialog
+      expect(deps.isEnabled()).toBe(false);
+    });
+
+    it('keeps the disabled rule on hosts that do not pass comparisonMode (Directus 11)', async () => {
+      const { useBlockValidation } = vi.mocked(await import('@/composables/useBlockValidation'));
+      props = reactive({ ...props, comparisonMode: undefined });
 
       useExpandableBlocks(props, emit);
       const deps = useBlockValidation.mock.calls.at(-1)![0];

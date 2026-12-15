@@ -100,6 +100,11 @@ const mockExpandableBlocks = {
   versionLocked: ref(false),
   listTruncated: ref(false),
   relationUnavailable: ref(false),
+  unprotectedFieldsNotice: {
+    fields: ref([{ collection: 'content_headline', field: 'headline', path: ['Content Headline', 'Headline'] }]),
+    visible: ref(false),
+    dismiss: vi.fn()
+  },
   mergedOptions: ref({
     compactMode: false,
     isAllowedDuplicate: true,
@@ -213,6 +218,7 @@ describe('interface.vue', () => {
     mockExpandableBlocks.canAddMoreBlocks.value = true;
     mockExpandableBlocks.loadFailed.value = false;
     mockExpandableBlocks.versionLocked.value = false;
+    mockExpandableBlocks.unprotectedFieldsNotice.visible.value = false;
     mockExpandableBlocks.listTruncated.value = false;
     mockExpandableBlocks.relationUnavailable.value = false;
   });
@@ -231,6 +237,24 @@ describe('interface.vue', () => {
     it('renders add button component', () => {
       const wrapper = createWrapper();
       expect(wrapper.find('.add-block-button').exists()).toBe(true);
+    });
+
+    it('shows the notice about unprotected required fields only when it is visible', async () => {
+      expect(createWrapper().find('.unprotected-fields-notice').exists()).toBe(false);
+
+      mockExpandableBlocks.unprotectedFieldsNotice.visible.value = true;
+      const wrapper = createWrapper();
+      expect(wrapper.find('.unprotected-fields-notice').text()).toContain('Content Headline → Headline');
+    });
+
+    it('passes comparisonMode through and keeps it undefined when the host omits it', async () => {
+      const { useExpandableBlocks } = vi.mocked(await import('@/composables/useExpandableBlocks'));
+
+      createWrapper();
+      expect(useExpandableBlocks.mock.calls.at(-1)![0].comparisonMode).toBeUndefined();
+
+      createWrapper({ comparisonMode: false });
+      expect(useExpandableBlocks.mock.calls.at(-1)![0].comparisonMode).toBe(false);
     });
 
     it('passes correct props to block list', () => {

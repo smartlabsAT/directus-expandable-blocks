@@ -209,14 +209,68 @@ The interface provides extensive configuration grouped into logical sections:
   you changed is written - edits of other editors and blocks you cannot see are left alone.
 - **Content versions and drafts** - changes go into the version or draft you are editing;
   versions and drafts saved with earlier releases are still read with their original meaning.
-- **Required fields** - a block with an empty required field blocks the item's Save, as in
-  Directus' own forms. Inside versions and drafts Directus does not check these errors when it
-  saves or publishes the version (see the known issues in the changelog).
+- **Required fields** - a new or edited block with an empty required field that its inline form
+  shows for editing reports errors at the block and blocks the item's Save while the blocks field
+  is mounted, as in Directus' own
+  forms - also while another editor holds the field. Directus does not check these errors when it
+  publishes a draft or version, nor while the blocks field is unmounted (collapsed group, inactive
+  tab, field condition) or was never opened. To enforce required block columns on Save and
+  Publish, set them to NOT NULL in the data model - see
+  [Protecting required block fields](#protecting-required-block-fields).
 - **Immediate actions** - "Delete permanently" in the delete dialog and saving an item in the
   "Add Existing" edit drawer change the item right away; both say so. Permanent delete is
   offered only while the field holds no unsaved changes and is disabled (with a note why) while
   editing a version or draft. It checks where the item is used again right before deleting,
   and every other usage must be acknowledged.
+
+#### Protecting required block fields
+
+Expandable Blocks checks the required fields that a block's inline form shows for editing, for
+new and edited blocks, in the browser while the blocks field is mounted. Directus 12 does not check the errors of interfaces when a draft or
+version is published, and a blocks field in a collapsed group, in an inactive tab, hidden by a
+condition or never opened does not report its errors. A NOT NULL constraint in the database,
+set up by an administrator, closes this gap on the server: Directus rejects a NULL value of that
+column on Save and on Publish, whatever the form shows - no server extension needed, and it also
+holds with older releases of this extension.
+
+For each unconditionally required column of your block collections, and of their translation
+collections, whose NULL setting you can change:
+
+1. Fill in the field in every existing item - the change fails while a row holds NULL. A hidden
+   or read-only required column also needs a default value (or a hook or flow that fills it
+   before the item is created), otherwise new blocks can no longer be saved: editors cannot fill
+   it in.
+2. For a many-to-one field: if its "On Delete" is set to SET NULL, clearing Nullable changes it to
+   NO ACTION, so a related item (e.g. a category) can no longer be deleted while blocks refer to
+   it. Decide this before the change.
+3. Settings → Data Model → the block collection → the field → **Schema** → **Nullable**: clear
+   **Allow NULL value** and save the field.
+
+What it covers: Save and Publish of the item, also for unmounted and never-opened fields and
+while another editor edits; API writes and imports are checked too. Drafts and versions may still
+hold incomplete blocks - the check runs when they are published.
+
+Limits:
+
+- A field whose requirement depends on a condition (required only in some cases, or optional in
+  some) cannot be NOT NULL: that would block valid saves.
+- Alias and list relations (one-to-many, many-to-many, many-to-any, the translations field
+  itself) have no column. A required many-to-one field is a column and can be NOT NULL.
+- NOT NULL rejects NULL only: an empty string written to a text column passes, as in Directus'
+  own required check (on databases that keep it apart from NULL - Oracle stores an empty string
+  as NULL), and a translation that was not added (a missing language) is not a NULL value.
+- The app shows the server's error with the field name only (e.g. "headline: Value is
+  required"), not the block.
+- Unchanged existing blocks are not checked in the browser: an old block whose required field is
+  already empty does not block Save; NOT NULL prevents such rows from being written.
+- A blocks field made read-only through a condition after a block was added keeps blocking Save
+  while that incomplete block is staged and the interface stays mounted, like Directus' own
+  required check.
+
+Administrators see a notice in the top-level blocks field that lists unconditionally required
+block columns whose NULL setting can still be changed and that allow NULL. "Don't show again"
+hides it for that field until a field it has not acknowledged is listed - also a field that was
+listed before, once the notice has seen its column protected and it allows NULL again.
 
 #### Upgrading from 1.3.x
 

@@ -22,6 +22,13 @@
       Blocks could not be loaded. Reload the page - nothing was changed.
     </v-notice>
 
+    <!-- Required block fields without NOT NULL (administrators only) -->
+    <unprotected-fields-notice
+      v-if="unprotectedNoticeVisible"
+      :fields="unprotectedFields"
+      @dismiss="dismissUnprotectedNotice"
+    />
+
     <!-- Deleted Items Notice -->
     <v-notice
       v-if="deletedItemsCount > 0"
@@ -157,11 +164,14 @@ import { isSameUsage, type ItemUsageInfo, type UsageRecheck } from './services/R
 import type { JunctionRecord } from './types';
 import { logDebug } from './utils/logger-wrapper';
 import { notifyItemSaved } from './services/item-saves';
+import UnprotectedFieldsNotice from './components/UnprotectedFieldsNotice.vue';
 
 interface Props extends UseExpandableBlocksProps {
 }
 
-const props = defineProps<Props>();
+// The explicit undefined default stops Vue's Boolean casting: an absent comparisonMode (Directus 11.11)
+// stays distinguishable from false
+const props = withDefaults(defineProps<Props>(), { comparisonMode: undefined });
 const emit = defineEmits(['input']);
 
 
@@ -249,8 +259,16 @@ const {
   canAddBlocks,
   canDelete,
   canDuplicate,
-  canCreateCollection
+  canCreateCollection,
+  unprotectedFieldsNotice
 } = expandableBlocks;
+
+// Top-level refs, so the template unwraps them
+const {
+  fields: unprotectedFields,
+  visible: unprotectedNoticeVisible,
+  dismiss: dismissUnprotectedNotice
+} = unprotectedFieldsNotice;
 
 // Whether "Delete permanently" is available: re-evaluated on real changes only, not on every render
 const deleteBlocker = computed(() => (itemToDelete.value ? permanentDeleteBlocker(itemToDelete.value.item) : null));

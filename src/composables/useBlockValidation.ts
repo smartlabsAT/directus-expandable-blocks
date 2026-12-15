@@ -38,8 +38,9 @@ export interface BlockValidationDeps {
   getFieldsForItem: (row: JunctionRecord) => ValidatableField[];
   getItemTitle: (row: JunctionRecord) => string;
   /**
-   * Whether this instance edits the field. Read-only renderings (Directus 12 read mode, the version
-   * comparison dialog) must not report: they share the field's error slot with the editing form.
+   * Whether this instance reports. Read-only renderings that must not report are comparison and
+   * revision views (`comparisonMode`, `nonEditable`) and, on hosts without `comparisonMode`, any
+   * disabled form; a collaboration lock keeps reporting (see useValidationScope).
    */
   isEnabled?: () => boolean;
   /** Whether the user may fill in the block's fields (create/update permission); others are not validated */
