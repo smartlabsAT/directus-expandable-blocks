@@ -32,13 +32,4 @@ export interface ExpandableBlocksOptions {
   rolesCanAddBlocks?: string[];
   rolesCanDelete?: string[];
   rolesCanDuplicate?: string[];
-  
-  // AI Configuration
-  enableAI?: boolean;
-  aiProvider?: 'openai' | 'claude' | 'custom';
-  aiApiKey?: string;
-  aiModel?: string;
-  aiTemperature?: number;
-  aiMaxTokens?: number;
-  aiCustomUrl?: string;
 }
