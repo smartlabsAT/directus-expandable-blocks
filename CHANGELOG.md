@@ -4,6 +4,12 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-25
+
+This maintenance release updates DOMPurify to 3.5.2 and refreshes the development toolchain. We
+tested the rich-text popover on Directus 11.11.0 with stored HTML containing links, forms, event
+handlers, iframes, SVG and `position:fixed` overlays.
+
 ### Changed
 
 - **dompurify** 3.5.1 → 3.5.2, the sanitizer of the rich-text full-content popover. It adds
