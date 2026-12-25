@@ -4,6 +4,43 @@ All notable changes to the Directus Expandable Blocks extension are documented h
 
 ## [Unreleased]
 
+### Changed
+
+- **dompurify** 3.5.1 → 3.5.2, the sanitizer of the rich-text full-content popover. It adds
+  hardening and fixes a `SAFE_FOR_TEMPLATES` bypass; the extension does not use that option,
+  nor `ADD_TAGS`/`ADD_ATTR` functions, whose behaviour changed. DOMPurify is the only runtime
+  change from 1.5.0.
+- **Development dependencies** (build and test toolchain only; none of them is shipped in the
+  published bundle):
+  - @directus/extensions-sdk 18.1.2 → 18.1.3 (updates the SDK's vite from 8.1.6 to 8.1.7 and
+    semver from 7.7.3 to 7.8.6), @directus/types 19.0.0 → 20.0.0
+  - vite 8.4.2 → 8.4.6, vue 3.5.47 → 3.5.48, vue-tsc 3.4.1 → 3.4.4,
+    @vitejs/plugin-vue 6.1.1 → 6.1.2, @typescript-eslint/eslint-plugin and parser
+    8.75.0 → 8.77.0, eslint-plugin-vue 10.13.0 → 10.14.0, @playwright/test 1.66.0 → 1.66.1
+  - Held back deliberately:
+    - **sass** stays on 1.x: the Directus extensions SDK compiles styles through
+      rollup-plugin-styler, which calls `sass.renderSync` - removed in sass 2.
+    - **TypeScript 7** still breaks the toolchain: typescript-eslint 8.77 supports
+      TypeScript below 6.1 only. Stays on 6.0.3.
+    - **vue-router** stays on 4.x, see 1.5.0.
+
+### Removed
+
+- The unused AI option types (`enableAI`, `aiProvider`, `aiApiKey`, `aiModel`, `aiTemperature`,
+  `aiMaxTokens`, `aiCustomUrl`) in `src/types/options.ts`, left over from an experimental AI
+  assistant removed before 1.0.0. No release offered these options.
+
+### Security
+
+- `pnpm audit --prod` reports no advisories. The critical vite advisory in the development
+  toolchain (network-exposed dev server, vite below 8.1.7 through the extensions SDK) is fixed
+  by the SDK update. Fourteen advisories remain in development dependencies only: axios (pinned
+  to 1.20.0 by `@directus/composables`), domutils and css-what (css-select, through
+  rollup-plugin-styler in the extensions SDK), glob and minimatch (js-beautify, through
+  `@vue/test-utils`) - their parents' version ranges do not allow the patched releases. None of
+  them is contained in the published `dist/` bundle; forcing them with overrides stays rejected
+  as the greater risk.
+
 ## [1.5.0] - 2026-12-15
 
 To enforce required block columns on Save and Publish on stock Directus, set them to NOT NULL
